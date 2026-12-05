@@ -81,6 +81,13 @@ function FolderEditor({ project }: { project: ProjectDto }) {
   const [value, setValue] = useState(project.rootPath);
   const [problem, setProblem] = useState<string | undefined>();
   const [justSaved, setJustSaved] = useState(false);
+  // Follow the stored path when it changes (after a save the project is refetched). Remounting
+  // with a `key` would do the same but also clear `justSaved`, so "Folder updated." never showed.
+  const [storedPath, setStoredPath] = useState(project.rootPath);
+  if (storedPath !== project.rootPath) {
+    setStoredPath(project.rootPath);
+    setValue(project.rootPath);
+  }
   const save = useSetupAction(updateProject, isProjectQueryPath);
   const trimmed = value.trim();
   const changed = trimmed !== project.rootPath;
@@ -192,7 +199,7 @@ function SettingsForm({
           <dl className="grid gap-6">
             <Fact label={S.project.name}>{project.name}</Fact>
           </dl>
-          <FolderEditor key={project.rootPath} project={project} />
+          <FolderEditor project={project} />
           <div className="grid gap-6 sm:grid-cols-2">
             <TextField
               label={S.project.boardKey}
@@ -339,7 +346,7 @@ function SettingsBody({ project }: { project: ProjectDto }) {
               description={S.project.description}
               testId="settings-project"
             >
-              <FolderEditor key={project.rootPath} project={project} />
+              <FolderEditor project={project} />
             </Card>
           </>
         ) : (

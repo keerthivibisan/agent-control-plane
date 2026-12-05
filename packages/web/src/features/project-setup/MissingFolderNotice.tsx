@@ -8,7 +8,9 @@ const M = PROJECT_SETUP_COPY.settings.missingFolder;
 
 /** True when the server refused because the project's saved folder no longer exists. */
 export function isMissingFolder(error: ApiError | null | undefined): boolean {
-  return error != null && error.kind === 'http' && error.code === 'invalid_root';
+  return (
+    error !== null && error !== undefined && error.kind === 'http' && error.code === 'invalid_root'
+  );
 }
 
 /**

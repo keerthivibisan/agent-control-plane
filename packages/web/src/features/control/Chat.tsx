@@ -18,6 +18,7 @@ import { Badge } from '../../components/Pill';
 import { RelativeTime } from '../../components/RelativeTime';
 import { sendChat } from '../../lib/api';
 import { CONTROL_COPY } from '../../lib/copy';
+import { MissingFolderNotice } from '../project-setup/MissingFolderNotice';
 import { useControlAction } from './actions';
 import { ActionError } from './bits';
 
@@ -244,6 +245,7 @@ export function Chat({
             </Button>
           </div>
           <ActionError error={send.error} message={C.failed} />
+          <MissingFolderNotice error={send.error} />
         </form>
       ) : (
         <p className="mt-4 border-t border-line pt-4 text-dim">{closedText ?? C.closed}</p>
