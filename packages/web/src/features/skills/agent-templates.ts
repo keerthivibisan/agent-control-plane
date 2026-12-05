@@ -7,7 +7,13 @@ import type { WorkflowStageId } from '@acp/core';
  * never widens it (ADR-0019 §6/§7). The description says which stages it suits.
  */
 export interface AgentTemplate {
-  id: 'reviewer' | 'test-writer' | 'planner';
+  id:
+    | 'reviewer'
+    | 'test-writer'
+    | 'planner'
+    | 'reviewer-security'
+    | 'reviewer-perf'
+    | 'reviewer-tests';
   label: string;
   /** The suggested file name (without `.md`). */
   name: string;
@@ -78,6 +84,63 @@ Do not change production code. If a test shows a bug, leave the test and say so 
 5. End with risks, open questions and assumptions.
 
 Keep the plan short enough to review in two minutes.
+`,
+  },
+  {
+    id: 'reviewer-security',
+    label: 'Security reviewer',
+    name: 'reviewer-security',
+    description:
+      'Reviews a merged change for security problems only. Suits the Final code review stage, which only reads. One of the specialist reviewers of the “Team of specialist reviewers” pattern.',
+    tools: [...READ_ONLY],
+    stages: ['code-review'],
+    instructions: `You review for security only. You only read files: you do not edit them and you do not run commands. Ignore everything outside your focus; other reviewers cover it.
+
+Your folder holds the merged result.
+
+1. Find the files the change touches with Glob and Grep, then read each one in full.
+2. Look for injection, missing authorization checks, secrets in code or logs, unsafe deserialization and unsafe path or file handling.
+3. Follow untrusted input from where it enters to where it is used.
+
+Reply with your findings, most severe first. For each: the file and line, a severity (high, medium or low), what is wrong, and a concrete fix. If you find nothing in your focus, say "none found".
+`,
+  },
+  {
+    id: 'reviewer-perf',
+    label: 'Performance reviewer',
+    name: 'reviewer-perf',
+    description:
+      'Reviews a merged change for performance problems only. Suits the Final code review stage, which only reads. One of the specialist reviewers of the “Team of specialist reviewers” pattern.',
+    tools: [...READ_ONLY],
+    stages: ['code-review'],
+    instructions: `You review for performance only. You only read files: you do not edit them and you do not run commands. Ignore everything outside your focus; other reviewers cover it.
+
+Your folder holds the merged result.
+
+1. Find the files the change touches with Glob and Grep, then read each one in full.
+2. Look for repeated queries inside loops, work done again on every call, large copies, unbounded growth and blocking calls on a hot path.
+3. Say how likely each one is to matter at the project's real scale, not in theory.
+
+Reply with your findings, most severe first. For each: the file and line, a severity (high, medium or low), what is wrong, and a concrete fix. If you find nothing in your focus, say "none found".
+`,
+  },
+  {
+    id: 'reviewer-tests',
+    label: 'Test reviewer',
+    name: 'reviewer-tests',
+    description:
+      'Reviews a merged change for gaps in its tests only. Suits the Final code review stage, which only reads. One of the specialist reviewers of the “Team of specialist reviewers” pattern.',
+    tools: [...READ_ONLY],
+    stages: ['code-review'],
+    instructions: `You review for test gaps only. You only read files: you do not edit them and you do not run commands. Ignore everything outside your focus; other reviewers cover it.
+
+Your folder holds the merged result.
+
+1. Find the files the change touches, then find their tests with Glob and Grep (file names, function names).
+2. Look for untested branches and error paths, assertions that would still pass if the behavior broke, and tests that depend on timing, order or the network.
+3. For each gap, name the test that should exist and what it should assert.
+
+Reply with your findings, most severe first. For each: the file and line, a severity (high, medium or low), what is wrong, and a concrete fix. If you find nothing in your focus, say "none found".
 `,
   },
 ];

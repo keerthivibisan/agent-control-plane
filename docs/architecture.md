@@ -261,6 +261,9 @@ flowchart LR
 - A version 1 workflow is migrated on read; a run snapshots its graph and compile context, so a
   restart compiles the same program.
 - Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop".
+- Patterns guide (web only, no contract change): the Workflow page's "Patterns…" dialog explains seven
+  orchestration patterns and applies four of them (1, 2, 5, 7) as a `custom` graph built on these
+  templates (`packages/web/src/features/workflow/patterns/`). Patterns 3, 4 and 6 are guidance only.
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps
   onto the nearest block that accepts it, or is made by clicking a connector and then a block, or
   with "Link to…" in the block's panel or menu. Every one of these, and moving a link's end, asks

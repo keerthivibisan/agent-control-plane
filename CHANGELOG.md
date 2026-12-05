@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Orchestration patterns** on the Workflow page ("Patterns…"): a guide to seven patterns from
+  research, each with when to use it, how it maps to ACP and a prompt to copy. Builder and
+  verifier, Parallel lanes, Specialist reviewers and the Super team loop can be applied as a
+  workflow (saved as a custom graph; nothing changes until Save). Best of N, Council of models and
+  Verbatim instructions are guidance only: ACP cannot run them yet. New agent templates:
+  Security, Performance and Test reviewer.
 - **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
   the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
   the folder stays editable.

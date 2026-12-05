@@ -34,6 +34,7 @@ import { saveWorkflowGraph } from './editor/save';
 import { historyReducer, initialHistoryState } from './editor/history';
 import { sameGraph, type Selection } from './editor/state';
 import { TemplatePicker } from './editor/TemplatePicker';
+import { PatternsDialog } from './patterns/PatternsDialog';
 import { useUnsavedGuard } from './editor/useUnsavedGuard';
 import { ProjectDefaults } from './ProjectDefaults';
 
@@ -110,6 +111,7 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
   const store = useQueryStore();
   const [state, dispatch] = useReducer(historyReducer, dto.graph, initialHistoryState);
   const [templates, setTemplates] = useState(false);
+  const [patterns, setPatterns] = useState(false);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   const [pending, setPending] = useState(false);
   const [refused, setRefused] = useState<Refused | null>(null);
@@ -292,6 +294,9 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
             <Button onClick={() => setTemplates(true)} data-testid="open-templates">
               {G.templates.button}
             </Button>
+            <Button onClick={() => setPatterns(true)} data-testid="open-patterns">
+              {G.patterns.button}
+            </Button>
             {dirty ? (
               <Button
                 onClick={() => {
@@ -396,6 +401,19 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
           onClose={() => setTemplates(false)}
           onApply={(next) => {
             setTemplates(false);
+            setRefused(null);
+            dispatch({ type: 'replace', graph: next });
+          }}
+        />
+      ) : null}
+      {patterns ? (
+        <PatternsDialog
+          dirty={dirty}
+          projectMode={projectMode}
+          legacyV1={graph.legacyV1}
+          onClose={() => setPatterns(false)}
+          onApply={(next) => {
+            setPatterns(false);
             setRefused(null);
             dispatch({ type: 'replace', graph: next });
           }}
