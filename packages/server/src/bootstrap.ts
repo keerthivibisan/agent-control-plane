@@ -411,6 +411,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   } catch (error) {
     logger.log('warn', 'orphan check checkout cleanup failed', errorFields(error));
   }
+  // ADR-0041 §6: check containers a crash left behind. Only when a project runs its checks in
+  // Docker, so a server whose projects all run on the host never starts `docker`.
+  if (workspaceRepos.projectExecution.listDockerProjectIds().length > 0) {
+    try {
+      const projectIds = new Set(repos.projects.list().map((p) => p.id));
+      const { removed } = await checkRunner.sweep(projectIds);
+      logger.log('info', 'leftover check containers removed', { removed });
+    } catch (error) {
+      logger.log('warn', 'check container sweep failed', errorFields(error));
+    }
+  }
 
   let server: Server;
   try {

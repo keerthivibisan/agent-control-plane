@@ -20,6 +20,8 @@ export interface ProjectExecutionRepository {
    * `invalid_input` for a setting core's schema refuses; `not_found` for an unknown project.
    */
   upsert(projectId: string, settings: ExecutionSettings): StoredExecutionSettings;
+  /** The projects whose stored backend is `docker` (the startup sweep runs only when there are any). */
+  listDockerProjectIds(): string[];
 }
 
 interface ExecutionDbRow {
@@ -53,6 +55,10 @@ export function createProjectExecutionRepository(
     ),
   );
 
+  const dockerProjects = lazy(() =>
+    c.prepare(`SELECT project_id FROM ${T} WHERE backend = 'docker' ORDER BY project_id`).pluck(),
+  );
+
   return {
     get(projectId) {
       const row = byProject().get(projectId) as ExecutionDbRow | undefined;
@@ -66,6 +72,9 @@ export function createProjectExecutionRepository(
           upsert().get(projectId, valid.backend, JSON.stringify(valid), at) as ExecutionDbRow,
         ),
       );
+    },
+    listDockerProjectIds() {
+      return dockerProjects().all() as string[];
     },
   };
 }

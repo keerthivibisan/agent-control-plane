@@ -38,6 +38,14 @@ export {
 } from './blocks.js';
 export type { CheckSpec } from './blocks.js';
 export { createMainChecks } from './main-checks.js';
+export {
+  CHECK_CONTAINER_NAME,
+  DOCKER_NOT_INSTALLED,
+  DOCKER_NOT_RUNNING,
+  DOCKER_NO_ANSWER,
+  createDockerClient,
+} from './docker.js';
+export type { DockerAvailability, DockerClient, DockerClientDeps } from './docker.js';
 export type {
   MainChecks,
   MainChecksDeps,

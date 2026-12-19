@@ -43,7 +43,10 @@ never runs in demo mode.
   totals, and the owner's ticket-branch actions.
 - `code-host/`: `origin` and GitHub through the owner's `gh` login (ADR-0025). Only on the owner's
   click, never on a timer or for an agent; no token is read or stored.
-- `harness/`: `.acp/harness.json`, the check runner, main-branch checks and check blocks.
+- `harness/`: `.acp/harness.json`, the check runner, main-branch checks and check blocks, and
+  the `docker` client (ADR-0041, proposed): whether Docker and a project's image are there, stopping
+  and removing check containers, and the startup sweep of leftovers, which runs only when a project
+  uses the docker backend.
 - `workflow/`, `skills/`, `tokens/`, `attachments/`: project workflows and graphs, the run's skills
   plugin, project skills and agent files (ADR-0018), the Tokens page, and attachment storage.
 - `http/`: `localOnlyGuard`, request ids and the error handler.

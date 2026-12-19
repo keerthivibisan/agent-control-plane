@@ -13,6 +13,7 @@ import {
 } from '@acp/core';
 import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
+import { createDockerClient, type DockerClient } from './docker.js';
 import { OutputTail } from './output.js';
 import { realDirectory, resolveInside } from './paths.js';
 
@@ -64,6 +65,8 @@ export interface CheckRunnerDeps {
   /** Time between SIGTERM and SIGKILL after a timeout or stop (default 5 s). */
   killGraceMs?: number;
   logger?: Logger;
+  /** ADR-0041: the `docker` commands besides `docker run`; defaults to one over `spawn`. */
+  docker?: DockerClient;
 }
 
 export interface RunChecksInput {
@@ -105,6 +108,11 @@ export interface CheckRunner {
    * Never rejects for a step.
    */
   runSetup(input: RunSetupInput): Promise<SetupRun[]>;
+  /**
+   * ADR-0041 §6: removes the check containers a crash left behind, for these projects. Queued like
+   * a check, so it finishes before any check queued after it starts.
+   */
+  sweep(projectIds: ReadonlySet<string>): Promise<{ removed: number }>;
 }
 
 /** The plain reason a network step was not run (ADR-0027 §2). */
@@ -146,6 +154,8 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
   const newId = deps.newId ?? randomUUID;
   const killGraceMs = deps.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const logger = deps.logger ?? silentLogger;
+  const docker =
+    deps.docker ?? createDockerClient({ spawn, ...(deps.env && { env: deps.env }), logger });
   const posix = process.platform !== 'win32';
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -408,6 +418,11 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     runSetup(input) {
       // The same queue as checks: one command at a time across runs and projects.
       const next = queue.then(() => setupAll(input));
+      queue = next.catch(() => undefined);
+      return next;
+    },
+    sweep(projectIds) {
+      const next = queue.then(() => docker.sweep(projectIds));
       queue = next.catch(() => undefined);
       return next;
     },

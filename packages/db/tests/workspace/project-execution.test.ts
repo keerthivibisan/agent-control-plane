@@ -76,6 +76,15 @@ describe('project execution repository (ADR-0041 D1)', () => {
     });
   });
 
+  it('lists only the projects whose backend is docker', () => {
+    const store = setupWorkspace();
+    expect(store.ws.projectExecution.listDockerProjectIds()).toEqual([]);
+    const other = store.repos.projects.insert({ name: 'api', rootPath: '/home/user/api' }).id;
+    store.ws.projectExecution.upsert(store.projectId, { backend: 'host' });
+    store.ws.projectExecution.upsert(other, DOCKER);
+    expect(store.ws.projectExecution.listDockerProjectIds()).toEqual([other]);
+  });
+
   it('is removed with its project', () => {
     const store = setupWorkspace({ withSetup: false });
     store.ws.projectExecution.upsert(store.projectId, DOCKER);
