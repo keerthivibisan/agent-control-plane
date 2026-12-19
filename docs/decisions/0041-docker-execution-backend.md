@@ -72,15 +72,27 @@ limits, and the app can start it with an argument array like any other command.
 
 5. **Stopping.** On a timeout or a stop, the app runs `docker kill <name>`. Killing the `docker`
    client's process group does not stop the container. The client then exits, and the runner's
-   SIGTERM/SIGKILL path still applies to the client. The `docker kill` call, and the sweep in
-   decision 6, are the only other `docker` commands the app runs, also as argument arrays.
+   SIGTERM/SIGKILL path still applies to the client. After a command the app stopped, it also
+   runs `docker rm -f <name>` (`--rm` covers a command that exited). The other `docker` commands
+   the app runs are `docker version` and `docker image inspect` (decision 7) and the sweep
+   (decision 6), all as argument arrays. It only ever stops or removes containers named
+   `acp-check-<id>` or found by the sweep.
 
-6. **Startup sweep.** At startup the server removes every container labelled `acp.project` (left
-   by a crash), like the `sandbox-tmp` sweep (ADR-0022 §3).
+6. **Startup sweep.** At startup the server removes containers labelled `acp.project` (left by a
+   crash), like the `sandbox-tmp` sweep (ADR-0022 §3). It removes only containers whose
+   `acp.project` is one of this server's projects, so another ACP data folder's containers are
+   left alone. It runs only when some project uses the docker backend, so a server whose
+   projects all run on the host never starts `docker`. It is queued with the checks, so it
+   finishes before the first check starts.
 
-7. **Fail closed.** If Docker is missing, the daemon is not running, or the image is not
-   present, the step or check does not run. A check is recorded `error` and a setup step
-   `refused`, each with a plain reason. It never falls back to `host`.
+7. **Fail closed.** Before the first command of a call, the app checks `docker version` and
+   `docker image inspect` (never a pull). If Docker is missing, the daemon is not running, or the
+   image is not present, the step or check does not run. A check is recorded `error` and a setup
+   step `refused`, each with a plain reason. It never falls back to `host`. The same holds when
+   the setting cannot be read, when the server has no user id to run the container as, or when
+   the checkout's path cannot be mounted. Exit code 125 from `docker run` (Docker's own failure)
+   is recorded `error`, never `failed`. The harness status shows the backend and, for docker,
+   whether the checks can run now and why not.
 
 8. **Unchanged:** the 16 KiB redacted output tail, per-command time limits, one command at a
    time, F-2 (branch-managing git is never started), the merge rules and "Merge anyway", setup
