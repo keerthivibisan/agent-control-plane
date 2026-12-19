@@ -14,9 +14,13 @@ export {
   ChecksShutdown,
   BRANCH_CHECK_NOTE,
   BRANCH_SETUP_NOTE,
+  DOCKER_RUN_FAILED_NOTE,
+  EXECUTION_UNREADABLE_NOTE,
   NETWORK_REFUSED_NOTE,
   checksNotRun,
   createCheckRunner,
+  dockerImageMissingNote,
+  dockerUnavailableNote,
   setupFailureNote,
 } from './runner.js';
 export type {
