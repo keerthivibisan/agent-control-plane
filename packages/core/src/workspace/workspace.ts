@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProjectAutomationSchema } from './conflict-resolution.js';
 import { IsoTimestampSchema } from '../domain/time.js';
+import { DockerImageRefSchema } from '../execution/execution.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { WorkflowNodeIdSchema } from './node-id.js';
 import { BranchStrategySchema, TicketBranchPrefsSchema } from './branching.js';
@@ -608,8 +609,23 @@ export const HarnessStatusSchema = z.object({
   checks: z.array(HarnessCheckSchema),
   /** ADR-0027: the manifest's setup steps as declared. Absent from servers before it. */
   setup: z.array(HarnessSetupStepSchema).optional(),
+  /** ADR-0041: where setup steps and checks run. Absent from servers before it. */
+  execution: z
+    .discriminatedUnion('backend', [
+      z.object({ backend: z.literal('host') }),
+      z.object({
+        backend: z.literal('docker'),
+        image: DockerImageRefSchema,
+        /** Docker answers and the image is present, so the checks can run. */
+        ready: z.boolean(),
+        /** Why not, in a plain sentence; absent when ready. */
+        problem: z.string().min(1).max(500).optional(),
+      }),
+    ])
+    .optional(),
 });
 export type HarnessStatus = z.infer<typeof HarnessStatusSchema>;
+export type HarnessExecutionStatus = NonNullable<HarnessStatus['execution']>;
 
 /**
  * `interrupted` (WG-F3): the app stopped (shut down, for example to upgrade) while the check ran,

@@ -5,7 +5,36 @@ import {
   DEFAULT_EXECUTION_LIMITS,
   ExecutionSettingsSchema,
   HarnessManifestSchema,
+  HarnessStatusSchema,
 } from '../src/index.js';
+
+describe('HarnessStatusSchema execution (ADR-0041 §7)', () => {
+  const base = { state: 'ready', checkedAt: '2026-12-20T10:00:00.000Z', problems: [], checks: [] };
+
+  it('is optional, so statuses from servers before it still parse', () => {
+    expect(HarnessStatusSchema.parse(base)).not.toHaveProperty('execution');
+  });
+
+  it('holds the host backend, or docker with readiness and a reason', () => {
+    for (const execution of [
+      { backend: 'host' },
+      { backend: 'docker', image: 'node:22', ready: true },
+      { backend: 'docker', image: 'node:22', ready: false, problem: 'Docker is not running.' },
+    ]) {
+      expect(HarnessStatusSchema.parse({ ...base, execution }).execution).toEqual(execution);
+    }
+  });
+
+  it('refuses a docker status without readiness or with a hostile image', () => {
+    for (const execution of [
+      { backend: 'docker', image: 'node:22' },
+      { backend: 'docker', image: '--privileged', ready: true },
+      { backend: 'podman' },
+    ]) {
+      expect(HarnessStatusSchema.safeParse({ ...base, execution }).success).toBe(false);
+    }
+  });
+});
 
 /* ADR-0041 §1, §4: the owner's execution setting and the network a container gets. */
 
