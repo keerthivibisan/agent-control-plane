@@ -27,6 +27,7 @@ Every package imports it, including the browser bundle, so it does no I/O.
 | `workspace/git-guard.ts`       | Whether a command could change a git ref, `HEAD` or history                    | `checkGitCommand`, `checkGitArgv`                                                                          |
 | `workspace/workflow-graph.ts`  | The workflow graph contract: nodes, edges, issues, the compiled program        | `WorkflowGraphSchema`, `WorkflowNodeSchema`, `GraphIssueSchema`, `WorkflowProgram`                         |
 | `workspace/graph/`             | Graph logic: connect, validate, compile, migrate, templates                    | `canConnect`, `validateWorkflowGraph`, `compileWorkflow`, `migrateWorkflowV1`, `WORKFLOW_TEMPLATES`        |
+| `execution/`                   | Where setup steps and checks run (ADR-0041): host or a Docker container        | `ExecutionSettingsSchema`, `DEFAULT_EXECUTION`, `containerNetworkFor`, `dockerRunArgv`, `DockerArgvError`  |
 | `api/`                         | HTTP request and response DTOs (only from `@acp/core/api`)                     | `SessionSummaryDtoSchema`, `UsageGroupBySchema`, `TicketDtoSchema`, `WorkflowGraphDtoSchema`               |
 
 `workspace/graph/testing/` (exported as `createGraphRng`, `generateValidGraph`, `GRAPH_MUTATIONS`,
@@ -35,16 +36,17 @@ is never used to build a project's workflow.
 
 ### Pure logic
 
-| Module                    | Rule                                                                                                                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `usage/selection.ts`      | One record per `(provider, messageId)`: max output wins (null lowest), then earliest `occurredAt`, then lowest event id; `<synthetic>` excluded         |
-| `usage/attribution.ts`    | The record goes to the session of the earliest `occurredAt` (null last), lexical session-key tie-break; a cross-session tie sets `attributionAmbiguous` |
-| `usage/aggregation.ts`    | Null-preserving per-category sums with `recordsWithUnavailable`; aggregate is direct plus `subagent` descendants only                                   |
-| `sessions/status.ts`      | Active up to 120 s, idle up to 30 min, else stale; `ended` only with an observed end and no later activity; no evidence gives `unknown`                 |
-| `sessions/edges.ts`       | Edges only from evidence, never from timing; no meta file, or a nested subagent without one matching spawn call, gives no edge (parent unknown)         |
-| `sessions/session-key.ts` | `sessionKeyToString`: a canonical, injective key string                                                                                                 |
-| `paths/containment.ts`    | Segment-wise containment (`/repo-evil` is not inside `/repo`); the longest root wins                                                                    |
-| `redaction/redact.ts`     | Secret patterns from the security spec; idempotent                                                                                                      |
+| Module                     | Rule                                                                                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usage/selection.ts`       | One record per `(provider, messageId)`: max output wins (null lowest), then earliest `occurredAt`, then lowest event id; `<synthetic>` excluded         |
+| `usage/attribution.ts`     | The record goes to the session of the earliest `occurredAt` (null last), lexical session-key tie-break; a cross-session tie sets `attributionAmbiguous` |
+| `usage/aggregation.ts`     | Null-preserving per-category sums with `recordsWithUnavailable`; aggregate is direct plus `subagent` descendants only                                   |
+| `sessions/status.ts`       | Active up to 120 s, idle up to 30 min, else stale; `ended` only with an observed end and no later activity; no evidence gives `unknown`                 |
+| `sessions/edges.ts`        | Edges only from evidence, never from timing; no meta file, or a nested subagent without one matching spawn call, gives no edge (parent unknown)         |
+| `sessions/session-key.ts`  | `sessionKeyToString`: a canonical, injective key string                                                                                                 |
+| `paths/containment.ts`     | Segment-wise containment (`/repo-evil` is not inside `/repo`); the longest root wins                                                                    |
+| `redaction/redact.ts`      | Secret patterns from the security spec; idempotent                                                                                                      |
+| `execution/docker-argv.ts` | The `docker run` argument array: every input validated again, options before the image, the command's argv after it; never shell text                   |
 
 Missing usage stays `null` (unavailable), never 0. The full rules are in
 [usage-accounting.md](../../docs/usage-accounting.md).
