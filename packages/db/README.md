@@ -15,7 +15,7 @@ schemas. `@acp/server` is the only package that uses it.
 | `errors.ts`                   | Typed errors with a `code` (`not_found`, `conflict`, `invalid_input`, ...)         | `DbError`, `MigrationError`, `StoredValueError`                           |
 | `repositories/`               | Observation: projects, sessions, edges, events, usage, snapshots, checkpoints      | `createRepositories`                                                      |
 | `repositories/orchestration/` | Managed runs, agent runs, session links, approvals, artifacts, worktrees, chat     | `createOrchestrationRepositories`                                         |
-| `repositories/workspace/`     | Project setup, tickets, plans, comments, check runs, attachments                   | `createWorkspaceRepositories`                                             |
+| `repositories/workspace/`     | Project setup and execution, tickets, plans, comments, check runs, attachments     | `createWorkspaceRepositories`                                             |
 | `repositories/redesign/`      | Project workflow (graph) and run audit columns                                     | `createRedesignRepositories`                                              |
 | `repositories/review-loop/`   | Ticket branches, change reviews, and review, approval and run-option columns       | `createReviewLoopRepositories`                                            |
 | `repositories/harness/`       | Harness setup runs                                                                 | `createHarnessRepositories`                                               |
@@ -61,6 +61,7 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 | `0009_ticket_activity`      | ticket_comments.kind and agent_run_id; ticket_attachments                                                                            |
 | `0010_harness_setup`        | setup_runs; check_runs.place and block_node_id                                                                                       |
 | `0011_ticket_branch_source` | ticket_branches.source_branch                                                                                                        |
+| `0017_project_execution`    | project_execution: where a project's setup steps and checks run, host or docker (ADR-0041)                                           |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).
@@ -117,4 +118,5 @@ Tests in `tests/` use temp-file SQLite databases (never the real one) and synthe
   [0021 review loop](../../docs/decisions/0021-approval-modes-review-loop-ticket-branch.md),
   [0025 branching](../../docs/decisions/0025-code-hosting-and-branching.md),
   [0026 attachments](../../docs/decisions/0026-comments-conversation-and-attachments.md),
-  [0027 setup runs](../../docs/decisions/0027-harness-setup-and-check-blocks.md).
+  [0027 setup runs](../../docs/decisions/0027-harness-setup-and-check-blocks.md),
+  [0041 docker execution](../../docs/decisions/0041-docker-execution-backend.md) (proposed).
