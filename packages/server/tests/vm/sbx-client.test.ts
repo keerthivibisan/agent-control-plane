@@ -432,6 +432,11 @@ describe('createSbxClient', { timeout: 30_000 }, () => {
       expect(await createSbxClient({ spawn }).stop(NAME)).toEqual({ ok: false, failure: 'exit' });
     });
 
+    it('fails when sbx fails and the VM is in a state other than stopped', async () => {
+      const { spawn } = setup({ exit: { stop: 1 }, ls: [listing(entry(NAME, 'stopping'))] });
+      expect(await createSbxClient({ spawn }).stop(NAME)).toEqual({ ok: false, failure: 'exit' });
+    });
+
     it('fails, and does not guess, when sbx fails and ls cannot be read', async () => {
       const { spawn } = setup({ exit: { stop: 1, ls: 1 }, ls: ['[]'] });
       expect(await createSbxClient({ spawn }).stop(NAME)).toEqual({ ok: false, failure: 'exit' });

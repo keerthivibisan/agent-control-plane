@@ -237,7 +237,9 @@ export function createSbxClient(deps: SbxClientDeps = {}): SbxClient {
         'stop',
         name,
         () => sbxStopArgv(name),
-        (status) => status !== 'running',
+        // Only a confirmed stop counts: an unknown state (for example `stopping`) could still be
+        // running, and the one-running-VM rule depends on this answer.
+        (status) => status === 'stopped' || status === undefined,
       ),
 
     remove: (name) =>
