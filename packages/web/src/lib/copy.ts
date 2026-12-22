@@ -1611,6 +1611,8 @@ export const PROJECT_SETUP_COPY = {
       folderErrors: {
         invalid_root: 'Folder not found. Point the project at its new location.',
         conflict: 'Another project already uses this folder.',
+        project_busy:
+          'Runs or checks are still working in this project. Wait for them to finish, or stop the runs, then change the folder.',
         not_found: 'This project was not found. It may have been removed.',
       } as Readonly<Record<string, string>>,
       boardKey: 'Board key',

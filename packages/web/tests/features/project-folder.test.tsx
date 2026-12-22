@@ -118,6 +118,22 @@ describe('Settings: change the project folder', () => {
     expect(await screen.findByText('Another project already uses this folder.')).toBeTruthy();
   });
 
+  it('says to wait for runs and checks when the server refuses a folder change as project_busy', async () => {
+    const s = server({
+      [`PATCH ${P}`]: () =>
+        refusal(409, 'project_busy', 'This project has runs that have not ended'),
+    });
+    renderWithApi(<ProjectSettings id={PROJECT_ID} />, s);
+    const box = await folderBox();
+    fireEvent.change(box, { target: { value: '/elsewhere' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save folder' }));
+    expect(
+      await screen.findByText(/Runs or checks are still working in this project\./),
+    ).toBeTruthy();
+    // The box keeps what was typed, so it can be saved once the runs have ended.
+    expect((box as HTMLInputElement).value).toBe('/elsewhere');
+  });
+
   it('keeps the folder editable and says so when the setup cannot be read for a missing folder', async () => {
     const s = server({
       [`${P}/setup`]: () => refusal(400, 'invalid_root', 'Root path does not exist'),
