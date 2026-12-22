@@ -11,7 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
   the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
-  the folder stays editable.
+  the folder stays editable. A new folder waits while the project has runs that have not ended or
+  checks running (409 `project_busy`, as for removing a project).
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

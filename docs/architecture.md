@@ -154,6 +154,15 @@ normalized like on registration; a root already used by another project answers 
 project 404, an invalid body 400. After a re-point, sessions that were unassigned are matched
 against the new root, and a `projects-changed` notice is published.
 
+A new root is refused with 409 `project_busy` while the project has a run that has not ended or a
+check or setup step running (the same rule as removing a project, ADR-0036): worktrees, ticket
+branches and checks belong to the repository at the old folder. A rename alone, or the same root
+again, is never refused. Once a new root is saved, code map builds that read the old folder are
+dropped and an open assistant chat for the project ends. Ended tickets, runs and code map
+manifests keep their records, which name commits of the old repository: if the new folder is a
+different repository, those commits cannot be read there, and the code map shows the last map
+built until it is refreshed.
+
 In project **Settings**, the Folder fact is an editor (a new absolute path and Save). When the
 registered folder no longer exists on disk, the setup, harness and context views show a
 missing-folder notice instead of failing, and the folder editor stays available so the path can
