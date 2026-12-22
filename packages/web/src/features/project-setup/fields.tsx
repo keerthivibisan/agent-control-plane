@@ -35,6 +35,7 @@ export function TextField({
   className = '',
   inputClassName = '',
   readOnly = false,
+  suggestions,
 }: {
   label: string;
   hint: ReactNode;
@@ -49,6 +50,8 @@ export function TextField({
   inputClassName?: string;
   /** Shown but fixed (a preset's value); still read and focusable. */
   readOnly?: boolean;
+  /** Values the browser offers while typing (a `<datalist>`); any other value can still be typed. */
+  suggestions?: { label: string; values: readonly string[] } | undefined;
 }) {
   const id = useId();
   return (
@@ -65,6 +68,7 @@ export function TextField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         readOnly={readOnly}
+        list={suggestions !== undefined ? `${id}-list` : undefined}
         inputMode={numeric ? 'numeric' : undefined}
         spellCheck={mono ? false : undefined}
         autoComplete="off"
@@ -74,6 +78,13 @@ export function TextField({
           `${mono ? 'font-mono' : ''} ${numeric ? 'tabular-nums' : ''} ${readOnly ? 'read-only:bg-sunken read-only:text-dim' : ''} ${inputClassName}`,
         )}
       />
+      {suggestions !== undefined ? (
+        <datalist id={`${id}-list`} aria-label={suggestions.label}>
+          {suggestions.values.map((v) => (
+            <option key={v} value={v} />
+          ))}
+        </datalist>
+      ) : null}
       <span id={`${id}-hint`} className={hintClass}>
         {hint}
       </span>
@@ -252,6 +263,8 @@ export function CheckboxField({
   checked,
   onChange,
   note,
+  disabled,
+  testId,
 }: {
   label: string;
   hint: ReactNode;
@@ -259,18 +272,22 @@ export function CheckboxField({
   onChange: (v: boolean) => void;
   /** An extra line, e.g. why the setting has no effect yet. */
   note?: ReactNode;
+  disabled?: boolean;
+  testId?: string;
 }) {
   const id = useId();
   return (
     <div
       className={`flex items-start gap-3 rounded-control border px-3 py-3 transition-colors ${
         checked ? 'border-accent/50 bg-accent-soft/40' : 'border-line-strong bg-panel'
-      }`}
+      } ${disabled === true ? 'opacity-60' : ''}`}
     >
       <input
         id={id}
         type="checkbox"
         checked={checked}
+        disabled={disabled}
+        data-testid={testId}
         onChange={(e) => onChange(e.target.checked)}
         aria-describedby={`${id}-hint`}
         className="mt-1 size-4 shrink-0 accent-accent"

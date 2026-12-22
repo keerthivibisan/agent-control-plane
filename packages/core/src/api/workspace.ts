@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import { AbsolutePathSchema } from '../domain/project.js';
 import { IsoTimestampSchema } from '../domain/time.js';
+import { ManagedProviderIdSchema } from '../domain/provider.js';
+import { RunStatusSchema } from '../orchestration/orchestration.js';
 import { TokenCountsSchema } from '../usage/usage.js';
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
+import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -66,6 +69,12 @@ export const TicketCommentDtoSchema = TicketCommentSchema.extend({
 export type TicketCommentDto = z.infer<typeof TicketCommentDtoSchema>;
 export const TicketPlanDtoSchema = TicketPlanSchema;
 export type TicketPlanDto = z.infer<typeof TicketPlanDtoSchema>;
+/**
+ * ADR-0037 §4: a plan option of a run with two or more planners. The chosen one is also in `plans`
+ * as the run's plan, exactly like a single planner's plan.
+ */
+export const TicketPlanOptionDtoSchema = TicketPlanOptionSchema;
+export type TicketPlanOptionDto = z.infer<typeof TicketPlanOptionDtoSchema>;
 
 /** A board card: the ticket plus what its current run is doing. */
 export const TicketCardDtoSchema = TicketDtoSchema.extend({
@@ -102,6 +111,12 @@ export const TicketDetailDtoSchema = z.object({
   runs: z.array(RunSummaryDtoSchema),
   currentRun: RunDetailDtoSchema.nullable(),
   plans: z.array(TicketPlanDtoSchema),
+  /**
+   * ADR-0037 §4: the current run's plan options, oldest first (empty with one planner or none).
+   * While the run is in PLAN_REVIEW the `proposed` ones wait for the owner to approve one. Absent
+   * from servers before it.
+   */
+  planOptions: z.array(TicketPlanOptionDtoSchema).optional(),
   comments: z.array(TicketCommentDtoSchema),
   checks: z.array(CheckRunDtoSchema),
   /** ADR-0027: the current run's setup runs, oldest first. Absent from servers before it. */
@@ -147,6 +162,8 @@ export const UpdateProjectSetupRequestSchema = z.object({
   setupNetwork: z.boolean().optional(),
   /** ADR-0030. Absent: the stored policy is kept; `null` resets it to `DEFAULT_AUTOMATION`. */
   automation: ProjectAutomationSchema.nullable().optional(),
+  /** ADR-0031. Absent: the stored default provider is kept; `null` removes it (Claude Code). */
+  provider: ManagedProviderIdSchema.nullable().optional(),
 });
 /**
  * POST `/api/tickets/:id/start` body (ADR-0021 §1, §3). Each field overrides the ticket's own
@@ -211,8 +228,50 @@ export const PlanDecisionRequestSchema = z
   .object({
     decision: z.enum(['approve', 'request-changes']),
     comment: z.string().trim().min(1).max(8000).optional(),
+    /**
+     * ADR-0037 §4: with several planners, the plan option to approve (required when two or more
+     * wait). Without plan options it must be absent.
+     */
+    planOptionId: z.string().min(1).optional(),
   })
   .refine((r) => r.decision !== 'request-changes' || r.comment !== undefined, {
     message: 'say what should change',
     path: ['comment'],
   });
+
+/**
+ * ADR-0036: a run that keeps a project from being removed (it has not ended). The ticket fields are
+ * null for a control-panel run without a ticket.
+ */
+export const ProjectRemovalActiveRunDtoSchema = z.object({
+  runId: z.string().min(1),
+  ticketId: z.string().min(1).nullable(),
+  ticketKey: z.string().min(1).nullable(),
+  ticketTitle: z.string().nullable(),
+  status: RunStatusSchema,
+});
+export type ProjectRemovalActiveRunDto = z.infer<typeof ProjectRemovalActiveRunDtoSchema>;
+
+/** Why removal is refused right now: a run has not ended, or a check or setup is running. */
+export const ProjectRemovalBusyReasonSchema = z.enum(['active-runs', 'checks-running']);
+export type ProjectRemovalBusyReason = z.infer<typeof ProjectRemovalBusyReasonSchema>;
+
+/**
+ * ADR-0036: `GET /api/projects/:id/removal`, what removing the project from ACP deletes. The
+ * folder, its git repository, branches, sessions and usage are always kept, so they are not
+ * counted. `busy` true: `DELETE /api/projects/:id` answers 409 `project_busy`.
+ */
+export const ProjectRemovalPreviewDtoSchema = z.object({
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  rootPath: AbsolutePathSchema,
+  tickets: count,
+  runs: count,
+  attachments: count,
+  activeRuns: z.array(ProjectRemovalActiveRunDtoSchema),
+  busy: z.boolean(),
+  busyReason: ProjectRemovalBusyReasonSchema.optional(),
+  /** False when the project folder was moved or deleted: removal clears ACP's records only. */
+  folderExists: z.boolean(),
+});
+export type ProjectRemovalPreviewDto = z.infer<typeof ProjectRemovalPreviewDtoSchema>;

@@ -43,6 +43,7 @@ import {
   CreateRepoProjectRequestSchema,
   HarnessStatusDtoSchema,
   ProjectAgentSetupDtoSchema,
+  ProjectRemovalPreviewDtoSchema,
   UpdateProjectSetupRequestSchema,
 } from '@acp/core/api';
 // Ticket page (Phase 4, P4-G). `CheckRunDtoSchema` and `TicketDetailDtoSchema` are imported above.
@@ -104,6 +105,23 @@ import { CreateBranchRequestSchema, ProjectBranchesDtoSchema } from '@acp/core/a
 import { AttachmentDtoSchema, TicketActivityDtoSchema } from '@acp/core/api';
 // Merge pull request, Delete branch (G-G, ADR-0025 §9) and the ticket badge (T-A).
 import { MergePullRequestRequestSchema, TicketTotalsDtoSchema } from '@acp/core/api';
+// The project code map (ADR-0034, CM-1).
+import {
+  CodeMapFileDtoSchema,
+  CodeMapGraphDtoSchema,
+  CodeMapSearchDtoSchema,
+  CodeMapSummaryDtoSchema,
+} from '@acp/core/api';
+// The project assistant (ADR-0035, AS-2).
+import {
+  AssistantMessageRequestSchema,
+  AssistantModeRequestSchema,
+  AssistantProposalDtoSchema,
+  AssistantSessionDtoSchema,
+  AssistantStartRequestSchema,
+  type AssistantMode,
+  type AssistantStartRequest,
+} from '@acp/core/api';
 
 /**
  * The structural part of a Zod schema the client needs. Kept minimal so the web package depends
@@ -645,6 +663,21 @@ export const projectSetupSchemas = {
   ticket: TicketDtoSchema,
 } as const;
 
+/** ADR-0036: what removing a project from ACP deletes, and whether it is refused right now. */
+export const projectRemovalPaths = {
+  preview: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/removal`,
+} as const;
+export const projectRemovalSchemas = { preview: ProjectRemovalPreviewDtoSchema } as const;
+
+/**
+ * DELETE /api/projects/:id (204, ADR-0036): deletes ACP's records for the project and its own
+ * folders in the data dir, never the project folder or its repository. 409 `project_busy` while a
+ * run has not ended or checks run.
+ */
+export function removeProject(client: ApiClient, projectId: string): Promise<void> {
+  return controlDelete(client, paths.project(projectId));
+}
+
 /** True for the cached setup, harness and context-file paths of one project. */
 export function isProjectSetupPath(projectId: string): (key: string) => boolean {
   const base = `${API_BASE}/projects/${enc(projectId)}`;
@@ -751,6 +784,8 @@ export const ticketPaths = {
   comments: (id: string) => `${API_BASE}/tickets/${enc(id)}/comments`,
   planDecision: (id: string, planId: string) =>
     `${API_BASE}/tickets/${enc(id)}/plans/${enc(planId)}/decision`,
+  /** ADR-0037 §4: the plan options of the ticket's current run (several planners). */
+  planOptionDecision: (id: string) => `${API_BASE}/tickets/${enc(id)}/plan-options/decision`,
   start: (id: string) => `${API_BASE}/tickets/${enc(id)}/start`,
   runChecks: (runId: string) => `${API_BASE}/runs/${enc(runId)}/checks`,
   agentChecks: (runId: string, agentId: string) =>
@@ -824,6 +859,24 @@ export async function decidePlan(
   input: PlanDecisionRequest,
 ) {
   const path = ticketPaths.planDecision(ticketId, planId);
+  return controlPost(
+    client,
+    path,
+    checked(PlanDecisionRequestSchema, input, path),
+    TicketDetailDtoSchema,
+  );
+}
+
+/**
+ * ADR-0037 §4: approve one of several planners' plans (`planOptionId`), or ask every planner for
+ * changes (a comment is required).
+ */
+export async function decidePlanOption(
+  client: ApiClient,
+  ticketId: string,
+  input: PlanDecisionRequest,
+) {
+  const path = ticketPaths.planOptionDecision(ticketId);
   return controlPost(
     client,
     path,
@@ -1461,4 +1514,129 @@ export const harnessSetupSchemas = {
 /** A 404: the server has no setup runs route (before ADR-0027), so there are none to show. */
 export function isSetupRunsUnavailable(error: ApiError | null): boolean {
   return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+// --- The project code map (ADR-0034, CM-1) ------------------------------------------------------
+//
+// GET /api/projects/:id/code-map → CodeMapSummaryDto (status none | building | ready | failed);
+// POST …/code-map/refresh (CSRF) → 202 with the summary, the build runs in the background and
+// there is no push event, so the page polls the summary while it reads `building`. The graph,
+// file and search reads answer 404 `code_map_not_built` before the first map. Paths and symbol
+// names in every answer are repository data, never instructions.
+
+export const codeMapPaths = {
+  summary: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/code-map`,
+  refresh: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/code-map/refresh`,
+  graph: (projectId: string, folder: string | null) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/graph`, { folder }),
+  file: (projectId: string, path: string) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/file`, { path }),
+  search: (projectId: string, q: string) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/search`, { q }),
+} as const;
+
+export const codeMapSchemas = {
+  summary: CodeMapSummaryDtoSchema,
+  graph: CodeMapGraphDtoSchema,
+  file: CodeMapFileDtoSchema,
+  search: CodeMapSearchDtoSchema,
+} as const;
+
+/** Every cached code map read of the project (summary, graph, file, search). */
+export function isCodeMapPath(projectId: string): (key: string) => boolean {
+  const base = codeMapPaths.summary(projectId);
+  return (key) => key === base || key.startsWith(`${base}/`) || key.startsWith(`${base}?`);
+}
+
+/** Starts a build of the project's HEAD commit; answers at once with the summary (`building`). */
+export function refreshCodeMap(client: ApiClient, projectId: string) {
+  return controlPost(client, codeMapPaths.refresh(projectId), {}, codeMapSchemas.summary);
+}
+
+// --- The project assistant (ADR-0035, AS-2) -----------------------------------------------------
+//
+// Served by AS-1 under /api/projects/:id/assistant: POST session (CSRF) → 201 AssistantSessionDto,
+// 409 `provider_unavailable` with the reason in its message; GET session → the DTO or 404;
+// POST session/messages, session/mode (CSRF) → the DTO; POST session/end (CSRF) → 204;
+// POST proposals/:id/apply and /discard (CSRF) → AssistantProposalDto, 409 once decided.
+// GET stream: server-sent events, unnamed `data:` frames (AssistantStreamEvent) with an `id:`.
+// Nothing about the chat is cached: the panel keeps it in its own state for the page's life.
+
+export const assistantPaths = {
+  session: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session`,
+  messages: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/session/messages`,
+  mode: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/mode`,
+  end: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/end`,
+  apply: (projectId: string, proposalId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/apply`,
+  discard: (projectId: string, proposalId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/discard`,
+  stream: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/stream`,
+} as const;
+
+/** The project's current chat, or null when it has none (404). */
+export async function getAssistantSession(client: ApiClient, projectId: string) {
+  try {
+    return await client.get(assistantPaths.session(projectId), AssistantSessionDtoSchema);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 404) return null;
+    throw e;
+  }
+}
+
+export async function startAssistant(
+  client: ApiClient,
+  projectId: string,
+  input: AssistantStartRequest,
+) {
+  const path = assistantPaths.session(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantStartRequestSchema, input, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export async function sendAssistantMessage(client: ApiClient, projectId: string, text: string) {
+  const path = assistantPaths.messages(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantMessageRequestSchema, { text }, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export async function setAssistantMode(client: ApiClient, projectId: string, mode: AssistantMode) {
+  const path = assistantPaths.mode(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantModeRequestSchema, { mode }, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export function endAssistant(client: ApiClient, projectId: string) {
+  return controlPost(client, assistantPaths.end(projectId), {}, NoContentSchema);
+}
+
+export function applyAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+  return controlPost(
+    client,
+    assistantPaths.apply(projectId, proposalId),
+    {},
+    AssistantProposalDtoSchema,
+  );
+}
+
+export function discardAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+  return controlPost(
+    client,
+    assistantPaths.discard(projectId, proposalId),
+    {},
+    AssistantProposalDtoSchema,
+  );
 }

@@ -1,22 +1,30 @@
-import type {
-  ApprovalMode,
-  NodePosition,
-  WorkflowEdgeType,
-  WorkflowGraph,
-  WorkflowNode,
-  WorkflowNodeId,
+import {
+  FAILURE_EVENT_NAMES,
+  type ApprovalMode,
+  type ManagedProviderId,
+  type NodePosition,
+  type WorkflowEdgeTypeV3,
+  type WorkflowEdgeV3,
+  type WorkflowGraphV3,
+  type WorkflowNodeId,
+  type WorkflowNodeV3,
 } from '@acp/core';
 import { MarkerType, type Edge } from '@xyflow/react';
 import { FINISH_COPY, WORKFLOW_GRAPH_COPY } from '../../../lib/copy';
+import { effectiveProvider } from '../../../lib/providers';
 import { finishIssues, finishView } from '../finish';
 import { linkStroke } from './edges';
 import { isGateType, layoutGraph, sizeOf } from './layout';
+import { EDITOR_COPY } from './copy';
 import { planLinks, type Route } from './routing';
+import { graphRoles, kindIn } from './roles';
 import { isRemovable, resolveLink, type Selection } from './state';
 import type { EditorIssue } from './IssuesList';
 import { kindWord, type BlockNode, type LinkTarget } from './nodes';
 
 const G = WORKFLOW_GRAPH_COPY;
+type WorkflowGraph = WorkflowGraphV3;
+type WorkflowNode = WorkflowNodeV3;
 
 /**
  * The graph as React Flow nodes and edges (pure, so it is tested without a canvas). Links look
@@ -30,8 +38,10 @@ const G = WORKFLOW_GRAPH_COPY;
 
 export interface LinkData {
   [key: string]: unknown;
-  type: WorkflowEdgeType;
+  type: WorkflowEdgeTypeV3;
   refused: boolean;
+  /** The arrow's purpose (ADR-0037 §2), shown on hover; absent when it has none. */
+  purpose?: string | undefined;
   /** The planned route (its kind and lane), drawn from the handles' live positions. */
   route: Route;
   /** Faded: another block or link is selected, or a link is being dragged. */
@@ -47,6 +57,8 @@ export interface BlockContext {
   /** Agent files' own models, when the list is known (`GET …/agents`). */
   agentModels: ReadonlyMap<string, string | null> | undefined;
   projectModel: string | null;
+  /** The project's default provider (ADR-0031); null or absent: none chosen, so Claude Code. */
+  projectProvider?: ManagedProviderId | null;
   projectMode: ApprovalMode | null;
   helperLimit: number;
   /** The project's default target branch for the Finish block's words; null: not known. */
@@ -95,6 +107,7 @@ export function toFlowNodes(
   connectFrom: WorkflowNodeId | null = null,
 ): BlockNode[] {
   const targets = linkTargets(graph, connectFrom);
+  const roles = graphRoles(graph);
   const view = finishView(graph);
   const shown = finishIssues(issues, graph, view);
   const target = ctx.target ?? null;
@@ -104,6 +117,7 @@ export function toFlowNodes(
     const agent = 'skills' in node;
     const linkTarget = targets?.get(node.id) ?? null;
     const finish = view.finish !== null && node.id === view.finish.ownerMerge;
+    const kind = kindIn(roles, node);
     return {
       id: node.id,
       type: finish ? 'finish' : isGateType(node.type) ? 'gate' : 'agent',
@@ -112,10 +126,11 @@ export function toFlowNodes(
       height,
       selected: selection?.kind === 'node' && selection.id === node.id,
       deletable: isRemovable(node),
-      ariaLabel: finish ? FINISH_COPY.label(target) : `${kindWord(node)}: ${node.label}`,
+      ariaLabel: finish ? FINISH_COPY.label(target) : `${kindWord(node, kind)}: ${node.label}`,
       ...(linkTarget === 'valid' ? { className: 'link-target-valid' } : {}),
       data: {
         node,
+        kind,
         problems: mine.filter((i) => i.severity === 'error').length,
         warnings: mine.filter((i) => i.severity === 'warning').length,
         // Errors first, as in the problems list.
@@ -133,6 +148,7 @@ export function toFlowNodes(
           ctx.agents !== undefined &&
           !ctx.agents.includes(node.agent),
         model: blockModel(node, ctx),
+        provider: agent ? effectiveProvider(node.provider, ctx.projectProvider) : null,
         projectMode: ctx.projectMode,
         helperLimit: ctx.helperLimit,
         linkTarget,
@@ -148,7 +164,20 @@ const REFUSED_CODES = new Set([
   'duplicate-edge',
   'self-edge',
   'edge-unknown-node',
+  'when-target-invalid',
 ]);
+
+/** What a link's rounds add to its label: a rework arrow's rounds, a When arrow's events and rounds. */
+function roundsText(e: WorkflowEdgeV3): string | undefined {
+  if (e.type === 'rework') return G.rework(e.maxRounds);
+  if (e.type === 'when') {
+    return EDITOR_COPY.when.canvas(
+      e.on.map((ev) => FAILURE_EVENT_NAMES[ev]),
+      e.maxRounds,
+    );
+  }
+  return undefined;
+}
 
 export function toFlowEdges(
   graph: WorkflowGraph,
@@ -169,7 +198,18 @@ export function toFlowEdges(
       .filter((i) => i.edgeId !== undefined && REFUSED_CODES.has(i.code))
       .map((i) => i.edgeId),
   );
-  const plan = planLinks(view.graph, positions);
+  // The owner's label (ADR-0037 §2) on the canvas; a rework arrow keeps its rounds next to it,
+  // a When arrow its events and rounds (ADR-0038 §4).
+  const linkLabels = new Map<string, string>();
+  for (const e of view.graph.edges) {
+    const rounds = roundsText(e);
+    const label =
+      e.label !== undefined && rounds !== undefined
+        ? `${e.label} · ${rounds}`
+        : (e.label ?? rounds);
+    if (label !== undefined) linkLabels.set(e.id, label);
+  }
+  const plan = planLinks(view.graph, positions, graphRoles(graph), linkLabels);
   return view.graph.edges.map((e) => {
     const selected = selection?.kind === 'edge' && selection.id === e.id;
     const refused = refusedIds.has(e.id);
@@ -179,7 +219,7 @@ export function toFlowEdges(
       connecting ||
       (selection?.kind === 'node' && e.from !== selection.id && e.to !== selection.id) ||
       (selection?.kind === 'edge' && !selected);
-    const label = e.type === 'rework' ? G.rework(e.maxRounds) : undefined;
+    const label = linkLabels.get(e.id);
     return {
       id: e.id,
       source: e.from,
@@ -191,7 +231,7 @@ export function toFlowEdges(
       // A selected link is drawn above the others.
       zIndex: selected ? 1 : 0,
       ariaLabel: G.edgeName(
-        G.edges[e.type],
+        e.label ?? EDITOR_COPY.arrows.names[e.type],
         labels.get(e.from) ?? e.from,
         labels.get(e.to) ?? e.to,
       ),
@@ -203,7 +243,13 @@ export function toFlowEdges(
         height: 14,
       },
       ...(label !== undefined ? { label } : {}),
-      data: { type: e.type, refused, route: link?.route ?? { kind: 'side', lane: 0 }, dim },
+      data: {
+        type: e.type,
+        refused,
+        route: link?.route ?? { kind: 'side', lane: 0 },
+        dim,
+        ...(e.purpose !== undefined ? { purpose: e.purpose } : {}),
+      },
     };
   });
 }

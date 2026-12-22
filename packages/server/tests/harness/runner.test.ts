@@ -364,6 +364,33 @@ describe('createCheckRunner', { timeout: 30_000 }, () => {
     );
   });
 
+  it('ADR-0041 §6: queues the container sweep like a check, between the runs around it', async () => {
+    const root = checkout();
+    const order: string[] = [];
+    const runner = createCheckRunner({
+      docker: {
+        available: () => Promise.resolve({ ok: true, version: 'fake' }),
+        imageExists: () => Promise.resolve('present'),
+        kill: () => Promise.resolve(true),
+        remove: () => Promise.resolve(true),
+        sweep: (projectIds) => {
+          order.push(`sweep ${[...projectIds].join(',')}`);
+          return Promise.resolve({ removed: 2 });
+        },
+      },
+    });
+    const call = (tag: string) =>
+      runner.run({ ...base, root, checks: [check(tag, ['node', 'scripts/slow.mjs', tag])] });
+    const [first, swept, second] = await Promise.all([
+      call('a').then((r) => (order.push('run a'), r)),
+      runner.sweep(new Set(['p1'])),
+      call('b').then((r) => (order.push('run b'), r)),
+    ]);
+    expect(swept).toEqual({ removed: 2 });
+    expect([...first, ...second].map((r) => r.status)).toEqual(['passed', 'passed']);
+    expect(order).toEqual(['run a', 'sweep p1', 'run b']);
+  });
+
   it('skips the remaining checks when stopped, and stops the running one', async () => {
     const root = checkout();
     const controller = new AbortController();

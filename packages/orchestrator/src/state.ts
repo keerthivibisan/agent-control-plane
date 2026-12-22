@@ -1,9 +1,11 @@
 import type {
   AgentEffort,
-  AgentRoleKind,
+  AgentMessageKind,
+  RunAgentKind,
   AgentRun,
   CheckSelection,
   HelperOutcomeKind,
+  ManagedProviderId,
   VerificationAssessmentInput,
   AllowRule,
   ApprovalKindSchema,
@@ -14,6 +16,8 @@ import type {
   ChangeReviewerMode,
   ChangeState,
   ChangeVerdict,
+  FailedTest,
+  FailureEvent,
   OrchestrationRun,
   PermissionDecision,
   ProjectApprovals,
@@ -21,8 +25,11 @@ import type {
   ReviewScope,
   ReviewState,
   CompileContext,
+  StartingPoints,
+  TestResultStatus,
   TicketPlan,
-  WorkflowGraph,
+  ToolUseCounts,
+  AnyWorkflowGraph,
   WorkflowNodeId,
 } from '@acp/core';
 import type { z } from 'zod';
@@ -37,10 +44,21 @@ export type ApprovalKind = z.infer<typeof ApprovalKindSchema>;
  * (ADR-0009/0015): `task` is the owner-facing task text, `latestActivity` is content-free.
  */
 export interface EngineAgent extends AgentRun {
+  /**
+   * ADR-0031: the provider running this agent, fixed when it is created (`nodeProvider`): its
+   * node's, else the project's default, else Claude Code (every agent before ADR-0031). Its
+   * sessions, follow-ups and usage belong to this provider.
+   */
+  provider: ManagedProviderId;
   /** Soft cap in budget tokens (ADR-0014); starts at the run's `maxTokensPerAgent`, owner may raise. */
   budgetLimit: number;
   /** Latest content-free activity line from the adapter, redacted and capped at 200 characters. */
   latestActivity: string | null;
+  /**
+   * ADR-0034 (CM-2): this agent's tool calls by category (`tool-use` events), content-free.
+   * Absent until the first one; persisted in `agent_runs.tool_counts`.
+   */
+  toolCounts?: ToolUseCounts;
   /** Null for the lead and for live workers; `pending` once a worker ends, until the owner decides. */
   review: ReviewState | null;
   /** Provider-reported cost of this agent's query; always an estimate, never summed. */
@@ -85,6 +103,66 @@ export interface EngineAgent extends AgentRun {
    * lead is told it when the change is sealed. In memory with the live run.
    */
   reportedOutcome?: { kind: HelperOutcomeKind; note: string };
+  /**
+   * ADR-0033 §3: `ask_lead` questions this agent asked that its parent has not answered yet (a
+   * `message_agent` from the parent answers them all). Absent means none. In memory with the run.
+   */
+  openQuestions?: number;
+  /**
+   * ADR-0034 §4 (CM-3): the files and notes this helper started from (its `start_agent` call's,
+   * else its plan step's). A rework turn in a fresh session gets them again; a resumed session
+   * has them already. In memory with the live run.
+   */
+  startingPoints?: StartingPoints;
+  /**
+   * ADR-0037 §2: the agents whose output note (findings, plan, review, work note) this agent was
+   * given through a research or custom arrow, in its brief or as a notice, so none is sent twice
+   * (`handoffs.ts`). In memory with the live run; absent until the first.
+   */
+  receivedFrom?: readonly string[];
+}
+
+/** ADR-0037 §5: one change reviewer of a review fan-out and what it gave. */
+export interface FanOutReview {
+  nodeId: WorkflowNodeId;
+  agentRunId: string;
+  verdict: ChangeVerdict | null;
+  /** Its findings as submitted (redacted, capped); null without a verdict. */
+  findings: string | null;
+}
+// A review whose verdict is null and whose agent is no longer live ended without a verdict ("no
+// verdict"); the lead is told so with the other verdicts.
+
+/**
+ * ADR-0037 §5: a change reviewed by several change reviewers. The decision waits for every one:
+ * each submits its review or ends without one ("no verdict"). In memory with the live run.
+ */
+export interface EngineFanOut {
+  /** Reviewer nodes not started yet (no helper slot was free), in route order. */
+  pending: readonly WorkflowNodeId[];
+  reviews: readonly FanOutReview[];
+}
+
+/**
+ * ADR-0037 §4: one planner's plan in a run with two or more planners. Every planner submits one;
+ * the owner approves one option, which becomes the run's plan (`RunState.plans`); the others are
+ * kept as `not-chosen`. In memory with the live run (AR-4 stores the drafts).
+ */
+export interface PlanOption {
+  id: string;
+  /** The planner that submitted it, and its node. */
+  agentRunId: string;
+  nodeId: WorkflowNodeId;
+  /** The planner node's label (owner text from the graph). */
+  label: string;
+  summary: string;
+  steps: TicketPlan['steps'];
+  plannedHelpers: number;
+  /** The helper node each step resolved to (ADR-0023 §7), when the graph has named helpers. */
+  stepHelpers?: readonly WorkflowNodeId[];
+  /** `superseded`: the owner asked every planner for changes, or the planner submitted again. */
+  status: 'proposed' | 'chosen' | 'not-chosen' | 'superseded';
+  createdAt: string;
 }
 
 /**
@@ -93,6 +171,63 @@ export interface EngineAgent extends AgentRun {
  * `headCommit` are persisted (`managed_workspaces`); the rest lives with the live run, since a
  * restart puts every undecided change in `needs-owner` (ADR-0013 §7).
  */
+/** ADR-0038 §1: what one tester reported with `report_test_results`, redacted. */
+export interface EngineTestResults {
+  status: TestResultStatus;
+  failed: readonly FailedTest[];
+  summary: string;
+  /** The tester's turn when it reported (`testTurnOf`): one report per turn. */
+  turn: number;
+}
+
+/**
+ * ADR-0038 §4 (FR-5): one fix the engine started along a When arrow (`failure-router.ts`). In
+ * memory with the live run, like the other engine notes; the rendered failure context is the
+ * same quoted data the lead got (test names and messages, check output tails, review findings,
+ * file names), never conversation content.
+ */
+export interface EngineFix {
+  id: string;
+  event: FailureEvent;
+  /** The block where the failure happened, or null for a merge conflict at the ticket merge. */
+  sourceNodeId: string | null;
+  /** The route's rounds key (`failureRounds`): the When arrow and the failure's lineage. */
+  roundsKey: string;
+  /**
+   * The failure's lineage: the first failing change's agent id (or `ticket`). A fixer's own later
+   * failures keep it, so a chain of new fixers never gets fresh rounds (FR-7).
+   */
+  lineage: string;
+  /** The agent whose change failed, when the failure is about one. */
+  changeAgentId?: string;
+  /** The agent doing the fix: the change's own helper (`rework`) or a new helper (`new`). */
+  fixerAgentRunId: string;
+  targetNodeId: string;
+  mode: 'rework' | 'new';
+  round: number;
+  maxRounds: number;
+  /** `running` until the lead moves it (`reroute_fix`): `rerouted` or `taken-over`. */
+  status: 'running' | 'rerouted' | 'taken-over';
+  /** The lead already moved this round's fix to a helper once (`reroute_fix`; FR-7 bound). */
+  moved?: true;
+  /** The fixer was found as the author (a route or a move to Author): the live graph's Author block. */
+  viaAuthor?: true;
+  /** The rendered failure context (quoted data), for a reroute. */
+  context: string;
+  /** The one known author's block and role at the failure, for a reroute to `author`. */
+  soleAuthor?: { nodeId: string; role: string };
+  /** The When arrow's label and purpose (owner text), when it has them. */
+  label?: string;
+  purpose?: string;
+  /**
+   * ADR-0038 §4 (amended 2026-11-14): the tester node that runs again once the fixer's change is
+   * merged (the failure was that tester's, and the arrow's retest is on); absent: no retest.
+   */
+  retestNodeId?: string;
+  /** The tester started for that retest (its failures keep this fix's lineage and rounds). */
+  retestAgentRunId?: string;
+}
+
 export interface EngineChange {
   state: ChangeState;
   /** Rework rounds used so far; also the current review round (0 = the first review). */
@@ -106,6 +241,13 @@ export interface EngineChange {
   /** The sealed commit; null before sealing (or for a stopped helper's unsealed work). */
   headCommit: string | null;
   changedFiles: number | null;
+  /**
+   * ADR-0038 §2: the repository paths the sealed change touches (at most `MAX_CHANGE_FILES`), as
+   * the server reported them with the seal; the failure context matches failing files against
+   * them to name the likely authors. Absent before the seal, or when the server sent none. In
+   * memory with the live run.
+   */
+  files?: readonly string[];
   /** When the change became `ready`: reviewers take the oldest first. */
   readyAt: string | null;
   /** The required harness checks on the change, as the server last reported them. */
@@ -150,6 +292,11 @@ export interface EngineChange {
    * `MAX_FAILED_MERGES` the change goes to the owner. Absent means none. In memory with the run.
    */
   failedMerges?: number;
+  /**
+   * ADR-0037 §5: the round's review fan-out, when the change's route has two or more change
+   * reviewers. `reviewerAgentRunId` is then the first of them. Absent otherwise.
+   */
+  fanOut?: EngineFanOut;
 }
 
 /**
@@ -278,9 +425,10 @@ export interface RunState {
   /**
    * The workflow graph the run follows (ADR-0023), snapshotted at creation with the context it is
    * compiled with. Absent: a version 1 run, which compiles its `workflow` migrated
-   * (`programOf`). The program itself is never stored.
+   * (`programOf`). The program itself is never stored. Version 2 or 3 (ADR-0037): `programOf`
+   * compiles either, so a run keeps the version it started with.
    */
-  graph?: WorkflowGraph;
+  graph?: AnyWorkflowGraph;
   /** The context `graph` compiles with (project mode, ticket and run ceilings, overrides). */
   graphContext?: CompileContext;
   /**
@@ -288,6 +436,53 @@ export interface RunState {
    * order. Used for the lead's brief of the approved plan. In memory with the live run.
    */
   planStepHelpers?: Readonly<Record<string, readonly WorkflowNodeId[]>>;
+  /**
+   * ADR-0037 §3: each researcher's findings note (`report_findings`), by agent run id, redacted
+   * and capped. Kept for the agents it researches for (AR-3 routes it to them); stored as a ticket
+   * comment of kind `research` by the server. In memory with the live run; one note per researcher.
+   */
+  findingsByAgent?: Readonly<Record<string, string>>;
+  /**
+   * ADR-0038 §1: each tester's latest structured test results (`report_test_results`), by agent
+   * run id, redacted. Kept for the failure context (FR-2); stored as ticket comments of kind
+   * `test-results` by the server. In memory with the live run; one report per tester turn.
+   */
+  testResultsByAgent?: Readonly<Record<string, EngineTestResults>>;
+  /**
+   * ADR-0037 §2: the output note of agents whose node hands off along a custom arrow (a planner's
+   * plan, a change reviewer's verdict and findings, a final reviewer's posts, a helper's or
+   * tester's `report_work` note), redacted and capped. Researchers' notes stay in
+   * `findingsByAgent`. In memory with the live run.
+   */
+  outputNotes?: Readonly<Record<string, string>>;
+  /**
+   * ADR-0037 §2: the first message of an agent the engine created but holds (QUEUED) until the
+   * agents it waits for finished: a planner, or the lead when it plans, behind its researchers
+   * and custom arrows. By agent run id; removed when the agent starts. In memory; owner text only
+   * (the ticket brief).
+   */
+  pendingBriefs?: Readonly<Record<string, string>>;
+  /**
+   * ADR-0037 §3: the ticket part of a researcher's brief (`ticketResearcherPrompt`), kept for the
+   * run's researchers, engine-started or started by the lead. In memory; owner text only.
+   */
+  researchBrief?: string;
+  /**
+   * ADR-0037 §4: the plan options of a run with two or more planners, oldest first. The owner
+   * approves one (`decidePlanOption`); it becomes the run's approved plan in `plans`. In memory
+   * with the live run (AR-4 stores the drafts).
+   */
+  planOptions?: readonly PlanOption[];
+  /**
+   * ADR-0038 §4 (FR-5): the fixes started along When arrows, oldest first. In memory with the live
+   * run; after a restart the lead decides every failure again.
+   */
+  fixes?: readonly EngineFix[];
+  /**
+   * ADR-0038 §4 (FR-5): fix rounds used per When arrow and failure lineage (`EngineFix.roundsKey`).
+   * In memory with the live run.
+   */
+  failureRounds?: Readonly<Record<string, number>>;
 }
 
 /** `RunState.ownerWait`: the run's waits for the owner so far. */
@@ -335,13 +530,13 @@ export interface EngineContext {
  * I/O itself. Effects carry ids and engine-generated text only, except `send-to-agent`/`start-agent`
  * (the owner's chat, a lead's message or task for a worker), `chat-message` (ADR-0015) and the
  * owner-facing notes kept as ticket comments (`review-comment`, `change-comment`,
- * `handover-summary`, `agent-note`).
+ * `handover-summary`, `agent-note`, `record-findings`).
  */
 export type EngineEffect =
   | {
       type: 'start-agent';
       agentRunId: string;
-      kind: AgentRoleKind;
+      kind: RunAgentKind;
       role: string;
       /** First user message: the owner's first chat message or the ticket brief (lead), or the task (worker). */
       prompt: string;
@@ -377,6 +572,12 @@ export type EngineEffect =
        */
       effort?: AgentEffort;
       /**
+       * ADR-0031: the node's provider (already resolved against the project's default), present
+       * only when the node or the project sets one. Absent: Claude Code. Equal to the agent's
+       * `EngineAgent.provider`; the server starts the agent with that provider's adapter.
+       */
+      provider?: ManagedProviderId;
+      /**
        * A rework turn (ADR-0021 §3): the helper works again in its own worktree on the comments in
        * `prompt`, resuming `resumeSessionId` (null: a fresh session). Never with `canStartHelpers`.
        */
@@ -405,6 +606,12 @@ export type EngineEffect =
        * or run tightened its mode: tightening never removes a protection.
        */
       sandbox?: boolean;
+      /**
+       * ADR-0034 §4 (CM-3): a helper's starting points (the lead's files and notes). The server
+       * renders them with the run's code map (`renderStartingPoints`) and adds them to `prompt`.
+       * Absent when there are none, and on a rework turn that resumes its session (it has them).
+       */
+      startingPoints?: StartingPoints;
     }
   /**
    * Before a reviewer's `start-agent` (ADR-0019): create a temporary detached checkout and start
@@ -487,6 +694,13 @@ export type EngineEffect =
       verdict: ChangeVerdict | null;
       decision: ChangeDecision | null;
       decidedBy: ChangeDecider | null;
+      /**
+       * ADR-0037 §5: a review fan-out's started reviewers, each with its own verdict, in start
+       * order. Each gets its own row of the round (upsert by (agentRunId, round, reviewer's
+       * agentRunId)); `verdict` above is then the combined one and is not stored on any reviewer's
+       * row, and the decision gets a row of its own. Absent for a single reviewer.
+       */
+      reviewers?: readonly { agentRunId: string; verdict: ChangeVerdict | null }[];
     }
   /**
    * The lead's or owner's note on a change (rework comments, discard reason, question for the
@@ -500,7 +714,18 @@ export type EngineEffect =
       kind: 'rework' | 'discard' | 'ask-owner';
       body: string;
     }
-  | { type: 'send-to-agent'; agentRunId: string; text: string }
+  /**
+   * Text for an agent's process. `message` marks lead/agent messaging (ADR-0033): the server
+   * records its metadata in the run's outbox (never the text), holds it while the recipient cannot
+   * take input, and reports its delivery state. Without `message`: plain input (owner chat, the
+   * resume after a raise), sent or queued as before.
+   */
+  | {
+      type: 'send-to-agent';
+      agentRunId: string;
+      text: string;
+      message?: { from: string; kind: AgentMessageKind };
+    }
   /** Stop the current turn but keep the session (budget cap reached). */
   | { type: 'interrupt-agent'; agentRunId: string }
   /** End the agent's query. Cancellation emits workers first, then the lead. */
@@ -510,7 +735,13 @@ export type EngineEffect =
   | { type: 'resolve-permission'; approvalId: string; decision: PermissionDecision }
   /** Store and publish a chat line (ADR-0015). Only owner text and the lead's replies. */
   | { type: 'chat-message'; role: 'owner' | 'lead'; text: string }
-  | { type: 'link-session'; agentRunId: string; providerSessionId: string }
+  /** The agent's session started: link it, under the agent's provider (ADR-0031). */
+  | {
+      type: 'link-session';
+      agentRunId: string;
+      provider: ManagedProviderId;
+      providerSessionId: string;
+    }
   /**
    * A follow-up turn of the ended lead (ADR-0020): resume its saved session `resumeSessionId` in
    * the project root, answers-only (read-only tools, no control tools), for this one message.
@@ -520,6 +751,8 @@ export type EngineEffect =
   | {
       type: 'start-follow-up';
       agentRunId: string;
+      /** The lead's provider: a session is resumed only by its own provider (ADR-0031 §7). */
+      provider: ManagedProviderId;
       resumeSessionId: string;
       prompt: string;
       model?: string;
@@ -543,9 +776,48 @@ export type EngineEffect =
    */
   | { type: 'agent-note'; agentRunId: string; body: string }
   /**
+   * ADR-0037 §3: a researcher's `report_findings` note, redacted and capped at
+   * `MAX_RESEARCH_FINDINGS_CHARS`. Stored with the transition as ticket comments of kind `research`
+   * with the agent run (owner-facing findings, like a reviewer's, ADR-0021 §6).
+   */
+  | { type: 'record-findings'; agentRunId: string; ticketId: string; runId: string; text: string }
+  /**
+   * ADR-0038 §1: a tester's `report_test_results`, redacted, as the comment text (status line,
+   * summary, failing tests). Stored with the transition as ticket comments of kind `test-results`
+   * with the agent run (split into parts when longer than a comment body).
+   */
+  | {
+      type: 'record-test-results';
+      agentRunId: string;
+      ticketId: string;
+      runId: string;
+      status: TestResultStatus;
+      text: string;
+    }
+  /**
    * ADR-0030 §5: the helper's reported outcome (and a resolver's assessment). The server records it
    * on the agent's conflict-resolution operation when it has one; nothing else is stored.
    */
+  /**
+   * ADR-0038 §4 (FR-5): a failure went along a When arrow. `fix-started`: `fixerAgentRunId` is
+   * fixing it (round `round` of `maxRounds`); `rerouted`: the lead moved the fix to
+   * `fixerAgentRunId` (or took it over: none); `to-lead`: the failure went to the lead (`reason`).
+   * Metadata only: the server writes a one-line app comment from its own records and the node
+   * labels; no failure text.
+   */
+  | {
+      type: 'failure-routed';
+      kind: 'fix-started' | 'rerouted' | 'to-lead';
+      event: FailureEvent;
+      fixId: string | null;
+      fixerAgentRunId: string | null;
+      /** The fixer's node, or null for the lead. */
+      targetNodeId: string | null;
+      sourceNodeId: string | null;
+      round: number | null;
+      maxRounds: number | null;
+      reason: 'target-lead' | 'rounds-used' | 'blocked' | 'author-unclear' | null;
+    }
   | {
       type: 'helper-outcome';
       agentRunId: string;
@@ -563,6 +835,26 @@ export type EngineEffect =
   | { type: 'plan-submitted'; planId: string }
   /** The owner approved a plan (run → RUNNING) or asked for changes (run → PLANNING). */
   | { type: 'plan-decided'; planId: string; status: 'approved' | 'changes-requested' }
+  /**
+   * ADR-0037 §4 (two or more planners): a planner submitted a plan option; it is in
+   * `state.planOptions`. AR-4 stores the drafts; the run stays PLANNING until every planner
+   * submitted or ended.
+   */
+  | { type: 'plan-option-submitted'; planOptionId: string }
+  /** ADR-0037 §4: every planner submitted or ended: the options wait for the owner (PLAN_REVIEW). */
+  | { type: 'plan-options-ready'; planOptionIds: readonly string[] }
+  /**
+   * ADR-0037 §4: the owner chose one option (`chosen`; its plan is `planId` in `state.plans`, with
+   * a `plan-decided` effect too) and the other proposed options are `notChosen`; or asked every
+   * planner for changes (`changes-requested`; the proposed options are superseded).
+   */
+  | {
+      type: 'plan-option-decided';
+      status: 'chosen' | 'changes-requested';
+      planOptionId: string | null;
+      planId: string | null;
+      notChosen: readonly string[];
+    }
   /** Usage passed the soft cap; report how far (ADR-0014). */
   | { type: 'budget-overshoot'; agentRunId: string; used: number; limit: number; overshoot: number }
   /** Content-free diagnostics: count them, never log the payload. */
@@ -577,7 +869,8 @@ export type EngineEffect =
         /** ADR-0022: a Full auto agent ended because auto mode or the sandbox was unavailable. */
         | 'full-auto-unavailable'
         /** P-D: a rework turn could not resume the helper's session and started a new one. */
-        | 'rework-session-replaced';
+        | 'rework-session-replaced'
+        | 'invalid-tool-use';
       agentRunId: string;
     };
 

@@ -34,6 +34,8 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "created_at TEXT NOT NULL",
       "ended_at TEXT NULL",
       "stage TEXT NULL",
+      "provider TEXT NOT NULL DEFAULT 'claude-code'",
+      "tool_counts TEXT NULL",
     ],
     "foreignKeys": [
       "parent_agent_run_id -> agent_runs(id) ON DELETE CASCADE",
@@ -165,6 +167,59 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "check_runs_run (run_id, started_at)",
     ],
     "table": "check_runs",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "blob_sha TEXT NOT NULL PK2",
+      "indexer_version INTEGER NOT NULL",
+      "data TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id, blob_sha)",
+    ],
+    "table": "code_map_blobs",
+  },
+  {
+    "columns": [
+      "manifest_id TEXT NOT NULL PK1",
+      "path TEXT NOT NULL PK2",
+      "blob_sha TEXT NOT NULL",
+      "size_bytes INTEGER NOT NULL",
+      "data TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "manifest_id -> code_map_manifests(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (manifest_id, path)",
+      "code_map_entries_blob (blob_sha)",
+    ],
+    "table": "code_map_entries",
+  },
+  {
+    "columns": [
+      "id TEXT NOT NULL PK1",
+      "project_id TEXT NOT NULL",
+      "commit_sha TEXT NOT NULL",
+      "built_at TEXT NOT NULL",
+      "indexer_version INTEGER NOT NULL",
+      "counts TEXT NULL",
+      "status TEXT NOT NULL",
+      "error TEXT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (id)",
+      "UNIQUE (u) (project_id, commit_sha)",
+      "code_map_manifests_project (project_id, built_at)",
+    ],
+    "table": "code_map_manifests",
   },
   {
     "columns": [
@@ -346,6 +401,21 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "UNIQUE (u) (run_id, seq)",
     ],
     "table": "orchestrator_messages",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "backend TEXT NOT NULL",
+      "settings TEXT NOT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_execution",
   },
   {
     "columns": [
@@ -571,6 +641,38 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "ticket_comments_ticket (ticket_id, created_at)",
     ],
     "table": "ticket_comments",
+  },
+  {
+    "columns": [
+      "id TEXT NOT NULL PK1",
+      "ticket_id TEXT NOT NULL",
+      "run_id TEXT NOT NULL",
+      "option_index INTEGER NOT NULL",
+      "agent_run_id TEXT NOT NULL",
+      "node_id TEXT NOT NULL",
+      "label TEXT NOT NULL",
+      "summary TEXT NOT NULL",
+      "steps TEXT NOT NULL",
+      "planned_helpers INTEGER NOT NULL",
+      "status TEXT NOT NULL",
+      "plan_id TEXT NULL",
+      "created_at TEXT NOT NULL",
+      "decided_at TEXT NULL",
+    ],
+    "foreignKeys": [
+      "plan_id -> ticket_plans(id) ON DELETE CASCADE",
+      "run_id -> orchestration_runs(id) ON DELETE CASCADE",
+      "ticket_id -> orchestration_runs(ticket_id) ON DELETE CASCADE",
+      "ticket_id -> ticket_plans(ticket_id) ON DELETE CASCADE",
+      "ticket_id -> tickets(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (id)",
+      "UNIQUE (u) (run_id, option_index)",
+      "UNIQUE ticket_plan_options_one_chosen (run_id)",
+      "ticket_plan_options_ticket (ticket_id, created_at)",
+    ],
+    "table": "ticket_plan_options",
   },
   {
     "columns": [

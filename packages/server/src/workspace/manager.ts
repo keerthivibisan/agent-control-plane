@@ -159,7 +159,15 @@ export interface SealResult {
   headCommit: string;
   /** Files that differ from where it started. */
   changedFiles: number;
+  /**
+   * ADR-0038 §2: their repository paths, at most `SEAL_FILES_MAX` (names only, never content),
+   * for the failure context's likely authors.
+   */
+  files: string[];
 }
+
+/** Most changed paths a seal reports (`SealResult.files`). */
+export const SEAL_FILES_MAX = 500;
 
 export type IntegrateResult =
   /** The tip was merged into the helper's branch (or was already in it); `commit` is the result. */
@@ -219,8 +227,14 @@ export interface WorkspaceManager {
   /**
    * On start: removes worktrees under the data dir that are not in `keep` (the workspaces the
    * database still references, including NEEDS_REVIEW ones, whose work must stay reviewable).
+   * A worktree of a run `runExists` says is gone (its project was removed, ADR-0036) is deleted
+   * with the file system only: no git command, and its branch stays. Without `runExists`, every
+   * orphan's worktree and branch are removed with git.
    */
-  cleanupOrphans(keep: Iterable<{ runId: string; agentId: string }>): Promise<CleanupResult>;
+  cleanupOrphans(
+    keep: Iterable<{ runId: string; agentId: string }>,
+    runExists?: (runId: string) => boolean,
+  ): Promise<CleanupResult>;
 
   // ------------------------------------------------------------- ADR-0021 ticket branch
 
@@ -338,8 +352,11 @@ export interface WorkspaceManager {
   /** A temporary detached checkout of `commit` under `<dataDir>/ticket-checkouts/<runId>/`. */
   checkoutCommit(projectRoot: string, runId: string, commit: string): Promise<CommitCheckout>;
   removeCheckout(checkout: CommitCheckout): Promise<void>;
-  /** On start: removes every temporary commit checkout (none survives a restart). */
-  cleanupCheckouts(): Promise<number>;
+  /**
+   * On start: removes every temporary commit checkout (none survives a restart). One of a run
+   * `runExists` says is gone (ADR-0036) is deleted with the file system only, no git command.
+   */
+  cleanupCheckouts(runExists?: (runId: string) => boolean): Promise<number>;
 
   // ------------------------------------------------------------- ADR-0030 conflict resolution
 
@@ -990,7 +1007,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       });
       await removeIfEmpty(join(await worktreesRoot(), w.runId));
     },
-    async cleanupOrphans(keep) {
+    async cleanupOrphans(keep, runExists) {
       const keepSet = new Set<string>();
       for (const k of keep) keepSet.add(`${k.runId}/${k.agentId}`);
       const root = await worktreesRoot();
@@ -1008,7 +1025,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
             continue;
           }
           try {
-            await removeOrphan(join(runDir, agentId), branchFor(runId, agentId));
+            if (runExists !== undefined && !runExists(runId)) {
+              await removeWorktree(null, join(runDir, agentId));
+            } else {
+              await removeOrphan(join(runDir, agentId), branchFor(runId, agentId));
+            }
             result.removed.push({ runId, agentId });
           } catch (error) {
             result.failed++;
@@ -1134,8 +1155,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           [...DIFF_BASE, '-z', '--name-only', w.baseCommit, headCommit, '--'],
           w.path,
         );
-        const changedFiles = names.split('\0').filter((n) => n !== '').length;
-        return { changed: changedFiles > 0, headCommit, changedFiles };
+        const all = names.split('\0').filter((n) => n !== '');
+        return {
+          changed: all.length > 0,
+          headCommit,
+          changedFiles: all.length,
+          files: all.slice(0, SEAL_FILES_MAX),
+        };
       });
     },
 
@@ -1496,7 +1522,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
         : remove());
     },
 
-    async cleanupCheckouts() {
+    async cleanupCheckouts(runExists) {
       const root = await checkoutsRoot();
       let removed = 0;
       for (const runEntry of await readdir(root, { withFileTypes: true })) {
@@ -1506,6 +1532,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           if (!entry.isDirectory()) continue;
           const path = join(runDir, entry.name);
           try {
+            if (runExists !== undefined && !runExists(runEntry.name)) {
+              await removeWorktree(null, path);
+              removed++;
+              continue;
+            }
             // Ask git only when the folder is the top of a worktree (see removeOrphan).
             const top = await probe(['rev-parse', '--show-toplevel'], path);
             const isCheckout = top !== null && top !== '' && (await realpath(top)) === path;

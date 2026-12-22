@@ -21,13 +21,22 @@ import { createAgentProfiles } from '../../src/workflow/agent-profile.js';
 import {
   createControlService,
   type ControlService,
+  type ControlServiceDeps,
   type ControlWorkspaceHooks,
 } from '../../src/control/service.js';
 import { createCheckRunner, createMainChecks } from '../../src/harness/index.js';
 import type { CodeHostService } from '../../src/code-host/index.js';
 import type { Logger } from '../../src/logger.js';
-import { createGitRunner, createWorkspaceManager } from '../../src/workspace/index.js';
-import { createFakeManagedAdapter } from '../control/fake-adapter.js';
+import {
+  createGitRunner,
+  createWorkspaceManager,
+  type GitRunner,
+} from '../../src/workspace/index.js';
+import {
+  createProjectRemovalService,
+  type ProjectRemovalDeps,
+} from '../../src/projects/removal.js';
+import { createFakeManagedAdapter, type FakeAdapterOptions } from '../control/fake-adapter.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
 
@@ -82,6 +91,19 @@ export interface BoardSetupOptions {
   legacyRuns?: boolean;
   /** ADR-0025: the code host (a fake `gh` over a local bare remote); omitted, none. */
   codeHost?: CodeHostService;
+  /**
+   * ADR-0031 (CX-4): also register a scripted Codex adapter (`codex` in the result), with these
+   * options. Omitted: the server has the Claude fake only.
+   */
+  codex?: Omit<FakeAdapterOptions, 'provider'>;
+  /** ADR-0033 §6: the merge's wait for its checks, in milliseconds (tests: a short one). */
+  mergeTimeoutMs?: number;
+  /** Changes the board's control hooks once they are wired (a test's own merge gate, …). */
+  patchHooks?: (hooks: ControlWorkspaceHooks) => void;
+  /** Extra control service deps (CM-2: the code map source and its wait window). */
+  control?: Partial<ControlServiceDeps>;
+  /** ADR-0036: the assistant and code map the project removal service stops first. */
+  removal?: Pick<ProjectRemovalDeps, 'assistant' | 'codeMap'>;
 }
 
 export async function setupBoard(options: BoardSetupOptions = {}) {
@@ -100,8 +122,18 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     repos.projects.getByRootPath(repo) ??
     repos.projects.insert({ name: 'web-app', rootPath: repo });
   const dataDir = reopen?.dataDir ?? tempDir('acp-board-data-');
-  const git = createGitRunner({ env: GIT_TEST_ENV });
+  const realGit = createGitRunner({ env: GIT_TEST_ENV });
+  /** Every git command the server ran, with its working directory (ADR-0036 tests). */
+  const gitCalls: { args: readonly string[]; cwd: string }[] = [];
+  const git: GitRunner = (args, runOptions) => {
+    gitCalls.push({ args, cwd: runOptions.cwd });
+    return realGit(args, runOptions);
+  };
   const fake = createFakeManagedAdapter();
+  const codex =
+    options.codex === undefined
+      ? undefined
+      : createFakeManagedAdapter({ ...options.codex, provider: 'codex' });
   const clock = { now: BOARD_NOW };
   const now = () => clock.now;
   const hooks: ControlWorkspaceHooks = {};
@@ -111,7 +143,14 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
   const control = createControlService({
     db,
     repos,
-    adapter: fake.adapter,
+    adapters: new Map([
+      [fake.adapter.provider, fake.adapter],
+      ...(codex !== undefined ? ([[codex.adapter.provider, codex.adapter]] as const) : []),
+    ]),
+    // ADR-0032 §5: Codex usage goes through the same pipeline as the app's.
+    ingestManaged: (events) => {
+      base.pipeline.ingestEvents(events);
+    },
     workspaces,
     git,
     dataDir,
@@ -127,6 +166,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     claudeDir: join(homeDir, '.claude'),
     workspace: hooks,
     ...(options.codeHost !== undefined && { codeHost: options.codeHost }),
+    ...(options.mergeTimeoutMs !== undefined && { mergeTimeoutMs: options.mergeTimeoutMs }),
+    ...options.control,
   });
   const workspace = createWorkspaceRepositories(db, { now });
   const harness = createProjectHarness({ repos, workspace, now, logger });
@@ -163,6 +204,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     ...(options.legacyRuns === true && { legacyTicketRuns: true }),
   });
   Object.assign(hooks, board.controlHooks());
+  options.patchHooks?.(hooks);
   const workflow = createWorkflowService({
     db,
     repos,
@@ -172,6 +214,16 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     skills: { homeDir },
   });
   await control.start();
+  const projectRemoval = createProjectRemovalService({
+    db,
+    repos,
+    control,
+    checks,
+    ...options.removal,
+    dataDir,
+    logger,
+    publish: base.publish,
+  });
   const app = createApp({
     config: base.config,
     logger,
@@ -189,6 +241,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     control,
     board,
     workflow,
+    projectRemoval,
   });
   const token = control.csrfToken;
   const send = (method: 'post' | 'put' | 'patch' | 'delete', path: string, body?: unknown) => {
@@ -255,10 +308,12 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     homeDir,
     checks,
     fake,
+    codex,
     repo,
     project,
     dataDir,
     git,
+    gitCalls,
     clock,
     token,
     workspace,
