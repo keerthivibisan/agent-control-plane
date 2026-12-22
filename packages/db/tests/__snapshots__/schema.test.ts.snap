@@ -437,6 +437,25 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
   {
     "columns": [
       "project_id TEXT NOT NULL PK1",
+      "name TEXT NOT NULL",
+      "memory_mib INTEGER NOT NULL",
+      "workspace TEXT NOT NULL",
+      "created_at TEXT NOT NULL",
+      "last_error TEXT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+      "UNIQUE (u) (name)",
+    ],
+    "table": "project_vm",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
       "workflow TEXT NOT NULL",
       "updated_at TEXT NOT NULL",
     ],
