@@ -13,6 +13,10 @@ import { arrowIdFor } from './templates.js';
  * ADR-0039: an Agent block may run only for some ticket types (`ticketTypes`). A run starts from
  * the graph its ticket's type runs, so the engine, the lead's brief and the live graph only ever
  * see the blocks that run. Pure and deterministic; a graph with no `ticketTypes` comes back as is.
+ * The graph a run gets has no `ticketTypes` left: every block in it runs for its ticket, and a
+ * filter kept there would make the validator re-specialise it for the other types (the per-type
+ * rule) and refuse a snapshot that is valid, when a run starts and again when it is recompiled
+ * after a restart.
  */
 
 /** Whether a block runs for tickets of `type` (gates, Checks and the lead always do). */
@@ -50,6 +54,8 @@ export interface SpecialisedGraph {
  *    lost every input go too;
  * 4. when every planner went, the plan path is redrawn through the lead (Ticket → Lead → Plan
  *    approval, without Plan approval → Lead), as a workflow without planners draws it.
+ * 5. every block that stays loses its `ticketTypes` (also when nothing was removed): in the graph a
+ *    run follows they all run, and the filters are meaningful only in the workflow they came from.
  * When arrows from or to a removed block go with it, so that failure goes to the lead.
  */
 export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): SpecialisedGraph {
@@ -57,7 +63,9 @@ export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): S
   let edges = graph.edges;
   const skipped = new Set<WorkflowNodeId>();
   let drop = nodes.filter((n) => !runsForTicket(n, type)).map((n) => n.id);
-  if (drop.length === 0) return { graph, skipped: [] };
+  if (!nodes.some((n) => n.type === 'agent' && n.ticketTypes !== undefined)) {
+    return { graph, skipped: [] };
+  }
   const hadRole = new Set([...deriveRoles(graph)].filter(([, r]) => r.ok).map(([id]) => id));
   const hadPlanner = [...deriveRoles(graph).values()].some((r) => r.claims.includes('planner'));
   const usedIds = new Set(edges.map((e) => e.id));
@@ -81,9 +89,15 @@ export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): S
     edges = redrawPlanPath(nodes, edges, usedIds);
   }
   return {
-    graph: { ...graph, nodes, edges },
+    graph: { ...graph, nodes: nodes.map(withoutTicketTypes), edges },
     skipped: graph.nodes.filter((n) => skipped.has(n.id)),
   };
+}
+
+function withoutTicketTypes(node: WorkflowNodeV3): WorkflowNodeV3 {
+  if (node.type !== 'agent' || node.ticketTypes === undefined) return node;
+  const { ticketTypes: _filter, ...rest } = node;
+  return rest;
 }
 
 const isStep = (e: WorkflowEdgeV3) => e.type === 'flow' || e.type === 'test';

@@ -45,6 +45,8 @@ the PR is stacked on #23 and goes to `dev` after it.
 ## Verification
 
 Core unit tests (specialising, cascades, chain step-over, When arrows, the per-type rule, the BDD
-template for all four types), a server test (bug and feature tickets on the BDD template), web
+template for all four types, and that each type's run graph compiles again with no `ticketTypes`
+left, as a restart does), a server test (bug and feature tickets on the BDD template, and a
+workflow with helpers for different types), web
 tests (Runs for, chip, problem), the graph-correctness simulator on the BDD template per ticket
 type, and `pnpm check`. A real run of the BDD template needs the owner's consent.

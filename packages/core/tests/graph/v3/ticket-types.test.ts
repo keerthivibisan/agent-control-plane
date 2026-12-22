@@ -49,7 +49,10 @@ describe('specialiseForTicket', () => {
     const g = workflowTemplateV3('bdd');
     const feature = specialiseForTicket(g, 'feature');
     expect(feature.skipped).toEqual([]);
-    expect(feature.graph).toBe(g);
+    // Nothing left out, so the same blocks and arrows, only without the filters.
+    expect(feature.graph.edges).toBe(g.edges);
+    expect(ids(feature.graph)).toEqual(ids(g));
+    expect(skippingTicketTypes(feature.graph)).toEqual([]);
     const bug = specialiseForTicket(g, 'bug');
     expect(bug.skipped.map((n) => n.id)).toEqual(['behaviour', 'scenario-tests']);
     expect(ids(bug.graph)).not.toContain('behaviour');
@@ -191,6 +194,64 @@ describe('validation: every ticket type must still run', () => {
     expect(bad([])).toBe(false);
     expect(bad(['bug', 'bug'])).toBe(false);
     expect(bad(['bug'])).toBe(true);
+  });
+});
+
+describe('the graph a run snapshots (restart revalidation)', () => {
+  // Two helpers that between them cover every type, each skipping the other's types.
+  function splitHelpers(): WorkflowGraphV3 {
+    const base = withTypes(workflowTemplateV3('lead-only'), { helpers: ['feature', 'bug'] });
+    return WorkflowGraphV3Schema.parse({
+      ...base,
+      nodes: [
+        ...base.nodes,
+        {
+          type: 'agent',
+          id: 'ops',
+          label: 'Ops',
+          model: null,
+          skills: [],
+          agent: null,
+          ticketTypes: ['chore', 'harness'],
+        },
+      ],
+      edges: [
+        ...base.edges,
+        { type: 'implement', id: 'implement-orchestrate-ops', from: 'orchestrate', to: 'ops' },
+        { type: 'review', id: 'review-ops-orchestrate', from: 'ops', to: 'orchestrate' },
+        {
+          type: 'rework',
+          id: 'rework-orchestrate-ops',
+          from: 'orchestrate',
+          to: 'ops',
+          maxRounds: 2,
+        },
+      ],
+    });
+  }
+
+  it('the workflow itself is valid, and so is the graph each type runs', () => {
+    const g = splitHelpers();
+    expect(errors(g)).toEqual([]);
+    for (const type of TYPES) expect(errors(specialiseForTicket(g, type).graph)).toEqual([]);
+  });
+
+  it.each(TYPES)('recompiles the %s snapshot as the restart does', (type) => {
+    const runs = specialiseForTicket(splitHelpers(), type).graph;
+    expect(() => compileWorkflowV3(runs, ctx)).not.toThrow();
+  });
+
+  it.each(TYPES)('leaves no type filter on a block of the %s snapshot', (type) => {
+    // Every block of a run's graph runs for its ticket.
+    const runs = specialiseForTicket(splitHelpers(), type).graph;
+    expect(runs.nodes.filter((n) => n.type === 'agent' && n.ticketTypes !== undefined)).toEqual([]);
+  });
+
+  it('does not touch the stored workflow when it clears the filters of the run graph', () => {
+    const g = splitHelpers();
+    const before = JSON.stringify(g);
+    specialiseForTicket(g, 'feature');
+    expect(JSON.stringify(g)).toBe(before);
   });
 });
 

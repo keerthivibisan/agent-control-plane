@@ -315,8 +315,10 @@ flowchart LR
   `specialiseForTicket` (core, pure) on the project's graph for the ticket's type before it
   validates and compiles, and snapshots that graph, so the engine and the live graph see only the
   blocks that run (skipped chain steps are stepped over; researchers and change reviewers left
-  without a role go too; without planners the plan path runs through the lead). The validator
-  refuses a graph a skipped-for type cannot run (`ticket-type-breaks-workflow`).
+  without a role go too; without planners the plan path runs through the lead). The blocks that
+  stay lose their `ticketTypes`, so the snapshot validates and recompiles on its own (at the start
+  and after a restart). The validator refuses a graph a skipped-for type cannot run
+  (`ticket-type-breaks-workflow`).
 - Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop", "Behaviour-driven (BDD)"
   (version 3 only: analyst and scenario tests for feature tickets, tester for every type).
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps

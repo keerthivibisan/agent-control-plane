@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { workflowTemplateV3 } from '@acp/core';
+import { WorkflowGraphV3Schema, workflowTemplateV3 } from '@acp/core';
 import { RunWorkflowGraphDtoSchema, TicketDetailDtoSchema } from '@acp/core/api';
 import { putGraph } from './graph-helpers.js';
 import { setupBoard } from './helpers.js';
@@ -59,5 +59,53 @@ describe('ticket types on the BDD template (ADR-0039)', () => {
       graph: { nodes: { id: string }[] };
     };
     expect(saved.graph.nodes.map((n) => n.id)).toContain('behaviour');
+  });
+});
+
+describe('a workflow whose helpers run for different ticket types', () => {
+  // The pool runs for feature and bug tickets, Ops for chore and harness tickets: valid as a
+  // workflow, and each run's graph holds one of them. The run's snapshot must validate again on
+  // its own (at the start and when a restart recompiles it), so it carries no type filters.
+  function splitHelpers() {
+    const base = workflowTemplateV3('lead-only');
+    return WorkflowGraphV3Schema.parse({
+      ...base,
+      nodes: [
+        ...base.nodes.map((n) =>
+          n.id === 'helpers' ? { ...n, ticketTypes: ['feature', 'bug'] } : n,
+        ),
+        {
+          type: 'agent',
+          id: 'ops',
+          label: 'Ops',
+          model: null,
+          skills: [],
+          agent: null,
+          ticketTypes: ['chore', 'harness'],
+        },
+      ],
+      edges: [
+        ...base.edges,
+        { type: 'implement', id: 'implement-orchestrate-ops', from: 'orchestrate', to: 'ops' },
+        { type: 'review', id: 'review-ops-orchestrate', from: 'ops', to: 'orchestrate' },
+        {
+          type: 'rework',
+          id: 'rework-orchestrate-ops',
+          from: 'orchestrate',
+          to: 'ops',
+          maxRounds: 2,
+        },
+      ],
+    });
+  }
+
+  it('starts a bug ticket on the pool alone, and the run graph has no type filters', async () => {
+    const s = await setupBoard();
+    await putGraph(s, splitHelpers());
+    const { view } = await start(s, 'bug');
+    expect(view.graph.nodes.map((n) => n.id)).not.toContain('ops');
+    expect(view.graph.nodes.map((n) => n.id)).toContain('helpers');
+    const filtered = view.graph.nodes.filter((n) => n.type === 'agent' && n.ticketTypes);
+    expect(filtered).toEqual([]);
   });
 });
