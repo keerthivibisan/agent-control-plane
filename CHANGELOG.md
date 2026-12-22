@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
+  the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
+  the folder stays editable. A new folder waits while the project has runs that have not ended or
+  checks running (409 `project_busy`, as for removing a project).
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
@@ -45,6 +49,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Lead and agent messaging** (ADR-0033): honest delivery states for `message_agent`, held
   messages for a blocked lead, `ask_lead` for helpers, reviewers and testers, finish notices,
   `get_review_findings`, a bounded merge wait, and a metadata-only message list on the ticket.
+
+### Fixed
+
+- **The "Save folder" button in project Settings** now lines up with the folder input box, also
+  when a hint or an error shows below it.
 
 ### Documentation
 

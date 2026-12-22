@@ -8,6 +8,7 @@ import {
   SessionDetailDtoSchema,
   SessionTreeDtoSchema,
   StreamNoticeDtoSchema,
+  UpdateProjectInputSchema,
   UsageSnapshotDtoSchema,
   pageSchema,
 } from '../src/api/index.js';
@@ -270,5 +271,27 @@ describe('API DTO contracts', () => {
         projectIds: [],
       }).lastEventId,
     ).toBe(9);
+  });
+});
+
+describe('UpdateProjectInputSchema (PATCH /api/projects/:id)', () => {
+  it('takes an absolute root, POSIX or Windows drive-absolute, and a name alone', () => {
+    expect(UpdateProjectInputSchema.safeParse({ rootPath: '/work/app' }).success).toBe(true);
+    expect(UpdateProjectInputSchema.safeParse({ rootPath: 'C:\\work\\app' }).success).toBe(true);
+    expect(UpdateProjectInputSchema.safeParse({ name: 'renamed' }).success).toBe(true);
+  });
+
+  it.each(['.', '..', 'work/app', './app', '~/app', 'C:app'])(
+    'refuses the relative root %j, as registration does',
+    (rootPath) => {
+      const parsed = UpdateProjectInputSchema.safeParse({ rootPath });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['rootPath']);
+    },
+  );
+
+  it('still refuses an empty root and a body with neither field', () => {
+    expect(UpdateProjectInputSchema.safeParse({ rootPath: '' }).success).toBe(false);
+    expect(UpdateProjectInputSchema.safeParse({}).success).toBe(false);
   });
 });

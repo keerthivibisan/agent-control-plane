@@ -468,6 +468,163 @@ describe('API: project registration', () => {
   });
 });
 
+describe('API: PATCH /api/projects/:id', () => {
+  async function setup() {
+    const s = await setupApp({
+      ingestDemo: false,
+      normalizeRoot: async (p) => {
+        if (p.includes('missing')) {
+          const { HttpError } = await import('../src/errors.js');
+          throw new HttpError(400, 'invalid_root', 'Root path does not exist');
+        }
+        return p;
+      },
+    });
+    const create = async (name: string, rootPath: string) =>
+      ProjectDtoSchema.parse(
+        (await request(s.app).post('/api/projects').send({ name, rootPath })).body,
+      );
+    const patch = (id: string, body: unknown) =>
+      request(s.app)
+        .patch(`/api/projects/${id}`)
+        .send(body as object);
+    return { s, create, patch };
+  }
+
+  it('changes the root, publishes projects-changed and requests a poll', async () => {
+    const { s, create, patch } = await setup();
+    const p = await create('app', '/work/app');
+    s.notices.length = 0;
+    const before = s.polls.length;
+    const res = await patch(p.id, { rootPath: '/work/moved' });
+    expect(res.status).toBe(200);
+    expect(ProjectDtoSchema.parse(res.body)).toMatchObject({
+      id: p.id,
+      name: 'app',
+      rootPath: '/work/moved',
+    });
+    expect(s.notices).toMatchObject([{ kind: 'projects-changed', projectIds: [p.id] }]);
+    expect(s.polls.length).toBe(before + 1);
+  });
+
+  it('updates only the name', async () => {
+    const { create, patch } = await setup();
+    const p = await create('app', '/work/app');
+    const res = await patch(p.id, { name: 'renamed' });
+    expect(res.status).toBe(200);
+    expect(ProjectDtoSchema.parse(res.body)).toMatchObject({
+      name: 'renamed',
+      rootPath: '/work/app',
+    });
+  });
+
+  it('rejects a missing path (400), a duplicate root (409), unknown ids (404) and bad bodies', async () => {
+    const { create, patch } = await setup();
+    const p = await create('app', '/work/app');
+    await create('other', '/work/other');
+    const missing = await patch(p.id, { rootPath: '/missing/dir' });
+    expect(missing.status).toBe(400);
+    expect(ErrorDtoSchema.parse(missing.body).error.code).toBe('invalid_root');
+    const dup = await patch(p.id, { rootPath: '/work/other' });
+    expect(dup.status).toBe(409);
+    expect(ErrorDtoSchema.parse(dup.body).error.code).toBe('conflict');
+    expect((await patch('nope', { name: 'x' })).status).toBe(404);
+    const empty = await patch(p.id, {});
+    expect(empty.status).toBe(400);
+    expect(ErrorDtoSchema.parse(empty.body).error.code).toBe('invalid_request');
+    expect((await patch(p.id, { name: '' })).status).toBe(400);
+  });
+
+  it.each(['.', '..', 'work/app', '~/app'])(
+    'refuses the relative root %j with 400 and leaves the project as it was',
+    async (rootPath) => {
+      // Without the absolute-path rule the root would be resolved against the server's own cwd.
+      const { s, create, patch } = await setup();
+      const p = await create('app', '/work/app');
+      s.notices.length = 0;
+      const before = s.polls.length;
+      const res = await patch(p.id, { rootPath });
+      expect(res.status).toBe(400);
+      const error = ErrorDtoSchema.parse(res.body).error;
+      expect(error.code).toBe('invalid_request');
+      expect(error.message).toContain('rootPath');
+      expect(s.notices).toEqual([]);
+      expect(s.polls.length).toBe(before);
+      const after = await request(s.app).get(`/api/projects/${p.id}`);
+      expect(ProjectDtoSchema.parse(after.body).rootPath).toBe('/work/app');
+    },
+  );
+});
+
+describe('API: PATCH /api/projects/:id folder change and ADR-0036 busy projects', () => {
+  const build = (blocker: 'active-runs' | 'checks-running' | undefined) => {
+    const changed: string[] = [];
+    return setupApp({
+      ingestDemo: false,
+      rootChangeBlocker: () => blocker,
+      onRootChanged: (id) => changed.push(id),
+    }).then((s) => ({ s, changed }));
+  };
+  const makeProject = async (s: Awaited<ReturnType<typeof build>>['s']) =>
+    ProjectDtoSchema.parse(
+      (await request(s.app).post('/api/projects').send({ name: 'app', rootPath: '/work/app' }))
+        .body,
+    );
+
+  it.each([
+    ['active-runs', 'runs that have not ended'],
+    ['checks-running', 'Checks or setup steps'],
+  ] as const)('refuses a new folder with 409 project_busy while %s', async (why, text) => {
+    const { s, changed } = await build(why);
+    const p = await makeProject(s);
+    s.notices.length = 0;
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ rootPath: '/work/moved' });
+    expect(res.status).toBe(409);
+    const error = ErrorDtoSchema.parse(res.body).error;
+    expect(error.code).toBe('project_busy');
+    expect(error.message).toContain(text);
+    // Nothing changed: not the folder, not the name sent with it, no notice, no hook call.
+    const again = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ name: 'sneaky', rootPath: '/work/moved' });
+    expect(again.status).toBe(409);
+    expect(
+      ProjectDtoSchema.parse((await request(s.app).get(`/api/projects/${p.id}`)).body),
+    ).toMatchObject({
+      name: 'app',
+      rootPath: '/work/app',
+    });
+    expect(s.notices).toEqual([]);
+    expect(changed).toEqual([]);
+  });
+
+  it('still renames, and accepts the same folder again, while the project is busy', async () => {
+    const { s, changed } = await build('active-runs');
+    const p = await makeProject(s);
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ name: 'renamed', rootPath: '/work/app' });
+    expect(res.status).toBe(200);
+    expect(ProjectDtoSchema.parse(res.body)).toMatchObject({
+      name: 'renamed',
+      rootPath: '/work/app',
+    });
+    expect(changed).toEqual([]);
+  });
+
+  it('tells the composition root once when an idle project gets a new folder', async () => {
+    const { s, changed } = await build(undefined);
+    const p = await makeProject(s);
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ rootPath: '/work/moved' });
+    expect(res.status).toBe(200);
+    expect(changed).toEqual([p.id]);
+  });
+});
+
 describe('API: local-only guard', () => {
   it('rejects foreign hosts, foreign origins and CORS preflights; allows the dev UI origin', async () => {
     const { app } = await setupApp({ ingestDemo: false });

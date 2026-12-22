@@ -35,6 +35,7 @@ export function TextField({
   className = '',
   inputClassName = '',
   readOnly = false,
+  action,
   suggestions,
 }: {
   label: string;
@@ -48,6 +49,8 @@ export function TextField({
   tip?: string;
   className?: string;
   inputClassName?: string;
+  /** A control level with the input box, e.g. a Save button; the hint and error stay below. */
+  action?: ReactNode;
   /** Shown but fixed (a preset's value); still read and focusable. */
   readOnly?: boolean;
   /** Values the browser offers while typing (a `<datalist>`); any other value can still be typed. */
@@ -62,22 +65,27 @@ export function TextField({
         </label>
         {tip ? <InfoTip tip={tip} label={label} /> : null}
       </span>
-      <input
-        id={id}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        readOnly={readOnly}
-        list={suggestions !== undefined ? `${id}-list` : undefined}
-        inputMode={numeric ? 'numeric' : undefined}
-        spellCheck={mono ? false : undefined}
-        autoComplete="off"
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy(`${id}-hint`, `${id}-error`, error)}
-        className={inputClass(
-          `${mono ? 'font-mono' : ''} ${numeric ? 'tabular-nums' : ''} ${readOnly ? 'read-only:bg-sunken read-only:text-dim' : ''} ${inputClassName}`,
-        )}
-      />
+      {/* The action sits beside the input box only, so it stays level with it however much hint
+          or error text follows. */}
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          readOnly={readOnly}
+          list={suggestions !== undefined ? `${id}-list` : undefined}
+          inputMode={numeric ? 'numeric' : undefined}
+          spellCheck={mono ? false : undefined}
+          autoComplete="off"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy(`${id}-hint`, `${id}-error`, error)}
+          className={inputClass(
+            `${mono ? 'font-mono' : ''} ${numeric ? 'tabular-nums' : ''} ${readOnly ? 'read-only:bg-sunken read-only:text-dim' : ''} ${inputClassName}`,
+          )}
+        />
+        {action}
+      </div>
       {suggestions !== undefined ? (
         <datalist id={`${id}-list`} aria-label={suggestions.label}>
           {suggestions.values.map((v) => (

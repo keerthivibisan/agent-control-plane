@@ -280,6 +280,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     requestPoll,
     isManagedPath: (cwd) => controlService.isManagedPath(cwd),
     managedProviders: () => controlService.providerAvailability(),
+    // A folder change waits for runs and checks, like removal does (ADR-0036); they work in
+    // worktrees of the repository at the old folder. Closures: `checks` and `assistant` come later.
+    rootChangeBlocker: (projectId) =>
+      controlService.activeRuns(projectId).length > 0
+        ? 'active-runs'
+        : checks.projectBusy(projectId)
+          ? 'checks-running'
+          : undefined,
+    onRootChanged: (projectId) => {
+      // Builds and an open chat still read the old folder; both are dropped (a chat ends, as in removal).
+      codeMap.forget(projectId);
+      try {
+        assistant.end(projectId);
+      } catch (error) {
+        // No open chat is the usual case (404); anything else is logged, never blocking.
+        if (!(error instanceof HttpError && error.status === 404)) {
+          logger.log('warn', 'assistant not ended after a folder change', errorFields(error));
+        }
+      }
+    },
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
   const workspaceRepos = createWorkspaceRepositories(db, { now });
