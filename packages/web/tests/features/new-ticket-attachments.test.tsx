@@ -59,7 +59,10 @@ function server({ failNames = [] as string[], hold = false } = {}) {
   return {
     fetch,
     calls: base.calls,
-    uploads: order.filter((o) => o.path === UPLOAD_PATH),
+    // A getter: `order` fills as requests arrive, so a list taken here would stay empty for good.
+    get uploads() {
+      return order.filter((o) => o.path === UPLOAD_PATH);
+    },
     order,
     release,
   };
