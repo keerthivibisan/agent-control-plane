@@ -117,6 +117,46 @@ describe('assistant sessions (ADR-0035 §2, §4)', () => {
     expect((await s.get('/session')).status).toBe(404);
   });
 
+  it('refuses a start that was still checking when the folder changed, and starts afresh on the new folder', async () => {
+    // The folder change (ADR-0036) ends the open chat, but a start still waiting on its provider
+    // check has no chat to end: it must not install a chat on the old folder afterwards.
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const checking = new Promise<void>((resolve) => (reached = resolve));
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const s = await setup({
+      assistant: {
+        checkProvider: async () => {
+          reached();
+          await held;
+          return { ok: true };
+        },
+      },
+    });
+    const newRoot = join(s.repo, '..', 'moved-root');
+    mkdirSync(newRoot, { recursive: true });
+    const pending = s.post('/session', {});
+    await checking;
+    // What PATCH /api/projects/:id does once the folder is saved: re-point, then the bootstrap hook.
+    s.repos.projects.setRootPath(s.project.id, newRoot);
+    // The hook finds no chat to end (404): the start has not installed one yet.
+    expect(() => s.assistant.end(s.project.id)).toThrowError(
+      expect.objectContaining({ status: 404 }),
+    );
+    release();
+    const refused = await pending;
+    expect(refused.status).toBe(409);
+    expect(refused.body.error?.code).toBe('project_folder_changed');
+    expect((await s.get('/session')).status).toBe(404);
+    expect(s.fake.agents).toHaveLength(0);
+
+    // Starting again works, on the new folder.
+    expect((await s.post('/session', {})).status).toBe(201);
+    expect((await s.post('/session/messages', { text: 'Hello' })).status).toBe(200);
+    await s.flush();
+    expect(s.agent().spec.cwd).toBe(newRoot);
+  });
+
   it('a new start replaces the old chat and aborts its agent', async () => {
     const s = await setup();
     const first = await chatting(s);
