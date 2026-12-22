@@ -536,6 +536,75 @@ describe('API: PATCH /api/projects/:id', () => {
   });
 });
 
+describe('API: PATCH /api/projects/:id folder change and ADR-0036 busy projects', () => {
+  const build = (blocker: 'active-runs' | 'checks-running' | undefined) => {
+    const changed: string[] = [];
+    return setupApp({
+      ingestDemo: false,
+      rootChangeBlocker: () => blocker,
+      onRootChanged: (id) => changed.push(id),
+    }).then((s) => ({ s, changed }));
+  };
+  const makeProject = async (s: Awaited<ReturnType<typeof build>>['s']) =>
+    ProjectDtoSchema.parse(
+      (await request(s.app).post('/api/projects').send({ name: 'app', rootPath: '/work/app' }))
+        .body,
+    );
+
+  it.each([
+    ['active-runs', 'runs that have not ended'],
+    ['checks-running', 'Checks or setup steps'],
+  ] as const)('refuses a new folder with 409 project_busy while %s', async (why, text) => {
+    const { s, changed } = await build(why);
+    const p = await makeProject(s);
+    s.notices.length = 0;
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ rootPath: '/work/moved' });
+    expect(res.status).toBe(409);
+    const error = ErrorDtoSchema.parse(res.body).error;
+    expect(error.code).toBe('project_busy');
+    expect(error.message).toContain(text);
+    // Nothing changed: not the folder, not the name sent with it, no notice, no hook call.
+    const again = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ name: 'sneaky', rootPath: '/work/moved' });
+    expect(again.status).toBe(409);
+    expect(
+      ProjectDtoSchema.parse((await request(s.app).get(`/api/projects/${p.id}`)).body),
+    ).toMatchObject({
+      name: 'app',
+      rootPath: '/work/app',
+    });
+    expect(s.notices).toEqual([]);
+    expect(changed).toEqual([]);
+  });
+
+  it('still renames, and accepts the same folder again, while the project is busy', async () => {
+    const { s, changed } = await build('active-runs');
+    const p = await makeProject(s);
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ name: 'renamed', rootPath: '/work/app' });
+    expect(res.status).toBe(200);
+    expect(ProjectDtoSchema.parse(res.body)).toMatchObject({
+      name: 'renamed',
+      rootPath: '/work/app',
+    });
+    expect(changed).toEqual([]);
+  });
+
+  it('tells the composition root once when an idle project gets a new folder', async () => {
+    const { s, changed } = await build(undefined);
+    const p = await makeProject(s);
+    const res = await request(s.app)
+      .patch(`/api/projects/${p.id}`)
+      .send({ rootPath: '/work/moved' });
+    expect(res.status).toBe(200);
+    expect(changed).toEqual([p.id]);
+  });
+});
+
 describe('API: local-only guard', () => {
   it('rejects foreign hosts, foreign origins and CORS preflights; allows the dev UI origin', async () => {
     const { app } = await setupApp({ ingestDemo: false });
