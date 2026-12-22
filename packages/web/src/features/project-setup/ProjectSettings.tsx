@@ -136,7 +136,12 @@ function FolderEditor({ project }: { project: ProjectDto }) {
     if (trimmed === '') return setProblem(S.project.folderPathMissing);
     if (!trimmed.startsWith('/')) return setProblem(S.project.folderNotAbsolute);
     setProblem(undefined);
-    if ((await save.run(project.id, { rootPath: trimmed })) !== null) setJustSaved(true);
+    if ((await save.run(project.id, { rootPath: trimmed })) !== null) {
+      // Show the path as stored (trimmed). The editor is not re-keyed on the saved path: that
+      // would remount it as the project refetches and wipe "Folder updated." a moment later.
+      setValue(trimmed);
+      setJustSaved(true);
+    }
   };
 
   const refusal = save.error;
@@ -252,7 +257,7 @@ function SettingsForm({
           <dl className="grid gap-6">
             <Fact label={S.project.name}>{project.name}</Fact>
           </dl>
-          <FolderEditor key={project.rootPath} project={project} />
+          <FolderEditor project={project} />
           <div className="grid gap-6 sm:grid-cols-2">
             <TextField
               label={S.project.boardKey}
@@ -415,7 +420,7 @@ function SettingsBody({ project }: { project: ProjectDto }) {
               description={S.project.description}
               testId="settings-project"
             >
-              <FolderEditor key={project.rootPath} project={project} />
+              <FolderEditor project={project} />
             </Card>
           </>
         ) : (
