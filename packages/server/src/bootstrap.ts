@@ -39,7 +39,12 @@ import {
   type ControlService,
   type ControlWorkspaceHooks,
 } from './control/service.js';
-import { createCheckRunner, createMainChecks, type CheckRunner } from './harness/index.js';
+import {
+  createCheckRunner,
+  createDockerClient,
+  createMainChecks,
+  type CheckRunner,
+} from './harness/index.js';
 import { createCodeHostService, type CliRunner } from './code-host/index.js';
 import { createGitRunner, createWorkspaceManager, type GitRunner } from './workspace/index.js';
 
@@ -278,8 +283,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
   const workspaceRepos = createWorkspaceRepositories(db, { now });
-  const projectHarness = createProjectHarness({ repos, workspace: workspaceRepos, now, logger });
-  const checkRunner = options.checkRunner ?? createCheckRunner({ logger, now });
+  // ADR-0041: one Docker client for the runner and the harness status.
+  const docker = createDockerClient({ logger });
+  const executionOf = (projectId: string) =>
+    workspaceRepos.projectExecution.get(projectId).settings;
+  const projectHarness = createProjectHarness({
+    repos,
+    workspace: workspaceRepos,
+    now,
+    logger,
+    docker,
+    execution: executionOf,
+  });
+  const checkRunner =
+    options.checkRunner ??
+    createCheckRunner({
+      logger,
+      now,
+      docker,
+      execution: executionOf,
+    });
   const mainChecks = createMainChecks({
     dataDir: config.dataDir,
     runner: checkRunner,
@@ -410,6 +433,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger.log('info', 'orphan check checkouts cleaned', { removed });
   } catch (error) {
     logger.log('warn', 'orphan check checkout cleanup failed', errorFields(error));
+  }
+  // ADR-0041 §6: check containers a crash left behind. Only when a project runs its checks in
+  // Docker, so a server whose projects all run on the host never starts `docker`.
+  if (workspaceRepos.projectExecution.listDockerProjectIds().length > 0) {
+    try {
+      const projectIds = new Set(repos.projects.list().map((p) => p.id));
+      const { removed } = await checkRunner.sweep(projectIds);
+      logger.log('info', 'leftover check containers removed', { removed });
+    } catch (error) {
+      logger.log('warn', 'check container sweep failed', errorFields(error));
+    }
   }
 
   let server: Server;

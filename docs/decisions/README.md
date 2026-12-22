@@ -46,3 +46,4 @@ accepts or rejects it. Copy [0000-template.md](0000-template.md).
 | [0038](0038-failure-routing-with-when-arrows.md)           | Failure routing with When arrows                               | accepted |
 | [0039](0039-workflow-blocks-by-ticket-type.md)             | Workflow blocks by ticket type                                 | accepted |
 | [0040](0040-run-map-playbook-and-stage-columns.md)         | The run map: playbook, stage columns, link colours             | accepted |
+| [0041](0041-docker-execution-backend.md)                   | A Docker execution backend for harness setup steps and checks  | proposed |

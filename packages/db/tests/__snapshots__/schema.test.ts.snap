@@ -405,6 +405,21 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
   {
     "columns": [
       "project_id TEXT NOT NULL PK1",
+      "backend TEXT NOT NULL",
+      "settings TEXT NOT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_execution",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
       "project_key TEXT NOT NULL",
       "setup TEXT NOT NULL",
       "next_ticket_seq INTEGER NOT NULL DEFAULT 1",

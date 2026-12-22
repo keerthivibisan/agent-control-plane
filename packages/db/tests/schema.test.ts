@@ -62,6 +62,9 @@ const CODE_MAP_TABLES = ['code_map_blobs', 'code_map_entries', 'code_map_manifes
 /** Added by 0016 (AR-4, ADR-0037 §4: several planners' plan options). */
 const PLAN_OPTION_TABLES = ['ticket_plan_options'];
 
+/** Added by 0017 (ADR-0041 D1: where setup steps and checks run). */
+const EXECUTION_TABLES = ['project_execution'];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -152,6 +155,7 @@ describe('0001_observability schema (B3)', () => {
         ...RESOLUTION_TABLES,
         ...CODE_MAP_TABLES,
         ...PLAN_OPTION_TABLES,
+        ...EXECUTION_TABLES,
       ].sort(),
     );
   });
