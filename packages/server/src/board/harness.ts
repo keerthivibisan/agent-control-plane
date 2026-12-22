@@ -1,4 +1,11 @@
-import type { HarnessStatus, Project, ProjectApprovals } from '@acp/core';
+import {
+  DEFAULT_EXECUTION,
+  type ExecutionSettings,
+  type HarnessExecutionStatus,
+  type HarnessStatus,
+  type Project,
+  type ProjectApprovals,
+} from '@acp/core';
 import type { Repositories, WorkspaceRepositories } from '@acp/db';
 import type { AgentSetup } from '../control/service.js';
 import type { AllowlistContext } from '../control/allowlist.js';
@@ -7,6 +14,7 @@ import {
   contextPathsFor,
   readContextFiles,
   readHarness,
+  type DockerClient,
   type HarnessReadResult,
 } from '../harness/index.js';
 import { errorFields, type Logger } from '../logger.js';
@@ -40,10 +48,87 @@ export interface ProjectHarnessDeps {
   workspace: Pick<WorkspaceRepositories, 'projectSetup'>;
   now: () => Date;
   logger: Logger;
+  /** ADR-0041: the project's execution setting; absent means every project runs on the host. */
+  execution?: (projectId: string) => ExecutionSettings;
+  /** Asked only for a project on the docker backend, and only by `status`. */
+  docker?: DockerClient;
 }
 
 export function createProjectHarness(deps: ProjectHarnessDeps): ProjectHarness {
   const cache = new Map<string, { at: number; rootPath: string; status: HarnessStatus }>();
+  // Kept apart from `cache`: `read` (agents, the allowlist) refreshes that one and must never
+  // start `docker`.
+  const executionCache = new Map<string, { at: number; status: HarnessExecutionStatus }>();
+
+  /**
+   * ADR-0041: the backend and, for docker, whether Docker and the image are there now. Null when
+   * the setting cannot be read: the runner then refuses everything, so no backend is claimed.
+   */
+  async function executionStatus(
+    projectId: string,
+    fresh: boolean,
+  ): Promise<HarnessExecutionStatus | null> {
+    let settings: ExecutionSettings;
+    try {
+      settings = (deps.execution ?? (() => DEFAULT_EXECUTION))(projectId);
+    } catch (error) {
+      deps.logger.log('warn', 'execution setting unreadable', errorFields(error));
+      return null;
+    }
+    if (settings.backend === 'host') return { backend: 'host' };
+    const hit = executionCache.get(projectId);
+    const at = deps.now().getTime();
+    if (!fresh && hit !== undefined && at - hit.at < CACHE_MS) {
+      if (hit.status.backend === 'docker' && hit.status.image === settings.image) return hit.status;
+    }
+    let problem: string | undefined;
+    if (deps.docker === undefined) {
+      problem = 'Docker is not set up in this app, so the checks cannot run.';
+    } else {
+      const up = await deps.docker.available();
+      if (!up.ok) {
+        problem = `${up.reason} The checks run in Docker, so they cannot run now.`;
+      } else {
+        const image = await deps.docker.imageExists(settings.image);
+        if (image === 'missing') {
+          problem = `The Docker image '${settings.image}' is not on this computer. Pull or build it.`;
+        } else if (image === 'unavailable') {
+          problem = 'Docker did not answer about the image, so the checks cannot run now.';
+        }
+      }
+    }
+    const status: HarnessExecutionStatus = {
+      backend: 'docker',
+      image: settings.image,
+      ready: problem === undefined,
+      ...(problem !== undefined && { problem }),
+    };
+    executionCache.set(projectId, { at, status });
+    return status;
+  }
+
+  async function withExecution(
+    project: Project,
+    status: HarnessStatus,
+    fresh: boolean,
+  ): Promise<HarnessStatus> {
+    const execution = await executionStatus(project.id, fresh);
+    if (execution === null) {
+      return {
+        ...status,
+        problems: [
+          ...status.problems,
+          "The project's execution setting could not be read, so its checks cannot run.",
+        ],
+      };
+    }
+    const problem = execution.backend === 'docker' ? execution.problem : undefined;
+    return {
+      ...status,
+      ...(problem !== undefined && { problems: [...status.problems, problem] }),
+      execution,
+    };
+  }
 
   async function read(project: Project): Promise<HarnessReadResult | null> {
     try {
@@ -73,15 +158,19 @@ export function createProjectHarness(deps: ProjectHarnessDeps): ProjectHarness {
     async status(project, options = {}) {
       const hit = cache.get(project.id);
       const age = hit === undefined ? Infinity : deps.now().getTime() - hit.at;
-      if (options.fresh !== true && hit?.rootPath === project.rootPath && age < CACHE_MS) {
-        return hit.status;
+      const fresh = options.fresh === true;
+      let status: HarnessStatus;
+      if (!fresh && hit?.rootPath === project.rootPath && age < CACHE_MS) {
+        status = hit.status;
+      } else {
+        try {
+          status = (await read(project))?.status ?? unreadable();
+        } catch (error) {
+          deps.logger.log('warn', 'harness status unavailable', errorFields(error));
+          status = unreadable();
+        }
       }
-      try {
-        return (await read(project))?.status ?? unreadable();
-      } catch (error) {
-        deps.logger.log('warn', 'harness status unavailable', errorFields(error));
-        return unreadable();
-      }
+      return withExecution(project, status, fresh);
     },
 
     read,

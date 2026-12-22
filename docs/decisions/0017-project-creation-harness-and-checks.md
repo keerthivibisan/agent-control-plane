@@ -51,3 +51,14 @@ never pre-approved for an agent, in any mode. The harness status lists a warning
 or setup step that is branch-managing git. The app's own runner never starts one, anywhere it
 runs (agent worktrees, tip checkouts, the main branch). A check is recorded `error`, and a setup
 step `refused`, which stops the rest of the setup.
+
+## Amendment 2026-12-19: `docker` as an allowed process kind (ADR-0041, proposed)
+
+When a project's owner sets its execution backend to `docker` (an owner-only project setting,
+never the harness manifest), the app may start `docker`, a bare command name resolved through
+`PATH`, to run that project's own setup steps and checks: one `docker run --rm` per command, with
+the argument array from core's `dockerRunArgv()`, plus `docker kill` on a timeout or stop and the
+startup sweep of the app's labelled containers. No shell, as in §3. Everything §3 says about the
+command still holds inside the container. In addition, the container runs with no network, no
+capabilities, resource limits, a non-root user and only the checkout mounted (ADR-0041 §4). The
+`host` backend stays the default and keeps §3 unchanged.
