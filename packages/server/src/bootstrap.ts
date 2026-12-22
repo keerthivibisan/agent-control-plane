@@ -2,10 +2,12 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { createClaudeCodeAdapter, createManagedClaudeCode } from '@acp/adapter-claude-code';
+import { createManagedCodex } from '@acp/adapter-codex';
 import { createDemoAdapter } from '@acp/adapter-demo';
-import type { ManagedExecutionAdapter, ObservationAdapter } from '@acp/core';
+import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } from '@acp/core';
 import {
   createQueries,
+  createCodeMapRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -18,7 +20,11 @@ import { createProjectHarness } from './board/harness.js';
 import { createBoardService } from './board/service.js';
 import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
+import { createCodeMapService } from './codemap/service.js';
 import { createAgentsService, createSkillsService } from './skills/index.js';
+import { createAssistantService } from './assistant/index.js';
+import { createProjectRemovalService } from './projects/removal.js';
+import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
 import { HttpError } from './errors.js';
 import { ensureHookToken } from './hooks/token.js';
@@ -33,7 +39,12 @@ import {
   type ControlService,
   type ControlWorkspaceHooks,
 } from './control/service.js';
-import { createCheckRunner, createMainChecks, type CheckRunner } from './harness/index.js';
+import {
+  createCheckRunner,
+  createDockerClient,
+  createMainChecks,
+  type CheckRunner,
+} from './harness/index.js';
 import { createCodeHostService, type CliRunner } from './code-host/index.js';
 import { createGitRunner, createWorkspaceManager, type GitRunner } from './workspace/index.js';
 
@@ -62,6 +73,11 @@ export interface StartOptions {
    * fake). With one injected, managed execution defaults to on in demo mode too.
    */
   managedAdapter?: ManagedExecutionAdapter;
+  /**
+   * Several injected managed adapters (tests of mixed-provider runs, ADR-0031): each is registered
+   * under its own `provider`, after `managedAdapter`. Either one injected replaces the real ones.
+   */
+  managedAdapters?: readonly ManagedExecutionAdapter[];
   /** Tests: git for the workspace manager (isolated from the user's git config). */
   git?: GitRunner;
   /** Tests and the e2e: the harness check runner (default: the real one, ADR-0017). */
@@ -108,19 +124,33 @@ async function normalizeLiveRoot(rootPath: string): Promise<string> {
   }
 }
 
+/** The managed adapters by provider (ADR-0031 §2): one per provider, never a fallback. */
+export type ManagedAdapterRegistry = ReadonlyMap<ManagedProviderId, ManagedExecutionAdapter>;
+
 /**
- * Managed execution (Phase 3): an injected adapter (tests, e2e) is used whenever managed is not
- * `off`. Otherwise the Agent SDK adapter runs only in live mode, never in demo mode, with the
- * filtered environment (no ACP_* or GIT_* variables; ADR-0012).
+ * Managed execution (Phase 3, ADR-0031): injected adapters (tests, e2e) are used whenever managed
+ * is not `off`, each under its own provider. Otherwise the real adapters run only in live mode,
+ * never in demo mode: the Agent SDK with the filtered environment (no ACP_* or GIT_* variables;
+ * ADR-0012), and Codex's app-server, whose adapter filters the environment the same way.
  */
-function resolveManagedAdapter(
+export function resolveManagedAdapters(
   config: ServerConfig,
-  injected: ManagedExecutionAdapter | undefined,
-): ManagedExecutionAdapter | undefined {
-  if (config.managed === 'off') return undefined;
-  if (injected !== undefined) return injected;
-  if (config.mode === 'demo') return undefined;
-  return createManagedClaudeCode({ env: managedAgentEnv(process.env) });
+  injected: { single?: ManagedExecutionAdapter; many?: readonly ManagedExecutionAdapter[] },
+): ManagedAdapterRegistry {
+  const registry = new Map<ManagedProviderId, ManagedExecutionAdapter>();
+  if (config.managed === 'off') return registry;
+  const given = [
+    ...(injected.single !== undefined ? [injected.single] : []),
+    ...(injected.many ?? []),
+  ];
+  if (given.length > 0) {
+    for (const adapter of given) registry.set(adapter.provider, adapter);
+    return registry;
+  }
+  if (config.mode === 'demo') return registry;
+  registry.set('claude-code', createManagedClaudeCode({ env: managedAgentEnv(process.env) }));
+  registry.set('codex', createManagedCodex({ env: process.env, bin: config.codexBin }));
+  return registry;
 }
 
 export async function startServer(options: StartOptions): Promise<RunningServer> {
@@ -172,7 +202,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     extraRoots,
   });
 
-  const managedAdapter = resolveManagedAdapter(config, options.managedAdapter);
+  const managedAdapters = resolveManagedAdapters(config, {
+    ...(options.managedAdapter !== undefined && { single: options.managedAdapter }),
+    ...(options.managedAdapters !== undefined && { many: options.managedAdapters }),
+  });
   const git = options.git ?? createGitRunner();
   // Filled in by the board service below; the control service reads it at call time.
   const workspaceHooks: ControlWorkspaceHooks = {};
@@ -184,23 +217,39 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(options.codeHost?.cli !== undefined && { cli: options.codeHost.cli }),
     ...(options.codeHost?.ghCommand !== undefined && { ghCommand: options.codeHost.ghCommand }),
   });
+  // ADR-0034: built on the owner's refresh (CM-1) and, for a ticket run's base commit, when the
+  // run starts (CM-2: the control service calls ensureForCommit; agents read the map).
+  const codeMap = createCodeMapService({
+    repo: createCodeMapRepositories(db).codeMap,
+    projectOf: (projectId) => repos.projects.getById(projectId),
+    git,
+    logger,
+    now,
+  });
   const controlService = createControlService({
     db,
     repos,
-    adapter: managedAdapter,
+    adapters: managedAdapters,
     workspaces: workspaceManager,
     git,
     dataDir: config.dataDir,
     homeDir: config.homeDir,
     claudeDir: config.claudeDir,
-    enabled: managedAdapter !== undefined,
+    codexHome: config.codexHome,
+    enabled: managedAdapters.size > 0,
     logger,
     now,
     publish: (n) => notifier.publish(n),
     runTimeoutMs: config.runTimeoutMs,
     flushIngestion: () => scheduler.pollNow(),
+    // ADR-0032 §5: managed usage of a provider ACP does not observe (Codex) is ingested here.
+    ingestManaged: (events) => {
+      pipeline.ingestEvents(events);
+    },
     workspace: workspaceHooks,
     codeHost,
+    // CM-5: with ACP_CODE_MAP=off the runs get no map source; `code_map` then refuses.
+    ...(config.codeMap === 'on' && { codeMap }),
     ...options.control,
   });
   controlRef.current = controlService;
@@ -230,11 +279,30 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
     requestPoll,
     isManagedPath: (cwd) => controlService.isManagedPath(cwd),
+    managedProviders: () => controlService.providerAvailability(),
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
   const workspaceRepos = createWorkspaceRepositories(db, { now });
-  const projectHarness = createProjectHarness({ repos, workspace: workspaceRepos, now, logger });
-  const checkRunner = options.checkRunner ?? createCheckRunner({ logger, now });
+  // ADR-0041: one Docker client for the runner and the harness status.
+  const docker = createDockerClient({ logger });
+  const executionOf = (projectId: string) =>
+    workspaceRepos.projectExecution.get(projectId).settings;
+  const projectHarness = createProjectHarness({
+    repos,
+    workspace: workspaceRepos,
+    now,
+    logger,
+    docker,
+    execution: executionOf,
+  });
+  const checkRunner =
+    options.checkRunner ??
+    createCheckRunner({
+      logger,
+      now,
+      docker,
+      execution: executionOf,
+    });
   const mainChecks = createMainChecks({
     dataDir: config.dataDir,
     runner: checkRunner,
@@ -294,6 +362,45 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     workflowOf: (projectId) => workflow.effective(projectId),
   });
 
+  // ADR-0035: the project assistant, a read-only chat session per project, in memory only.
+  const assistant = createAssistantService({
+    adapters: managedAdapters,
+    checkProvider: (provider) => controlService.checkProvider(provider),
+    projectOf: (projectId) => repos.projects.getById(projectId),
+    board,
+    workflowOf: (projectId) => workflow.effective(projectId),
+    skills,
+    agents,
+    ...(config.codeMap === 'on' && { codeMap }),
+    // CX-3b: the same deny-read list as the run's agents (the home secrets, the data folder,
+    // Claude's and Codex's config).
+    denyRead: () =>
+      fullAutoDenyRead({
+        homeDir: config.homeDir,
+        dataDir: config.dataDir,
+        claudeDir: config.claudeDir,
+        codexHome: config.codexHome,
+      }),
+    ingestManaged: (events) => {
+      pipeline.ingestEvents(events);
+    },
+    now,
+    logger,
+  });
+
+  // ADR-0036: removing a project from ACP (its records and ACP's own folders, never the repo).
+  const projectRemoval = createProjectRemovalService({
+    db,
+    repos,
+    control: controlService,
+    checks,
+    assistant,
+    codeMap,
+    dataDir: config.dataDir,
+    logger,
+    publish: (n) => notifier.publish(n),
+  });
+
   const app = createApp({
     config,
     logger,
@@ -312,8 +419,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     board,
     workflow,
     tokens: createTokensService({ db }),
+    codeMap,
     skills: { skills, projectOf: (projectId) => repos.projects.getById(projectId) },
     agents: { agents, projectOf: (projectId) => repos.projects.getById(projectId) },
+    ...(controlService.enabled && { assistant }),
+    projectRemoval,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();
@@ -324,6 +434,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   } catch (error) {
     logger.log('warn', 'orphan check checkout cleanup failed', errorFields(error));
   }
+  // ADR-0041 §6: check containers a crash left behind. Only when a project runs its checks in
+  // Docker, so a server whose projects all run on the host never starts `docker`.
+  if (workspaceRepos.projectExecution.listDockerProjectIds().length > 0) {
+    try {
+      const projectIds = new Set(repos.projects.list().map((p) => p.id));
+      const { removed } = await checkRunner.sweep(projectIds);
+      logger.log('info', 'leftover check containers removed', { removed });
+    } catch (error) {
+      logger.log('warn', 'check container sweep failed', errorFields(error));
+    }
+  }
 
   let server: Server;
   try {
@@ -332,6 +453,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       s.once('error', reject);
     });
   } catch (error) {
+    assistant.close();
     await checks.close();
     await controlService.close();
     db.close();
@@ -352,6 +474,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       await scheduler.stop();
       // A running check is stopped; agents are aborted without recording anything, and the next
       // start marks them NEEDS_REVIEW.
+      // ADR-0035: the assistant's chats end with the app; nothing about them remains.
+      assistant.close();
       await checks.close();
       await controlService.close();
       db.close();

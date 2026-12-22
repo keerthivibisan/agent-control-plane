@@ -1,5 +1,11 @@
 # Architecture
 
+> **Release review note:** This document includes owner-only delivery wording written before
+> conflict recovery was merged in v0.4.0. ADR-0030 remains marked proposed and its relationship
+> to existing safety authority needs maintainer review. For implemented behavior and known limits,
+> see [conflict-recovery status](conflict-resolution/STATUS.md) and the
+> [release scope](releases/0.4.0.md#previously-planned-scope-and-release-review).
+
 > **Status:** describes the code at v0.3.x (beta). Each section says whether it is
 > **[implemented]** or **[planned]**; planned items are not built, even partially. Decisions are
 > recorded as ADRs in [decisions/](decisions/README.md), and an ADR wins where this overview is
@@ -9,7 +15,7 @@ Agent Control Plane (ACP) does two things on one computer:
 
 1. **Observe** Claude Code sessions: read their transcript files, link sessions to the helpers they
    started, and count tokens (sections 3–7).
-2. **Orchestrate** Claude Code agents: run a ticket through a plan, a lead, helpers, reviews,
+2. **Orchestrate** Claude Code agents (and, on `feat/codex-integration`, Codex agents): run a ticket through a plan, a lead, helpers, reviews,
    checks and one owner merge, following a workflow graph the project draws (sections 8–13).
 
 ## 1. Shape: a modular monolith (ADR-0002) [implemented]
@@ -237,6 +243,18 @@ sequenceDiagram
   says so. The engine keeps the new session id for later reworks and tells the lead, and the
   ticket gets a line for the owner.
 
+- **Two providers** (ADR-0031, CX series) **[implemented on `feat/codex-integration`]**. Each
+  agent block (lead, planner, helper, reviewer, tester) runs on Claude or on Codex: the node's
+  provider, else the project's default, else Claude. The server keeps one managed adapter per
+  provider and starts each agent on its own provider's adapter, never on another. An agent's
+  provider is fixed when it starts, so its follow-up or rework resumes only its own provider's
+  session. A provider with no adapter, or one not available, ends the agent with
+  `provider-unavailable`. `@acp/adapter-codex` drives `codex app-server` over stdio with a
+  per-agent permission profile ([provider-adapters §12](provider-adapters.md)). Codex usage is
+  recorded through the pipeline on the `managed` channel
+  ([usage-accounting §10](usage-accounting.md)). Lead/agent messaging (ADR-0033) is the same for
+  both.
+
 The run and agent state machines are in [orchestration-lifecycle.md](orchestration-lifecycle.md).
 
 ## 9. Workflow graphs (ADR-0023, ADR-0027, ADR-0028) [implemented]
@@ -247,7 +265,7 @@ blocks and the Finish block (stored as `ticket-merge`, `owner-merge` and `done`)
 
 ```mermaid
 flowchart LR
-  G["Project graph<br/>(project_workflow, version 2)"] --> V["validateWorkflowGraph<br/>(@acp/core, pure)"]
+  G["Project graph<br/>(project_workflow, version 3)"] --> V["validateWorkflowGraphV3<br/>(@acp/core, pure)"]
   V -->|"problems: refuse save or start"| X["422 / 409 workflow_invalid"]
   V -->|valid| C["compileWorkflow<br/>(@acp/core, pure)"]
   C --> P["Program<br/>agents, links, check blocks,<br/>modes, models, effort"]
@@ -260,6 +278,44 @@ flowchart LR
   tester edit, only the lead merges into the ticket branch, and only the owner finishes.
 - A version 1 workflow is migrated on read; a run snapshots its graph and compile context, so a
   restart compiles the same program.
+- **Version 3 (ADR-0037, AR-4).** The workflow API (`GET`/`PUT /api/projects/:id/workflow-graph`,
+  `POST …/validate`) and the run graph (`GET /api/runs/:id/workflow-graph`) carry version 3: one
+  Agent block whose role comes from its arrows, research and custom arrows, labels and purposes,
+  several planners and review fan-out. A stored version 2 graph and a version 1 workflow are served
+  migrated (lossless); a `PUT` stores version 3, and still takes a version 2 graph from an older
+  client, migrated first. New runs snapshot version 3; older runs keep their own snapshot.
+- **Several planners (ADR-0037 §4).** Each planner's plan is stored as a plan option
+  (`ticket_plan_options`, migration 0016) and shown side by side on the ticket page. The owner
+  approves one (`POST /api/tickets/:id/plan-options/decision` with `planOptionId`), which becomes
+  the run's plan in `ticket_plans` exactly like a single planner's; the others are kept as not
+  chosen. Request changes goes to every planner. A run with one planner is decided as before.
+- **Roles from arrows (ADR-0037 §1–3, §5).** `deriveRoles` (core, pure) gives each Agent block one
+  role from its arrows; a block with none or two is a validation error. The role is the agent's
+  run `kind`, so tools, worktree, approvals and read-only rules follow it as before: no arrow,
+  block setting or run mode gives a planner, researcher or reviewer edit rights. Researchers run
+  read-only in the project folder before the planner (or planning lead) they research for, or
+  when the lead starts one wired to it; their `report_findings` note reaches the target's brief.
+  A custom arrow orders two agents and hands the source's output note to the target. A change can
+  go to several reviewers; any `rework` verdict means rework, and the lead hears every verdict,
+  including "no verdict". Arrow labels and purposes are the owner's text but reach agents only as
+  quoted data; since 2026-11-14 every arrow's reach the agent it concerns (helper, planner,
+  reviewer, tester, final reviewer, the lead for findings; `WorkflowProgram.arrowNotes`). The live run graph shows each arrow's label, and its purpose on hover.
+- **Failure routing (ADR-0038, FR series)** [implemented on `feature/workflow/failure-routing`;
+  real run done 2026-11-14]. A tester ends with `report_test_results` (stored as a `test-results` ticket
+  comment). Every failure (tests, checks, a harness that cannot run, review rework, a merge
+  conflict) gets a `FailureContext` (core) with the likely authors (helpers whose changes touched
+  the failing files) and the rounds, rendered as quoted data for the lead, which always gets it.
+  A `when` arrow (graph version 3) from the block where the failure happens to a helper, the lead
+  or the **Author** routing block sends it on: the compiler gives `program.failureRoutes`, and the
+  engine's one router (`orchestrator/src/failure-router.ts`) starts a bounded fix turn and tells
+  the lead, which may move it (`reroute_fix`) or stop it. Rework arrows and a Checks block's
+  "back to the helper" are read as derived routes and behave as before. The lead's brief has
+  "Your workflow" (`describeWorkflow`, also the `view_workflow` tool and the editor's "Flow in
+  words"). The live run graph lists the Author block's fixers and the rounds each When arrow used
+  (`RunWorkflowGraphDto.whenRounds`); each routed failure is a one-line app comment on the
+  Conversation tab. Once a routed fix of a tester's failure is merged, `nextStage` runs that tester
+  again (`EngineFix.retestNodeId`; a When arrow's `retest: false` switches it off), and the
+  retest's own failures keep the fix's lineage and rounds (ADR-0038 §4, amended 2026-11-14).
 - Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop".
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps
   onto the nearest block that accepts it, or is made by clicking a connector and then a block, or
@@ -369,8 +425,10 @@ None of these exist yet; do not build them outside their phase ([roadmap.md](roa
 - **Usage reliability (Phase 2):** a versioned pricing table and cost estimation with provenance,
   optional OpenTelemetry ingestion as a second usage source, retention and purge.
 - **Harness Lab (Phase 5):** repeated baseline vs harness-assisted runs and comparisons.
-- **Codex adapter (Phase 6):** `packages/adapters/codex`, implementing the same core contracts. The
-  `Session` and `AgentRun` split ([domain-model.md](domain-model.md)) keeps that open.
+- **Codex observation (Phase 6):** reading Codex's own session files with an `ObservationAdapter`
+  in `packages/adapters/codex`. The managed Codex adapter is built (section 8); observation stays
+  deferred by owner decision (ADR-0031). The `Session` and `AgentRun` split
+  ([domain-model.md](domain-model.md)) keeps that open.
 - **Recommendations (Phase 7):** research.
 
 ## Where to read next

@@ -12,21 +12,42 @@ Agent Control Plane (ACP) is a local-first control plane for observing and orche
 agent sessions. The first provider is Claude Code. Overview: [README.md](README.md); design:
 [docs/architecture.md](docs/architecture.md); all docs: [docs/README.md](docs/README.md).
 
-- **Current release line: v0.3.x (beta).** Implemented: session observability; projects, the board
+- **Current release line: v0.4.x (experimental POC).** Implemented: session observability; projects, the board
   and plan-first ticket runs (a lead, helpers, reviewers, a tester); editable workflow graphs;
   approval modes up to Full auto; the review loop and the ticket branch; the harness and Checks
-  blocks; GitHub and branching strategies; the branch guard. The release in progress is planned in
-  [docs/v0.3.1/](docs/v0.3.1/README.md).
-- **Conflict resolution and delegated delivery (CR series, ADR-0030 proposed):** on
-  `feature/conflict-resolution`, for `dev`. Plan and status:
+  blocks; GitHub and branching strategies; the branch guard. Release scope and limitations are recorded in
+  [docs/releases/0.4.0.md](docs/releases/0.4.0.md); see [CHANGELOG.md](CHANGELOG.md).
+- **Conflict resolution and delegated delivery (CR series, ADR-0030 proposed):** implemented in
+  the merged v0.4.0 release. The ADR and CR review labels still need maintainer reconciliation
+  with the safety wording below. Plan and status:
   [docs/conflict-resolution/](docs/conflict-resolution/README.md).
+- **Codex as a second managed provider (CX series, ADR-0031 accepted 2026-11-07):** merged into
+  `dev` (PR #18). Each workflow block picks Claude or Codex. Plan and status:
+  [docs/codex/](docs/codex/README.md). Observation of Codex session files stays out of scope.
+- **Code map (CM series, ADR-0034 accepted 2026-11-08):** in progress on
+  `feature/codemap/code-map`. A local, deterministic code map per project for agents (a short
+  repository map, a `code_map` tool, plan-to-helper context) and a Code map page for people. Plan
+  and status: [docs/code-map/](docs/code-map/README.md).
+- **Project assistant (AS series, ADR-0035 accepted 2026-11-09):** in progress on
+  `feature/assistant/project-assistant`. A floating chat on project pages (ticket status, project
+  questions, writing skills and agent definitions in Approve or Auto mode); the chat is kept for the
+  session only. Plan and status: [docs/assistant/](docs/assistant/README.md).
+- **Flexible workflows (AR series, ADR-0037 accepted 2026-11-09):** done 2026-11-13 on
+  `feature/workflow/arrows`. One Agent block whose role comes from typed, labelled arrows
+  (research, plan, implement, review, test, custom); several planners with the owner picking one;
+  review fan-out; workflow graph version 3. Plan and status: [docs/arrows/](docs/arrows/README.md).
+- **Failure routing (FR series, ADR-0038 accepted 2026-11-14):** done 2026-11-14 on
+  `feature/workflow/failure-routing`. Structured test results, a failure context for the lead,
+  When arrows routing tests, checks, review, harness and conflict failures to a helper, the lead or
+  the code's author, and the workflow described to the lead in words. Plan and status:
+  [docs/failure-routing/](docs/failure-routing/README.md).
 - **How it was built:** mostly by coding agents under these rules. The plans of earlier series are
   in [docs/history/](docs/history/README.md), kept for provenance; they are not instructions.
 - **Out of scope until their phase starts** ([docs/roadmap.md](docs/roadmap.md)):
   - Phase 2 items (pricing table, OTel, purge and retention) unless an accepted issue or ADR
     includes them;
   - Harness Lab experiments (Phase 5);
-  - a Codex adapter (Phase 6);
+  - observation of Codex session files (Phase 6; managed Codex runs are the CX series above);
   - recommendations (Phase 7).
 
   Do not build these, even partially. Propose them in an issue first.
@@ -83,7 +104,8 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
 8. **Local only.**
    - No runtime network calls, telemetry, or uploads. Two exceptions:
      - the `claude` process the Agent SDK starts for a managed run talks to Anthropic's API, as
-       Claude Code always does (ADR-0012);
+       Claude Code always does (ADR-0012), and likewise the `codex app-server` process the Codex
+       adapter starts talks to OpenAI with the owner's own Codex login (ADR-0031);
      - **ADR-0025:** on the owner's click only, the server pushes a ticket branch to the project's
        own `origin` and opens, reads or merges its pull request with the owner's GitHub CLI login
        (`gh`). It never reads or stores a token, and nothing runs on a timer or for an agent.
@@ -92,7 +114,7 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
        the verification route permits it. Off by default; never for an agent's own request.
    - The server binds `127.0.0.1`.
    - No shell execution from any input. Managed runs follow ADR-0013: only `git`, the SDK-spawned
-     `claude`, `gh` (ADR-0025) and the project's own harness setup steps and checks (ADR-0017,
+     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025) and the project's own harness setup steps and checks (ADR-0017,
      ADR-0027), as argument arrays; no text ever reaches a shell.
 9. **Demo data stays demo.** The demo adapter runs in tests or `ACP_MODE=demo` only, against a
    separate database file. Never seed the live database.
@@ -230,8 +252,12 @@ Put it in the pull request description, or hand it back to the human you work fo
 
 ## 10. Git workflow
 
-- Fork the repository (maintainers may branch in it), and branch from `main`: `feat/<slug>`,
-  `fix/<slug>` or `docs/<slug>`.
+- Fork the repository (maintainers may branch in it), and branch from `dev`:
+  `feature/<area>/<description>`, `change/<area>/<description>` or `fix/<area>/<description>`.
+  Use lowercase kebab-case. See [BRANCHING.md](BRANCHING.md) for commands and examples.
+- Normal PRs target `dev`. Maintainer `release/<version>` branches start from a selected, recorded
+  commit reachable from `dev` and target `main`. Bring every merged release back into `dev`
+  through a synchronization PR, preserving ancestry and release fixes.
 - Never push to `main` and never force-push a shared branch. Changes reach `main` only through a
   reviewed pull request.
 - Commit at every checkpoint: a coherent slice with `pnpm check` passing. Use Conventional Commits
@@ -243,5 +269,6 @@ Put it in the pull request description, or hand it back to the human you work fo
   - a `Checks:` line with the real results, for example
     `Checks: format ✓ lint ✓ typecheck ✓ test 41/41 ✓ build ✓`.
 - Split unrelated changes into separate commits. Never commit failing checks.
-- Open a pull request to `main` with the template. CI (format, lint, typecheck, test, build) must
+- Open a pull request to `dev` with the template, except the release PRs described above.
+  CI (format, lint, typecheck, test, build) must
   pass before a maintainer merges it.

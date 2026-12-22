@@ -43,8 +43,9 @@ validation; and retention.
 - **Identity:** `id`; `rootPath` unique after `realpath` normalization.
 - **Relations:** has many Sessions (by association) and, later, Tasks.
 - **Lifecycle:** registered, then optionally renamed or re-pointed at another folder (database only,
-  `PATCH /api/projects/:id`; architecture §6a), then unregistered. Unregistering detaches
-  sessions (`project_id = NULL`). It does not delete history unless the user explicitly purges it.
+  `PATCH /api/projects/:id`; architecture §6a), then removed (ADR-0036). Removing detaches
+  sessions (`project_id = NULL`) and keeps them and their usage; it deletes the project's tickets,
+  runs and other ACP records, never its folder or repository.
 - **Validation:** absolute path; it must exist and be a directory when registered; nested roots are
   allowed (longest match wins).
 - **Retention:** kept until the user deletes it.

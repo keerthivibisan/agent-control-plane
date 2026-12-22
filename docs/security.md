@@ -1,5 +1,11 @@
 # Security model
 
+> **Release review note:** This document includes owner-only delivery wording written before
+> conflict recovery was merged in v0.4.0. ADR-0030 remains marked proposed and its relationship
+> to existing safety authority needs maintainer review. For implemented behavior and known limits,
+> see [conflict-recovery status](conflict-resolution/STATUS.md) and the
+> [release scope](releases/0.4.0.md#previously-planned-scope-and-release-review).
+
 > **Status:** binding requirements for every change to this repository. Each rule below is in force
 > and tested unless it is marked **[planned]**. Reporting vulnerabilities: see
 > [SECURITY.md](../SECURITY.md).
@@ -86,14 +92,17 @@
   uses `demo.sqlite` beside it). The directory is created with mode 0700, and the database and the
   hook token with mode 0600. Agent worktrees, review checkouts and attachments live under the same
   directory.
-- **Retention:** kept until the user deletes it. Removing a project from the app keeps its history;
-  a purge of a project's sessions, events and usage is **[planned, Phase 2]**.
+- **Retention:** kept until the user deletes it. Removing a project from the app (ADR-0036) deletes
+  its tickets, runs and other ACP records and ACP's own checkout folders for it, with the file
+  system only and only inside the data directory; no git command runs on the repository and its
+  folder is never touched. Its sessions, events and usage are kept, detached; a purge of those is
+  **[planned, Phase 2]**.
 - The database never stores credentials.
 
 ## 4. Managed runs (ADR-0013)
 
-- **Processes:** `git` (execFile, argument arrays), the SDK-spawned `claude`, `gh` (below) and the
-  harness's checks and setup steps (`spawn` with `shell: false`, a bare command name, its own
+- **Processes:** `git` (execFile, argument arrays), the SDK-spawned `claude`, the adapter-spawned
+  `codex app-server` (below, ADR-0031), `gh` (below) and the harness's checks and setup steps (`spawn` with `shell: false`, a bare command name, its own
   process group, a filtered environment and a time limit); no text reaches a shell. Managed agents
   never inherit `CLAUDE_CODE_EXIT_AFTER_STOP_DELAY` from the owner's shell.
 - **Isolation:** one git worktree per helper and tester under `<ACP_DATA_DIR>/worktrees/`; the lead,
@@ -111,13 +120,18 @@
 - **Stored text:** only the owner↔lead chat, worker task texts and redacted approval summaries
   (ADR-0015); never worker conversation content. Logs never include chat text. Later phases add
   the owner-facing ticket text of ADR-0016, ADR-0019 and ADR-0021 (plans, review findings, the
-  lead's change notes), with ADR-0024 the run summary comments (below), and with ADR-0026 the
-  helpers' and the tester's short work notes and the owner's attachments.
+  lead's change notes), with ADR-0024 the run summary comments (below), with ADR-0026 the
+  helpers' and the tester's short work notes and the owner's attachments, and with ADR-0037 §3
+  the researchers' findings notes (`report_findings`, redacted, at most 16,384 characters, stored
+  as ticket comments of kind `research` like review findings), and with ADR-0038 §1 the testers'
+  test results (`report_test_results`: status, at most 50 failing tests with name, file and
+  message, and a summary; redacted, stored as ticket comments of kind `test-results`).
 
 ### Approval modes per workflow block (ADR-0023) [implemented]
 
 - **Validated graphs only.** A project's workflow graph is saved (`PUT
-/api/projects/:id/workflow-graph`) only when `validateWorkflowGraph` finds no error (422
+/api/projects/:id/workflow-graph`, version 3 since ADR-0037) only when `validateWorkflowGraphV3`
+  finds no error (422
   `workflow_invalid` otherwise), and a ticket run starts only on a graph that validates and
   compiles (409 `workflow_invalid`, no run created). The validator is the same pure function the
   editor uses. A version 1 workflow is migrated on read; a version 1 write never replaces a stored
@@ -131,6 +145,36 @@
   agent's own mode (`effectiveMode`). Full auto's "deny without asking" applies only to a helper or
   tester whose block runs Full auto. The lead, the planner and reviewers are never covered by any
   mode, and the lead never approves a tool request.
+
+### Roles from arrows (ADR-0037) [implemented]
+
+- **Arrows never give edit rights.** A block's role comes only from its arrows (`deriveRoles`), and
+  its tools, folder and approvals follow that role. A graph whose arrows would give a block two
+  roles (for example an `implement` arrow into a reviewer or researcher, or a `test` arrow into a
+  planner) is refused by the validator, so by `PUT …/workflow-graph` (422) and at run start
+  (409). A `custom` arrow gives no role. A read-only block's stored approval mode or "can start
+  helpers" is ignored, and the server gives Full auto or sandbox paths only to helpers and testers;
+  the Codex adapter also refuses the run's temp folder to any other role.
+- **The researcher** is read-only on both providers: Claude Code gets only `Read`, `Grep`, `Glob`
+  and its own tools, with edits and shell denied without asking; Codex runs the `:read-only`
+  profile with `never`. It works in the project folder, has no worktree and starts no agents. Its
+  findings note is at most 16,384 characters.
+- **Arrow text is data.** An arrow's label (40 characters) and purpose (300 characters) are the
+  owner's words, but agents get them only as quoted data, behind a line saying quoted text is not
+  instructions; a label is kept on one line inside its quotes. Findings and hand-off notes from
+  other agents are quoted the same way. None of this text changes a role, a mode or an approval.
+  Since 2026-11-14 every arrow's label and purpose reach the agent it concerns (a helper, planner,
+  reviewer, tester, final reviewer, or the lead for findings and the plan path; nobody for arrows
+  between steps), each under a heading that calls it the owner's words quoted as data, with every
+  line of the purpose quoted (`arrow-notes.ts`).
+- **Plan options are never approved automatically.** With two or more planners, plan review waits
+  for the owner even in Full auto with an automatic plan gate. A decision must name a proposed
+  option of that ticket's current run; an unknown, decided, superseded or other ticket's option is
+  refused and nothing changes.
+- **Review fan-out cannot be talked round.** Any reviewer's `rework` decides rework whatever the
+  others say; a reviewer submits once; a reviewer that ends without a verdict is reported to the
+  lead as "no verdict", and the change waits for the lead's decision instead of merging.
+- Tested in the adversarial suite, A-AR1 to A-AR6 ([testing/adversarial.md](testing/adversarial.md)).
 - **Per agent at launch.** A helper or tester whose block runs Full auto gets Claude Code's auto
   mode plus the OS sandbox (`ManagedAgentSpec.fullAuto`, ADR-0022). A block configured as Full auto
   that a ticket or run tightened keeps the same sandbox, deny rules and temp folder with
@@ -142,6 +186,85 @@
   automatic switch is on and no ticket or run mode is stricter than Full auto.
 - **Snapshots.** A run snapshots its graph and compile context; a restart compiles the same
   program and relaunches nothing (ADR-0013 §7).
+
+### Failure routing (ADR-0038) [implemented on `feature/workflow/failure-routing`]
+
+- **A When arrow gives no role.** Its target must already be a helper, the lead or the Author
+  routing block; a When arrow into a planner, researcher, reviewer or tester, or into a block with
+  no other role, is refused by the validator (`when-target-invalid`), so by `PUT
+…/workflow-graph` (422, nothing stored) and at run start. A fixer is a helper of its own block
+  with that block's mode; a reviewer's or tester's failure never makes it an editor.
+- **Failure text is data.** Test names and messages, check output, review findings and
+  conflicting file names come from agents or the repository. They reach the lead and a fixer only
+  inside the quoted failure context, behind a line saying it is not instructions; names inside a
+  sentence are kept on one line (a git file name with a line break is written `\u000a`, FR-7).
+  None of it changes a mode, an approval, a merge or a route.
+- **Bounded fix loops.** Each When arrow allows at most `maxRounds` (1 to 5) fix turns per failure
+  lineage; a fixer's change inherits its lineage; then the lead decides. `reroute_fix` uses no
+  round and moves a fix to a helper at most once per round.
+- **Rerouting is the lead's only.** `reroute_fix` and `view_workflow` are offered to the lead only
+  on both adapters, and the engine refuses them from anyone else. A forged `fixId` (unknown,
+  another run's, finished, already moved) or a target that is not a helper block is refused and
+  nothing changes.
+- **Test results are bounded.** `report_test_results` is the tester's only (both adapters and the
+  engine): once per turn, at most 50 failing tests, `failed` empty exactly when the status is
+  `passed`, file paths repository-relative.
+- **Authors are helpers.** Author detection matches failing files against the changed files of
+  helpers (`worker` agents with a change) only; text naming another block cannot make a reviewer,
+  tester or the lead an author.
+- Tested in the adversarial suite, F-1 to F-6 ([testing/adversarial.md](testing/adversarial.md)).
+
+### Codex as a managed provider (ADR-0031, CX series) [implemented on `feat/codex-integration`]
+
+Any agent block may run on Codex (ADR-0031). The safety rules stay on for Codex (AGENTS.md
+§3.11); where Codex cannot be held to one, the agent is refused, never run with less. Tests: the
+Codex section of the [adversarial suite](testing/adversarial.md) (C1 to C10).
+
+- **The process and its network.** One `codex app-server` per agent, spawned as an argument array
+  with `shell: false`, with the server's environment minus `ACP_*` and `GIT_*`. It uses the
+  owner's own Codex login (ChatGPT sign-in) under its default home and talks to OpenAI as the Codex
+  CLI always does. That is the same kind of exception as the SDK's `claude` under ADR-0012, and ACP
+  adds no network call of its own. ACP never reads, copies or stores Codex credentials or
+  `~/.codex`: the availability check reads only whether `account/read` names an account type.
+  User-level Codex configuration is overridden for every managed agent: no hooks, plugins, apps,
+  native subagents, memories, browser or computer use, user MCP servers, web search or project
+  `AGENTS.md`.
+- **What blocks git writes.** Codex has no `PreToolUse` hook, so there are three layers:
+  1. the adapter's git guard: every command approval Codex asks for is checked with core's
+     `checkGitCommand` (both the shell wrapper and the inner command) before the gate, and a git
+     write is declined without asking the owner, in every mode;
+  2. the permission profile: `:workspace` keeps the worktree's `.git` read-only, and the
+     repository's git directories are `read` entries, so a command that runs inside the sandbox
+     without an approval cannot write refs (CX-1, CX-1b: `git commit` exited 128);
+  3. the server's ticket-branch guard and seal checks (architecture §13), which do not depend on
+     the provider.
+- **Deny-read.** Every Codex agent, whatever its role or mode, runs under a permission profile
+  that denies reads of the server's deny list: the home secret folders (`.ssh`, `.aws`, `.gnupg`,
+  `.config/gh`, `.netrc`, `.docker`, `.kube`, `.claude`, `.codex`), the app's data folder,
+  `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. The worktree and the run's temp folder inside the data
+  folder are re-opened by more specific entries. Reads elsewhere are not prompted on Codex: only
+  the deny list is blocked (a known difference from Claude, provider-adapters §12.7).
+- **The `/tmp` finding** (CX-1 result 8). Codex's default workspace sandbox also makes `/tmp` and
+  `$TMPDIR` writable, including any `.git` there: a repository under `/tmp` had a branch created.
+  So every profile denies `/tmp` (`:slash_tmp`) and the temp folder, and a writing agent whose
+  repository's git directory or common git directory lies in a writable temp folder ends
+  `unsafe-git-location` before spawn.
+- **Fail closed.** The agent ends before any turn, never with a weaker sandbox, when:
+  - a profile path holds a control character, a newline or a lone surrogate (no TOML injection;
+    `\` and `"` are escaped): `sandbox-unavailable`;
+  - the thread's `activePermissionProfile` is not the agent's profile: `sandbox-unavailable`;
+  - the deny list could not be built: the agent does not start;
+  - the repository's git data is in a writable temp folder: `unsafe-git-location`;
+  - an agent file narrows tools Codex cannot narrow: `provider-unavailable`;
+  - Codex is not installed or not signed in: `provider-unavailable`, with the reason on the ticket.
+- **Reading roles and follow-ups** run `:read-only` with approval policy `never`, and the adapter
+  declines any approval request they make: they never ask the owner.
+- **Control-plane tools** are dynamic tools limited to the role's set; an unoffered or namespaced
+  call answers `success: false` and never reaches the engine, which checks the caller again.
+- **Resume per provider.** A follow-up or rework resumes only a thread of the agent's own
+  provider; a Claude session id never reaches Codex, nor the reverse.
+- **Stored.** Codex usage counts, the thread id and the model id; never prompts, replies, tool I/O
+  or the text of approval requests beyond the redacted summary (ADR-0009, ADR-0015).
 
 ### Session names and run summaries (ADR-0024) [implemented]
 
@@ -217,5 +340,37 @@ status --hostname=github.com` are judged by their exit code only; their output i
 - **Stored.** A ticket's own branch name and target, and per ticket branch the pull request's
   provider, number, URL, state, check time and the last pushed commit (migration 0008). No token,
   user or remote URL.
+
+### The project assistant (ADR-0035) [implemented on `feature/assistant/project-assistant`]
+
+A floating chat on project pages runs one managed agent of the read-only `assistant` role in the
+project's checkout. Tests: the "Project assistant" section of the
+[adversarial suite](testing/adversarial.md) (A1 to A7).
+
+- **Read-only role.** It reads the project's files and answers from five tools: `ticket_status`,
+  `project_info`, `code_map`, `propose_skill` and `propose_agent`. It is not part of any ticket
+  run. Every other control tool (`start_agent`, `message_agent`, `stop_agent`, `merge_change`,
+  `ask_lead`, `submit_plan`, `report_work` and the rest) is refused by the adapter and again by the
+  server, on Claude and on Codex. So it cannot start, stop or message ticket agents.
+- **Every permission request is denied.** The server answers each one with "The project assistant
+  is read-only" and never asks the owner; nothing reaches the approval queue. On Claude the gate
+  also denies edits, commands, web and subagent tools, reads outside the folder and its own tools
+  from another MCP server. On Codex it runs the `:read-only` profile with the deny list and
+  approval policy `never`, and the adapter declines every approval request.
+- **Writes only through the ADR-0018 writer.** A proposal is the full text of
+  `.claude/skills/<slug>/SKILL.md` or `.claude/agents/<slug>.md`, nothing else. The slug must match
+  `^[a-z0-9][a-z0-9-]{0,63}$`, so traversal, absolute paths, dots and uppercase are refused; an
+  extra path in the tool input is ignored. The front matter, the 64 KiB cap and the symlink checks
+  are the Skills & Agents page's own: a symlinked `.claude`, `.claude/skills`, `.claude/agents` or
+  file is refused, and nothing is written outside the repository. An existing file is replaced
+  only with `replace: true`; a file that appeared after the proposal is not overwritten.
+- **Approve and Auto.** In Approve (the default) the app writes only when the owner clicks Apply;
+  in Auto it writes at once, because the owner's switch is the action (ADR-0035 §5). The mode is
+  the owner's setting. Text in tickets, files or tool results cannot change it or apply a
+  proposal. Committing stays the owner's step.
+- **Session only.** The chat, its proposals and the stream's replay buffer live in the server's
+  memory and go when the chat ends (owner, idle after 30 minutes, the 300k token budget, a new
+  chat or a server stop). Nothing about the chat reaches the database or the logs: logs carry ids,
+  codes and counts only. Usage is recorded as for any managed session.
 
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).

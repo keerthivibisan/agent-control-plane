@@ -3,16 +3,25 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import {
   checkGitArgv,
+  containerNetworkFor,
+  DEFAULT_EXECUTION,
+  DockerArgvError,
+  dockerRunArgv,
   HarnessCheckSchema,
   HarnessSetupStepSchema,
   type CheckRun,
   type CheckRunStatus,
+  type ContainerNetwork,
+  type DockerArgvErrorCode,
+  type DockerExecutionSettings,
+  type ExecutionSettings,
   type HarnessCheck,
   type HarnessSetupStep,
   type SetupRun,
 } from '@acp/core';
 import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
+import { createDockerClient, DOCKER_NOT_RUNNING, type DockerClient } from './docker.js';
 import { OutputTail } from './output.js';
 import { realDirectory, resolveInside } from './paths.js';
 
@@ -36,6 +45,13 @@ import { realDirectory, resolveInside } from './paths.js';
  * Setup steps (ADR-0027 §1) run with exactly the same policy and through the same queue: in order,
  * the first that does not pass stops the rest, and a step that declares `network: true` is
  * refused (never started) unless the project's "Setup may use the network" switch is on.
+ *
+ * ADR-0041: a project whose owner chose the `docker` backend runs each step and check as its own
+ * `docker run --rm` (core's `dockerRunArgv`: no network unless an allowed setup step, no
+ * capabilities, limits, the checkout at the same path). Everything above still applies to the
+ * `docker` client process. A timeout or stop also runs `docker kill` on the container, since
+ * signalling the client does not stop it. If Docker or the image is missing nothing starts, and
+ * nothing falls back to the host.
  */
 
 /** The spawn options the runner uses; tests assert `shell: false`. */
@@ -64,6 +80,12 @@ export interface CheckRunnerDeps {
   /** Time between SIGTERM and SIGKILL after a timeout or stop (default 5 s). */
   killGraceMs?: number;
   logger?: Logger;
+  /** ADR-0041: the `docker` commands besides `docker run`; defaults to one over `spawn`. */
+  docker?: DockerClient;
+  /** ADR-0041 §1: the project's owner-only execution setting; defaults to the host for all. */
+  execution?: (projectId: string) => ExecutionSettings;
+  /** The ids a container runs as; null where the platform has none (Windows). */
+  user?: () => { uid: number; gid: number } | null;
 }
 
 export interface RunChecksInput {
@@ -105,6 +127,11 @@ export interface CheckRunner {
    * Never rejects for a step.
    */
   runSetup(input: RunSetupInput): Promise<SetupRun[]>;
+  /**
+   * ADR-0041 §6: removes the check containers a crash left behind, for these projects. Queued like
+   * a check, so it finishes before any check queued after it starts.
+   */
+  sweep(projectIds: ReadonlySet<string>): Promise<{ removed: number }>;
 }
 
 /** The plain reason a network step was not run (ADR-0027 §2). */
@@ -135,6 +162,48 @@ export class ChecksShutdown extends Error {
 const byShutdown = (signal: AbortSignal | undefined): boolean =>
   signal?.reason instanceof ChecksShutdown;
 
+/** ADR-0041 §7: why nothing ran in docker mode. A check is recorded `error`, a step `refused`. */
+export function dockerUnavailableNote(reason: string): string {
+  return `Not run: Docker is not available. ${reason} This project runs its checks in Docker.`;
+}
+export function dockerImageMissingNote(image: string): string {
+  return `Not run: the Docker image '${image}' is not on this computer. Pull or build it, then run again.`;
+}
+const DOCKER_REFUSAL = /Not run: (?:Docker is not available|the Docker image )/;
+export const EXECUTION_UNREADABLE_NOTE =
+  "Not run: Docker is not available. The project's execution setting could not be read.";
+/** `docker run` exits 125 when Docker itself failed, before the command ran. */
+export const DOCKER_RUN_FAILED_NOTE =
+  'Docker could not start the container, so there is no result.';
+const DOCKER_RUN_FAILED = 125;
+
+function dockerArgvNote(code: DockerArgvErrorCode, what: string): string {
+  switch (code) {
+    case 'invalid-path':
+      return `The ${what} was not run: the checkout's path cannot be mounted into a container (it has a comma, a quote or a line break).`;
+    case 'invalid-user':
+      return `The ${what} was not run: commands never run as root in a container. Start the app as your own user.`;
+    case 'invalid-image':
+      return `The ${what} was not run: the project's Docker image setting is not valid.`;
+    case 'invalid-argv':
+      return `This ${what} is not valid and was not run.`;
+    default:
+      return `The container for this ${what} could not be prepared, so it was not run.`;
+  }
+}
+
+/** Where one call's commands run, decided once per call so a run never switches halfway. */
+type Backend =
+  | { kind: 'host' }
+  | { kind: 'docker'; settings: DockerExecutionSettings; user: { uid: number; gid: number } | null }
+  | { kind: 'refused'; note: string };
+type RunnableBackend = Exclude<Backend, { kind: 'refused' }>;
+
+const defaultUser = (): { uid: number; gid: number } | null =>
+  typeof process.getuid === 'function' && typeof process.getgid === 'function'
+    ? { uid: process.getuid(), gid: process.getgid() }
+    : null;
+
 const DEFAULT_KILL_GRACE_MS = 5000;
 const BARE_COMMAND = /^[a-z0-9][a-z0-9._-]*$/;
 
@@ -146,10 +215,45 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
   const newId = deps.newId ?? randomUUID;
   const killGraceMs = deps.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const logger = deps.logger ?? silentLogger;
+  const docker =
+    deps.docker ?? createDockerClient({ spawn, ...(deps.env && { env: deps.env }), logger });
+  const execution = deps.execution ?? (() => DEFAULT_EXECUTION);
+  const userIds = deps.user ?? defaultUser;
   const posix = process.platform !== 'win32';
   let queue: Promise<unknown> = Promise.resolve();
 
+  /**
+   * ADR-0041 §7: the call's backend, checked the first time a command would start (never for a
+   * call whose commands are all refused or skipped). Fails closed: no setting, no Docker or no
+   * image means nothing runs.
+   */
+  function backendOf(projectId: string): () => Promise<Backend> {
+    let pending: Promise<Backend> | null = null;
+    const resolve = async (): Promise<Backend> => {
+      let settings: ExecutionSettings;
+      try {
+        settings = execution(projectId);
+      } catch (error) {
+        logger.log('error', 'harness.execution_setting_unreadable', errorFields(error));
+        return { kind: 'refused', note: EXECUTION_UNREADABLE_NOTE };
+      }
+      if (settings.backend === 'host') return { kind: 'host' };
+      const up = await docker.available();
+      if (!up.ok) return { kind: 'refused', note: dockerUnavailableNote(up.reason) };
+      const image = await docker.imageExists(settings.image);
+      if (image === 'missing') {
+        return { kind: 'refused', note: dockerImageMissingNote(settings.image) };
+      }
+      if (image === 'unavailable') {
+        return { kind: 'refused', note: dockerUnavailableNote(DOCKER_NOT_RUNNING) };
+      }
+      return { kind: 'docker', settings, user: userIds() };
+    };
+    return () => (pending ??= resolve());
+  }
+
   async function runAll(input: RunChecksInput): Promise<CheckRun[]> {
+    const backend = backendOf(input.projectId);
     const results: CheckRun[] = [];
     let root: string | null = null;
     let rootProblem: string | null = null;
@@ -179,7 +283,7 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       } else if (root === null) {
         result = finished(base, 'error', null, 0, rootProblem ?? 'No checkout.');
       } else {
-        result = await runOne(check, root, env, base, input.signal);
+        result = await runOne(check, root, env, base, input.signal, backend);
       }
       results.push(result);
       input.onResult?.(result);
@@ -198,13 +302,29 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     note: string,
   ): Outcome => ({ status, exitCode, durationMs, outputTail: new OutputTail().finish([note]) });
 
-  /** One command with the ADR-0017 §3 policy (checks and setup steps alike). */
+  /**
+   * ADR-0041 §7: the container could not be prepared, so nothing started. A check records it as
+   * `error`; a setup step as `refused` (see `notStartedNotes`).
+   */
+  const notStartedNotes = new WeakSet<Outcome>();
+  const notStarted = (note: string): Outcome => {
+    const outcome = done('error', null, 0, note);
+    notStartedNotes.add(outcome);
+    return outcome;
+  };
+
+  /**
+   * One command with the ADR-0017 §3 policy (checks and setup steps alike). In docker mode the
+   * same policy starts `docker run` for it in a container named `container.name`.
+   */
   async function runCommand(
     spec: { argv: readonly string[]; cwd?: string | undefined; timeoutSec: number },
     root: string,
     env: Record<string, string>,
     signal: AbortSignal | undefined,
     what: string,
+    backend: RunnableBackend,
+    container: { name: string; network: ContainerNetwork; runId: string | null; projectId: string },
   ): Promise<Outcome> {
     const argv0 = spec.argv[0];
     if (argv0 === undefined || !BARE_COMMAND.test(argv0)) {
@@ -220,11 +340,45 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       );
     }
 
+    let file = argv0;
+    let args = spec.argv.slice(1);
+    const inDocker = backend.kind === 'docker';
+    if (backend.kind === 'docker') {
+      if (backend.user === null) {
+        const note = `The ${what} was not run: this computer gives no user id to run the container as.`;
+        return notStarted(note);
+      }
+      try {
+        args = dockerRunArgv({
+          image: backend.settings.image,
+          name: container.name,
+          runId: container.runId,
+          projectId: container.projectId,
+          user: backend.user,
+          limits: backend.settings.limits,
+          network: container.network,
+          root,
+          workdir: cwd,
+          argv: spec.argv,
+        });
+        file = 'docker';
+      } catch (error) {
+        if (error instanceof DockerArgvError) return notStarted(dockerArgvNote(error.code, what));
+        throw error;
+      }
+    }
+    // The preflight and the folder checks above wait on I/O: a stop in that time starts nothing.
+    if (signal?.aborted === true) {
+      return byShutdown(signal)
+        ? done('interrupted', null, 0, 'Not run: the app stopped. It runs again.')
+        : done('error', null, 0, 'Not run: the run was stopped.');
+    }
+
     const started = performance.now();
     const tail = new OutputTail();
     let child: ChildProcess;
     try {
-      child = spawn(argv0, spec.argv.slice(1), {
+      child = spawn(file, args, {
         cwd,
         env,
         shell: false,
@@ -234,13 +388,14 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       });
     } catch (error) {
       logger.log('warn', 'harness.check_spawn_failed', errorFields(error));
-      return done('error', null, 0, `The command '${argv0}' could not be started.`);
+      return done('error', null, 0, `The command '${file}' could not be started.`);
     }
 
     return new Promise<Outcome>((resolve) => {
       let settled = false;
       let stoppedBy: 'timeout' | 'abort' | null = null;
       let spawnError: (Error & { code?: unknown }) | null = null;
+      let killing: Promise<boolean> = Promise.resolve(true);
       const timers: NodeJS.Timeout[] = [];
 
       const settle = (code: number | null, sig: NodeJS.Signals | null): void => {
@@ -258,8 +413,8 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
           status = 'error';
           notes.push(
             spawnError.code === 'ENOENT'
-              ? `The command '${argv0}' was not found on PATH.`
-              : `The command '${argv0}' could not be started.`,
+              ? `The command '${file}' was not found on PATH.`
+              : `The command '${file}' could not be started.`,
           );
         } else if (stoppedBy === 'timeout') {
           status = 'timed-out';
@@ -273,12 +428,33 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
         } else if (code === 0) {
           status = 'passed';
           exitCode = 0;
+        } else if (inDocker && code === DOCKER_RUN_FAILED) {
+          // Docker's own failure, not the project's command: never recorded as a failed check.
+          status = 'error';
+          notes.push(DOCKER_RUN_FAILED_NOTE);
         } else {
           status = 'failed';
           exitCode = code;
           if (code === null && sig !== null) notes.push(`The command was ended by signal ${sig}.`);
         }
-        resolve({ status, exitCode, durationMs, outputTail: tail.finish(notes) });
+        const finish = (): void =>
+          resolve({ status, exitCode, durationMs, outputTail: tail.finish(notes) });
+        if (!inDocker || stoppedBy === null) {
+          finish();
+          return;
+        }
+        // ADR-0041 §5: `--rm` removes a container that exited, but one the app stopped may still
+        // run. The result (and with it the queue and the checkout) waits until Docker has stopped
+        // and removed it; each docker command has its own time limit.
+        void (async () => {
+          await killing;
+          if (!(await docker.remove(container.name))) {
+            notes.push(
+              'Docker did not confirm the container was removed; it may still be running.',
+            );
+          }
+          finish();
+        })();
       };
 
       const kill = (sig: NodeJS.Signals): void => {
@@ -294,6 +470,8 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       const stop = (why: 'timeout' | 'abort'): void => {
         if (settled || stoppedBy !== null) return;
         stoppedBy = why;
+        // ADR-0041 §5: signalling the docker client does not stop its container.
+        if (inDocker) killing = docker.kill(container.name);
         kill('SIGTERM');
         timers.push(
           setTimeout(() => {
@@ -329,6 +507,7 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     env: Record<string, string>,
     base: Omit<CheckRun, 'status' | 'exitCode' | 'durationMs' | 'outputTail'>,
     signal: AbortSignal | undefined,
+    backendFor: () => Promise<Backend>,
   ): Promise<CheckRun> {
     // Defence in depth: the manifest was validated when read, but the runner never trusts that.
     if (!HarnessCheckSchema.safeParse(check).success) {
@@ -338,7 +517,19 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     if (checkGitArgv(check.argv) !== null) {
       return finished(base, 'error', null, 0, BRANCH_CHECK_NOTE);
     }
-    return { ...base, ...(await runCommand(check, root, env, signal, 'check')) };
+    const backend = await backendFor();
+    if (backend.kind === 'refused') return finished(base, 'error', null, 0, backend.note);
+    const container = {
+      name: `acp-check-${base.id}`,
+      // ADR-0041 §4: a check never gets a network.
+      network: 'none' as const,
+      runId: base.runId,
+      projectId: base.projectId,
+    };
+    return {
+      ...base,
+      ...(await runCommand(check, root, env, signal, 'check', backend, container)),
+    };
   }
 
   async function setupAll(input: RunSetupInput): Promise<SetupRun[]> {
@@ -350,6 +541,7 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       root = null;
     }
     const env = managedAgentEnv(deps.env ?? process.env);
+    const backendFor = backendOf(input.projectId);
     for (const step of input.steps) {
       const base = {
         id: newId(),
@@ -387,7 +579,30 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
           outputTail: new OutputTail().finish([NETWORK_REFUSED_NOTE]),
         };
       } else {
-        outcome = await runCommand(step, root, env, input.signal, 'setup step');
+        const backend = await backendFor();
+        if (backend.kind === 'refused') {
+          // ADR-0041 §7: Docker or its image is missing; like any refusal, it stops the setup.
+          outcome = {
+            status: 'refused',
+            exitCode: null,
+            durationMs: 0,
+            outputTail: new OutputTail().finish([backend.note]),
+          };
+        } else {
+          const network = containerNetworkFor({
+            kind: 'setup',
+            stepNetwork: step.network === true,
+            setupNetworkAllowed: input.networkAllowed,
+            setting: backend.kind === 'docker' ? backend.settings.network : 'none',
+          });
+          const ran = await runCommand(step, root, env, input.signal, 'setup step', backend, {
+            name: `acp-check-${base.id}`,
+            network,
+            runId: base.runId,
+            projectId: base.projectId,
+          });
+          outcome = notStartedNotes.has(ran) ? { ...ran, status: 'refused' } : ran;
+        }
       }
       const result: SetupRun = { ...base, ...outcome };
       results.push(result);
@@ -408,6 +623,11 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     runSetup(input) {
       // The same queue as checks: one command at a time across runs and projects.
       const next = queue.then(() => setupAll(input));
+      queue = next.catch(() => undefined);
+      return next;
+    },
+    sweep(projectIds) {
+      const next = queue.then(() => docker.sweep(projectIds));
       queue = next.catch(() => undefined);
       return next;
     },
@@ -466,7 +686,12 @@ export function setupFailureNote(
     failed.status === 'refused'
       ? failed.outputTail?.includes(BRANCH_SETUP_NOTE) === true
         ? 'was not run: it changes branches, and the app owns branches and commits'
-        : 'was not run: it uses the network, and "Setup may use the network" is off'
+        : // Without the output (older callers), a refusal was always the network switch.
+          failed.outputTail === undefined || failed.outputTail.includes(NETWORK_REFUSED_NOTE)
+          ? 'was not run: it uses the network, and "Setup may use the network" is off'
+          : DOCKER_REFUSAL.test(failed.outputTail ?? '')
+            ? 'was not run: Docker or its image is not available'
+            : 'was not run: its container could not be prepared'
       : failed.status === 'timed-out'
         ? 'timed out'
         : failed.status === 'failed'

@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import { ProjectAutomationSchema } from './conflict-resolution.js';
 import { IsoTimestampSchema } from '../domain/time.js';
+import { DockerImageRefSchema } from '../execution/execution.js';
+import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { WorkflowNodeIdSchema } from './node-id.js';
 import { BranchStrategySchema, TicketBranchPrefsSchema } from './branching.js';
 import { GitCommitSchema } from '../orchestration/orchestration.js';
+import { StartingPointFilesSchema, StartingPointNotesSchema } from '../codemap/codemap.js';
 import type { RunStatus } from '../orchestration/orchestration.js';
 import {
   ChangeReviewerModeSchema,
@@ -138,6 +141,14 @@ export const PlanStepSchema = z.object({
    * version 1 runs, where every step goes to the helper pool.
    */
   helper: WorkflowNodeIdSchema.optional(),
+  /**
+   * ADR-0034 §4 (CM-3): repository files the lead found for this step (at most 20). The helper's
+   * first prompt lists them with their code map neighbourhood: a hint, never a scope limit.
+   * Absent for plans before CM-3.
+   */
+  files: StartingPointFilesSchema.optional(),
+  /** ADR-0034 §4 (CM-3): the lead's findings for this step, sent to its helper. Absent: none. */
+  notes: StartingPointNotesSchema.optional(),
 });
 export type PlanStep = z.infer<typeof PlanStepSchema>;
 
@@ -512,6 +523,11 @@ export const ProjectAgentSetupSchema = z.object({
    * (manual resolution, required checks, escalate, owner delivery); never widened implicitly.
    */
   automation: ProjectAutomationSchema.optional(),
+  /**
+   * ADR-0031: the provider for agent nodes that choose none. Absent (every setup saved before it):
+   * Claude Code (`DEFAULT_MANAGED_PROVIDER`).
+   */
+  provider: ManagedProviderIdSchema.optional(),
   updatedAt: IsoTimestampSchema,
 });
 export type ProjectAgentSetup = z.infer<typeof ProjectAgentSetupSchema>;
@@ -593,8 +609,23 @@ export const HarnessStatusSchema = z.object({
   checks: z.array(HarnessCheckSchema),
   /** ADR-0027: the manifest's setup steps as declared. Absent from servers before it. */
   setup: z.array(HarnessSetupStepSchema).optional(),
+  /** ADR-0041: where setup steps and checks run. Absent from servers before it. */
+  execution: z
+    .discriminatedUnion('backend', [
+      z.object({ backend: z.literal('host') }),
+      z.object({
+        backend: z.literal('docker'),
+        image: DockerImageRefSchema,
+        /** Docker answers and the image is present, so the checks can run. */
+        ready: z.boolean(),
+        /** Why not, in a plain sentence; absent when ready. */
+        problem: z.string().min(1).max(500).optional(),
+      }),
+    ])
+    .optional(),
 });
 export type HarnessStatus = z.infer<typeof HarnessStatusSchema>;
+export type HarnessExecutionStatus = NonNullable<HarnessStatus['execution']>;
 
 /**
  * `interrupted` (WG-F3): the app stopped (shut down, for example to upgrade) while the check ran,

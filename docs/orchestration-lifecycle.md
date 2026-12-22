@@ -1,5 +1,11 @@
 # Orchestration lifecycle
 
+> **Release review note:** This document includes owner-only delivery wording written before
+> conflict recovery was merged in v0.4.0. ADR-0030 remains marked proposed and its relationship
+> to existing safety authority needs maintainer review. For implemented behavior and known limits,
+> see [conflict-recovery status](conflict-resolution/STATUS.md) and the
+> [release scope](releases/0.4.0.md#previously-planned-scope-and-release-review).
+
 > **Current:** §0 (the run and agent states, built in Phase 3 milestone M1) and §0.1 (the review
 > loop and the ticket branch, ADR-0021) describe how runs work today; workflow graphs (ADR-0023)
 > and Checks blocks (ADR-0027, ADR-0028) decide which agents and checks a run has, see
@@ -48,6 +54,22 @@ the real runs of 2026-10-21 passed with every review route
     check run unasked.
   - _Auto:_ Auto edits plus the project's command allowlist (safe tokens only, a bare first word,
     `git` read-only). Each auto-approved request is recorded with its rule (`allowRule`).
+- **Several planners** (ADR-0037 §4): every planner submits a plan option; plan review opens once
+  each has submitted or ended, and the owner approves one option (never automatically, even in
+  Full auto). It becomes the run's plan; the others are stored as not chosen.
+- **Research before planning** (ADR-0037 §2–3): read-only researchers wired to a planner (or to
+  the lead when it plans) start first, in parallel within the helper limit and in arrow order
+  along a chain; the planner starts once each has reported its findings or ended. A researcher
+  wired to the lead after planning is started by the lead with `start_agent`; its findings reach
+  the lead as a notice. Findings and arrow purposes reach agents only as quoted data.
+- **Arrow notes** (ADR-0037 §2, amended 2026-11-14): the label and purpose of every arrow reach
+  the agent it concerns: `implement` the helper's start brief and rework prompts (and the lead's
+  helper list), `plan` and a plan-path `flow` the planner's (or lead's) brief, `review` the change
+  reviewer's brief, `findings` the lead's verdict notice, `rework` the rework prompt from that
+  reviewer, the lead or the Checks block, `test` and a final-chain `flow` the stage's brief.
+  Arrows between steps reach nobody. A program without notes briefs exactly as before.
+- **Custom hand-offs** (ADR-0037 §2): when the source agent is done, its output note goes to the
+  target, in its start brief or as a notice; a target the engine starts waits for its sources.
 - **Plan approval** creates the ticket branch from its start branch: named by the project's
   branching strategy, or `acp/<KEY>` (`acp/<KEY>-r<n>` for a later run) without one (ADR-0025).
   The lead hears of the approval only once the branch exists. Helpers and the tester start
@@ -55,6 +77,10 @@ the real runs of 2026-10-21 passed with every review route
 - **A helper's turn ends:** the agent goes to `AWAITING_REVIEW` (no process, no helper slot), its
   worktree is committed (sealed) and, when the workflow places a Checks block on the change, its
   checks run on that commit (ADR-0027, ADR-0028).
+- **Review fan-out** (ADR-0037 §5): a change with several reviewers waits for every verdict. Any
+  `rework` means rework (straight back to the helper on a direct route while rounds are left);
+  otherwise the lead decides, told each verdict and each "no verdict". Nothing merges on a partial
+  set of verdicts.
 - **Review:** a read-only review agent (default; it gets a detached checkout of the sealed commit
   and a diff of at most 64 KiB in its brief, sent, never stored) or the lead reviews the oldest
   ready change first. The review agent's findings become a ticket comment.
@@ -104,6 +130,102 @@ the real runs of 2026-10-21 passed with every review route
   keeps running while other helpers work. The waits are kept in memory only: after a restart the
   run is `NEEDS_REVIEW` and never times out. When the timeout stops a run, a helper whose change
   waits for review ends `CANCELLED` (as with Stop all) and the other live agents end `TIMED_OUT`.
+
+## 0.2 Lead and agent messaging (ADR-0033) [implemented]
+
+Verified with engine tests (`packages/orchestrator/tests/messaging.test.ts`) and server tests with
+the fake managed adapter (`packages/server/tests/control/messaging.test.ts`). Provider-neutral: the
+engine and the server decide; both adapters only offer the tools (the same role sets from core,
+`managedToolNames`). Not yet tried in a real run.
+
+- **Delivery state.** `message_agent` and `ask_lead` answer with where the message stands:
+  - `delivered`: handed to the agent's live process;
+  - `queued`: the agent is starting and gets it once it runs;
+  - `queued` (held): the agent cannot take input now (waiting for the owner, BLOCKED over budget,
+    the lead waiting for an approved plan, or an ended lead between follow-up turns) and gets it in
+    order when it can;
+  - `dropped`, with a reason: the agent has ended, its change is under review, it only waits for its
+    helpers, or it has no process. It never arrives.
+
+  A message to an ended helper is no longer a refusal; it is reported as dropped. Every drop of any
+  input (also plain input such as the owner's chat) is counted in diagnostics (`message-dropped`)
+  and logged with ids only; nothing is dropped silently.
+
+- **Held messages.** Engine notices and messages for an agent that cannot take input are held in
+  memory, in order, and delivered when it can again (it leaves BLOCKED or WAITING_APPROVAL; for
+  the ended lead, they open its next follow-up turn's prompt). At most 50 are held per agent; past
+  that the oldest is dropped and counted (`held-message-dropped`). They do not survive a restart.
+  After a budget raise the resume message comes first, then the held messages.
+- **`ask_lead(question)`** (1 to 2000 characters): every helper, the tester and every reviewer
+  (change and final) can ask the agent that started it: its parent helper at depth 2, else the
+  lead. The parent gets `<role> (agentId <id>) asks: <question>` and answers with `message_agent`,
+  which also reaches a tester or reviewer that asked. The asker keeps working. At most 5 questions
+  stay open per agent; a further one is refused (`too-many-questions`) until the parent's next
+  `message_agent` to it, which answers them all. The lead and the planner do not have it.
+- **Finish notice.** When a helper, the tester or a reviewer stops working (finished, failed or
+  stopped), its parent gets one notice with its role, the outcome and where its work is, never the
+  agent's text. None is sent while the run is stopping, after a restart, to the agent that stopped
+  it itself (`stop_agent`), or to a parent helper stopped in the same command. In a review-loop run
+  the lead already hears of each change through the loop (ready for review, the review agent's
+  verdict, a stopped helper's work), so a change-tracked agent and a change reviewer add no second
+  notice to the lead.
+- **`get_review_findings(agent)`** (lead, review-loop runs): the latest stored review agent findings
+  of a change (round, reviewer, verdict, findings text) from the `change_reviews` row and its ticket
+  comment. Refused when none are stored.
+- **Bounded merge.** A merge (the lead's `merge_change` or the owner's) waits at most 10 minutes for
+  the merge queued before it and for its required checks' gate. On timeout nothing is merged, the
+  change keeps its state (the lead may merge again, rework, discard or ask the owner) and the lead
+  is told; it is counted (`merge-timeout`). A running git command is never cut off: only these
+  waits are bounded.
+- **Outbox (metadata only).** Each run keeps, in memory, the latest 200 lead/agent messages as
+  metadata: id, sender (an agent run or `engine`), recipient, kind (`message`, `question`,
+  `notice`), state, created and delivered times, the text's length and its SHA-256. Never the text;
+  nothing goes in the database. The run detail returns it as `outbox` while the run is held in
+  memory and has entries.
+
+## 0.3 Provider per agent (ADR-0031) [implemented on `feat/codex-integration`]
+
+Each agent takes its provider (Claude or Codex) from its workflow node, else the project's
+default, else Claude, when it starts, and keeps it. Its starts, rework turns, session link, usage
+and the lead's follow-up all carry that provider; the server routes each to that provider's
+adapter only. The state machines below are the same for both providers. Details:
+[provider-adapters §12](provider-adapters.md).
+
+## 0.4 Failure routing (ADR-0038) [implemented on `feature/workflow/failure-routing`]
+
+Verified with core, engine, server, adapter and web tests (`failure-routing*.test.ts`, the
+adversarial F-1 to F-6). One consented real run is still to come.
+
+- **Events.** `tests-failed` (a tester's `report_test_results` with status `failed`),
+  `checks-failed` and `harness-failed` (a Checks block, on a change or before the merge),
+  `review-rework` (a change reviewer) and `merge-conflict` (the ticket merge, and conflicts with
+  the target branch, ADR-0030).
+- **Context.** Each event builds one `FailureContext`: where it happened, the change, the likely
+  authors, what failed (tests, a capped check output tail, findings, conflicting files) and the
+  rounds. The lead always gets it; a fixer gets the same text. All of it is quoted data.
+- **Routing.** The router looks for the owner's When arrow for that source and event:
+  - none: the path from before ADR-0038 (the lead decides; a rework arrow or "back to the helper"
+    reworks the change as before); a tester's failure never goes back to the tester;
+  - to the lead: the lead gets the context and the arrow's purpose, and decides;
+  - to a helper block: a fix turn. The failing change's own helper reworks it when it belongs to
+    that block and is not decided; otherwise a new helper of the block starts from the ticket
+    branch with the block's settings, and the failing change waits for the lead's decision;
+  - to Author: as a helper block, for the one known author; several or no known authors go to the
+    lead.
+- **Rounds.** Counted per When arrow and failure lineage. A fixer's own later failure keeps the
+  lineage of the fix it was started for, so a chain of new fixers cannot get fresh rounds. After
+  `maxRounds` fix turns the failure goes to the lead. A fix that cannot start now (no free helper
+  slot, no room in the block, the helper busy or over budget, the run not going) goes to the lead
+  with the reason; nothing is queued.
+- **The lead steps in.** Every fix notice names its `fixId`. `reroute_fix` stops the fix and moves
+  it to another helper block or the author (same round: moving uses no round; at most one move to
+  a helper per round), or the lead takes it over. `stop_agent` stops it. Refused, with nothing
+  changed, for an unknown or finished fix, a target that is not a helper block, or a caller that is
+  not the lead.
+- **The lead knows the workflow.** Its first brief has "Your workflow": every agent and arrow as a
+  sentence with the owner's labels and purposes quoted; `view_workflow` returns the same text.
+- **In memory.** Fixes and rounds live with the live run; after a restart nothing relaunches, as
+  for every other turn.
 
 ## 1. Principles
 
