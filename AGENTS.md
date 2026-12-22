@@ -114,7 +114,8 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
        the verification route permits it. Off by default; never for an agent's own request.
    - The server binds `127.0.0.1`.
    - No shell execution from any input. Managed runs follow ADR-0013: only `git`, the SDK-spawned
-     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025) and the project's own harness setup steps and checks (ADR-0017,
+     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025), `sbx` for project
+     VMs (ADR-0043, proposed) and the project's own harness setup steps and checks (ADR-0017,
      ADR-0027), as argument arrays; no text ever reaches a shell.
 9. **Demo data stays demo.** The demo adapter runs in tests or `ACP_MODE=demo` only, against a
    separate database file. Never seed the live database.
