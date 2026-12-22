@@ -15,9 +15,9 @@ Usage: `./start.sh [--demo] [--restart] [-h|--help]`
 
 - `--demo` starts the same app with sample data.
 - `--restart` stops a copy of this app that is already running, then starts a new one. It only
-  stops processes on ports 7420 and 5173 whose command line or working folder belongs to this
-  repository: it sends SIGTERM and waits up to about 10 seconds. Without it, the script stops with a
-  message naming the port and the process id (PID).
+  stops processes on ports 7420 and 5173 whose working folder is this repository or a folder inside
+  it: it sends SIGTERM and waits up to about 10 seconds. Without it, the script stops with a message
+  naming the port and the process id (PID).
 - `-h` or `--help` prints the usage and exits.
 
 The script:

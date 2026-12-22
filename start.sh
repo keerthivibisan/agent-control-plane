@@ -43,14 +43,17 @@ REPO_DIR="$(pwd -P)"
 [ -f package.json ] && [ -f .nvmrc ] || fail "Run this from the agent-control-plane repo root."
 command -v git >/dev/null || fail "git is required."
 
-# True when process $1 was started from this repo: its command line mentions the repo directory
-# or its working directory is the repo directory or below it.
+# True when process $1 runs from this repo: the real path of its working directory is the repo
+# directory or a directory below it. The comparison is on whole path components, so a sibling or
+# lookalike such as /backup$REPO_DIR/docs or $REPO_DIR-old does not match. The command line is not
+# used: a substring of it proves nothing about where the process runs.
 belongs_to_repo() {
-  local pid="$1" cmd cwd
-  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
-  case "$cmd" in *"$REPO_DIR"/*|*"$REPO_DIR") return 0 ;; esac
+  local pid="$1" cwd real
   cwd="$(lsof -a -nP -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)"
-  case "$cwd" in "$REPO_DIR"|"$REPO_DIR"/*) return 0 ;; esac
+  [ -n "$cwd" ] && [ -d "$cwd" ] || return 1
+  # lsof can report a symlinked path; compare canonical paths only.
+  real="$(cd "$cwd" 2>/dev/null && pwd -P)" || return 1
+  case "$real" in "$REPO_DIR"|"$REPO_DIR"/*) return 0 ;; esac
   return 1
 }
 
