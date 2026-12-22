@@ -186,6 +186,26 @@ describe('New ticket: uploading after the ticket exists', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
   });
 
+  it('does not let a staged file be removed or added once Create is pressed, so what uploads is what is listed', async () => {
+    const s = server({ hold: true });
+    const { dialog, input, onCreated } = open(s);
+    fireEvent.change(input, { target: { files: [pdf(), png()] } });
+    create(dialog);
+    await within(dialog).findByRole('button', { name: D.attachmentsUploading });
+    // spec.pdf is uploading; shot.png is still waiting in the loop's captured list.
+    const removeWaiting = within(dialog).getByRole('button', { name: A.remove('shot.png') });
+    expect(removeWaiting.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(removeWaiting);
+    expect(within(dialog).getAllByTestId('upload')).toHaveLength(2);
+    expect(within(dialog).getByRole('button', { name: A.attach }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    s.release();
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    // Both listed files were uploaded: nothing uploaded that the owner had removed.
+    expect(s.uploads.map((u) => (u.body as File).name)).toEqual(['spec.pdf', 'shot.png']);
+  });
+
   it('reports files that could not be attached and lets the owner continue', async () => {
     const s = server({ failNames: ['shot.png'] });
     const { dialog, input, onCreated } = open(s);

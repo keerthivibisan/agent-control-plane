@@ -109,6 +109,10 @@ export function NewTicketDialog({
   const store = useQueryStore();
   const staged = useStagedFiles();
   const [uploading, setUploading] = useState<string | null>(null);
+  // True from the moment Create is accepted until the last upload ends. `create.pending` and
+  // `uploading` leave gaps (between the ticket and the first upload) in which a file could still
+  // be removed after the loop below has already captured the staged list.
+  const [submitting, setSubmitting] = useState(false);
   // Set when the ticket exists but some files didn't attach: the owner continues from here.
   const [partial, setPartial] = useState<{ ticket: TicketDto; names: string[] } | null>(null);
   const [title, setTitle] = useState('');
@@ -129,7 +133,7 @@ export function NewTicketDialog({
     description: useId(),
     attachments: useId(),
   };
-  const busy = create.pending || uploading !== null;
+  const busy = submitting || create.pending || uploading !== null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -138,34 +142,40 @@ export function NewTicketDialog({
     setErrors(next);
     if (next.title || next.labels || hasTicketBranchErrors(validateTicketBranch(branch))) return;
     const branchPrefs = ticketBranchCreate(branch);
-    const ticket = await create.run(projectId, {
-      title: title.trim(),
-      description,
-      type,
-      priority,
-      labels: parsedLabels,
-      // Only what the owner chose: an empty choice follows the project.
-      ...(Object.keys(runOptions).length > 0 && { runOptions }),
-      ...(branchPrefs !== undefined && { branch: branchPrefs }),
-    });
-    if (ticket === null) return;
-    // The ticket exists now, so a failed file is reported, never a reason to create it again.
-    const failed: string[] = [];
-    for (const s of staged.valid) {
-      setUploading(s.key);
-      try {
-        await uploadAttachment(store.client, ticket.id, {
-          data: s.file,
-          name: s.file.name,
-          mimeType: s.mimeType,
-        });
-      } catch {
-        failed.push(s.file.name);
+    setSubmitting(true);
+    try {
+      const ticket = await create.run(projectId, {
+        title: title.trim(),
+        description,
+        type,
+        priority,
+        labels: parsedLabels,
+        // Only what the owner chose: an empty choice follows the project.
+        ...(Object.keys(runOptions).length > 0 && { runOptions }),
+        ...(branchPrefs !== undefined && { branch: branchPrefs }),
+      });
+      if (ticket === null) return;
+      // The ticket exists now, so a failed file is reported, never a reason to create it again.
+      // The list is fixed for the whole loop: files cannot be added or removed while `submitting`.
+      const failed: string[] = [];
+      for (const s of staged.valid) {
+        setUploading(s.key);
+        try {
+          await uploadAttachment(store.client, ticket.id, {
+            data: s.file,
+            name: s.file.name,
+            mimeType: s.mimeType,
+          });
+        } catch {
+          failed.push(s.file.name);
+        }
       }
+      setUploading(null);
+      if (failed.length === 0) onCreated(ticket);
+      else setPartial({ ticket, names: failed });
+    } finally {
+      setSubmitting(false);
     }
-    setUploading(null);
-    if (failed.length === 0) onCreated(ticket);
-    else setPartial({ ticket, names: failed });
   };
 
   const close = () => {
@@ -267,7 +277,7 @@ export function NewTicketDialog({
               aria-describedby={`${ids.attachments}-hint`}
             >
               <AttachButton onFiles={staged.add} disabled={locked} />
-              <UploadList uploads={rows} onRemove={staged.remove} />
+              <UploadList uploads={rows} onRemove={staged.remove} disabled={locked} />
             </div>
           </DropZone>
         </Field>

@@ -191,13 +191,18 @@ export function AttachmentList({
   );
 }
 
-/** Files on their way: their name, size and state, each removable. */
+/**
+ * Files on their way: their name, size and state, each removable. `disabled` locks every remove
+ * button, for a caller that has already captured the list (New ticket, while it uploads).
+ */
 export function UploadList({
   uploads,
   onRemove,
+  disabled = false,
 }: {
   uploads: readonly Upload[];
   onRemove: (key: string) => void;
+  disabled?: boolean;
 }) {
   if (uploads.length === 0) return null;
   return (
@@ -230,7 +235,7 @@ export function UploadList({
             size="sm"
             className="ml-auto size-6 px-0"
             aria-label={C.remove(u.name)}
-            disabled={u.status === 'uploading'}
+            disabled={disabled || u.status === 'uploading'}
             onClick={() => onRemove(u.key)}
           >
             <Icon of={X} size={13} />
