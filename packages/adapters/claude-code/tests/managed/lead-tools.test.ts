@@ -1,6 +1,7 @@
 import { LEAD_TOOL_NAMES } from '@acp/core';
 import type { LeadToolName } from '@acp/core';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createLeadToolServer, leadToolDefinitions } from '../../src/managed/lead-tools.js';
 
 // createSdkMcpServer and tool() build an in-process MCP server; neither starts Claude.
@@ -14,7 +15,19 @@ describe('P3-B lead tools (ADR-0012)', () => {
       'role',
       'task',
       'helper',
+      // CM-3: the helper's starting points.
+      'files',
+      'notes',
     ]);
+  });
+
+  it('tells the lead to give helpers starting points, as hints and not limits (CM-3)', () => {
+    const tools = leadToolDefinitions(() => Promise.resolve(''));
+    for (const name of ['start_agent', 'submit_plan']) {
+      const description = tools.find((t) => t.name === name)?.description ?? '';
+      expect(description).toContain('code_map');
+      expect(description).toContain('not a limit');
+    }
   });
 
   it('tells the lead that request_review must be called once every change is decided (RL-F)', () => {
@@ -22,6 +35,17 @@ describe('P3-B lead tools (ADR-0012)', () => {
     const description = tools.find((t) => t.name === 'request_review')?.description ?? '';
     expect(description).toContain('you must call it once every change is decided');
     expect(description).toContain('nothing goes on until you do');
+  });
+
+  it('ADR-0033: describes ask_lead, get_review_findings and message_agent delivery', () => {
+    const tools = leadToolDefinitions(() => Promise.resolve(''));
+    const describe_ = (name: string) => tools.find((t) => t.name === name)?.description ?? '';
+    expect(describe_('ask_lead')).toContain('keep working meanwhile');
+    expect(describe_('ask_lead')).toContain('At most 5 open questions');
+    expect(describe_('get_review_findings')).toContain('stored review findings');
+    expect(describe_('message_agent')).toContain('delivered now, queued');
+    const ask = tools.find((t) => t.name === 'ask_lead');
+    expect(Object.keys((ask?.inputSchema ?? {}) as Record<string, unknown>)).toEqual(['question']);
   });
 
   it('calls the engine handler with the tool name and input and returns its text', async () => {
@@ -47,6 +71,47 @@ describe('P3-B lead tools (ADR-0012)', () => {
     const text = JSON.stringify(res);
     expect(text).toContain('limit reached');
     expect(text).not.toContain('sk-ant-');
+  });
+
+  it('ADR-0038 §1: report_test_results takes status, failed and summary', async () => {
+    const calls: [LeadToolName, unknown][] = [];
+    const tools = leadToolDefinitions(
+      (name, input) => {
+        calls.push([name, input]);
+        return Promise.resolve('recorded');
+      },
+      ['report_test_results'],
+    );
+    const t = tools[0];
+    expect(t?.name).toBe('report_test_results');
+    expect(t?.description).toContain('before report_work');
+    const shape = (t?.inputSchema ?? {}) as Record<string, z.ZodType>;
+    expect(Object.keys(shape)).toEqual(['status', 'failed', 'summary']);
+    // The SDK checks each field with these schemas; the engine checks the whole call again.
+    const fields = z.object(shape);
+    expect(fields.safeParse({ status: 'failed', failed: [], summary: 'x' }).success).toBe(true);
+    expect(fields.safeParse({ status: 'broken', failed: [], summary: 'x' }).success).toBe(false);
+    expect(
+      fields.safeParse({
+        status: 'failed',
+        failed: [{ test: 't', file: '../../etc/passwd', message: 'm' }],
+        summary: 'x',
+      }).success,
+    ).toBe(false);
+    // FR-7 (F-5): at most 50 failing tests.
+    const item = { test: 't', file: 'src/a.test.ts', message: 'm' };
+    const many = (n: number) => ({ status: 'failed', failed: Array(n).fill(item), summary: 'x' });
+    expect(fields.safeParse(many(50)).success).toBe(true);
+    expect(fields.safeParse(many(51)).success).toBe(false);
+    const input = {
+      status: 'failed',
+      failed: [{ test: 'adds', file: 'src/a.test.ts', message: 'expected 2' }],
+      summary: '1 of 3 failed.',
+    };
+    await expect(t?.handler(input, {})).resolves.toEqual({
+      content: [{ type: 'text', text: 'recorded' }],
+    });
+    expect(calls).toEqual([['report_test_results', input]]);
   });
 
   it('builds an in-process SDK server named "acp"', () => {

@@ -2,7 +2,21 @@ import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { WorkflowNodeIdSchema } from '../workspace/node-id.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
-import { MAX_AGENT_NOTE_CHARS } from '../workspace/ticket-activity.js';
+import {
+  MAX_AGENT_NOTE_CHARS,
+  MAX_RESEARCH_FINDINGS_CHARS,
+  MAX_TEST_FAILURES,
+  MAX_TEST_MESSAGE_CHARS,
+  MAX_TEST_NAME_CHARS,
+  MAX_TEST_SUMMARY_CHARS,
+} from '../workspace/ticket-activity.js';
+import { MAX_AGENT_BYTES, MAX_SKILL_BYTES, SkillNameSchema } from '../workspace/workflow.js';
+import {
+  MAX_CODE_MAP_PATH_LENGTH,
+  StartingPointFilesSchema,
+  StartingPointNotesSchema,
+  StartingPointPathSchema,
+} from '../codemap/codemap.js';
 import {
   HelperOutcomeKindSchema,
   VerificationAssessmentInputSchema,
@@ -55,9 +69,32 @@ export const AgentRunStatusSchema = z.enum([
 ]);
 export type AgentRunStatus = z.infer<typeof AgentRunStatusSchema>;
 
-/** `lead` talks with the owner and starts workers; `worker` does one task in its own worktree. */
-export const AgentRoleKindSchema = z.enum(['lead', 'worker', 'planner', 'reviewer', 'tester']);
+/**
+ * `lead` talks with the owner and starts workers; `worker` does one task in its own worktree.
+ * `assistant` (ADR-0035) is the project assistant's read-only chat session: never part of a ticket
+ * run, so the engine never creates one and refuses it as a plan or workflow role.
+ */
+export const AgentRoleKindSchema = z.enum([
+  'lead',
+  'worker',
+  'planner',
+  'reviewer',
+  'tester',
+  'assistant',
+  /**
+   * ADR-0037 §3: a read-only agent that investigates in the project folder (like the planner) and
+   * ends with one findings note (`report_findings`), which goes to the agents it researches for.
+   */
+  'researcher',
+]);
 export type AgentRoleKind = z.infer<typeof AgentRoleKindSchema>;
+/**
+ * The roles an agent of a run can have: every role except `assistant` (ADR-0035), which is never
+ * part of a run. Persisted agent runs and their DTOs use this, so an assistant can never be stored
+ * or launched as a run's agent.
+ */
+export const RunAgentKindSchema = AgentRoleKindSchema.exclude(['assistant']);
+export type RunAgentKind = z.infer<typeof RunAgentKindSchema>;
 
 export const ReviewStateSchema = z.enum(['pending', 'merged', 'discarded', 'no-changes']);
 export type ReviewState = z.infer<typeof ReviewStateSchema>;
@@ -178,7 +215,7 @@ export const AgentRunSchema = z.object({
   runId: z.string().min(1),
   /** Null for the lead agent; the lead's id for workers (depth 1). */
   parentAgentRunId: z.string().min(1).nullable(),
-  kind: AgentRoleKindSchema,
+  kind: RunAgentKindSchema,
   /** Short role name chosen by the lead, e.g. "API builder". */
   role: z.string().min(1).max(60),
   /** The task text given to a worker (owner-facing; ADR-0015). Null for the lead. */
@@ -195,6 +232,27 @@ export type AgentRun = z.infer<typeof AgentRunSchema>;
 /** Most characters in a managed session's title (`ManagedAgentSpec.title`, ADR-0024). */
 export const MAX_SESSION_TITLE = 120;
 
+/** ADR-0034 §4: what the `code_map` tool can look up. */
+export const CODE_MAP_TOOL_ACTIONS = ['find_symbol', 'file', 'neighbors', 'search'] as const;
+export type CodeMapToolAction = (typeof CODE_MAP_TOOL_ACTIONS)[number];
+/** Most characters in a `code_map` query. */
+export const CODE_MAP_TOOL_MAX_QUERY = 200;
+
+/** ADR-0038 §1: what a tester's test run found. */
+export const TestResultStatusSchema = z.enum(['passed', 'failed']);
+export type TestResultStatus = z.infer<typeof TestResultStatusSchema>;
+
+/**
+ * ADR-0038 §1: one failing test. `file` is the repository-relative path of the test (or of the
+ * code it points at), used to find the helpers whose changes touched it. Data, never instructions.
+ */
+export const FailedTestSchema = z.object({
+  test: z.string().trim().min(1).max(MAX_TEST_NAME_CHARS),
+  file: StartingPointPathSchema.optional(),
+  message: z.string().trim().min(1).max(MAX_TEST_MESSAGE_CHARS),
+});
+export type FailedTest = z.infer<typeof FailedTestSchema>;
+
 /** Inputs of the lead agent's tools (ADR-0012). The engine validates every call (ADR-0013). */
 export const LeadToolInputs = {
   start_agent: z.object({
@@ -206,6 +264,13 @@ export const LeadToolInputs = {
      * case), else the helper pool, and otherwise refuses with the list of helper nodes.
      */
     helper: WorkflowNodeIdSchema.optional(),
+    /**
+     * ADR-0034 §4 (CM-3): repository files to start from (at most 20) and the lead's findings.
+     * Hints for the helper's first prompt, never a scope limit. Without them, a lead's start takes
+     * those of the approved plan's step with this helper node and role.
+     */
+    files: StartingPointFilesSchema.optional(),
+    notes: StartingPointNotesSchema.optional(),
   }),
   list_agents: z.object({}),
   message_agent: z.object({ agentId: z.string().min(1), text: z.string().min(1).max(4000) }),
@@ -240,6 +305,10 @@ export const LeadToolInputs = {
            * of helper nodes.
            */
           helper: WorkflowNodeIdSchema.optional(),
+          /** ADR-0034 §4 (CM-3): files the step's helper should start from; a hint, not a limit. */
+          files: StartingPointFilesSchema.optional(),
+          /** ADR-0034 §4 (CM-3): the lead's findings for the step, sent to its helper. */
+          notes: StartingPointNotesSchema.optional(),
         }),
       )
       .min(1)
@@ -297,6 +366,116 @@ export const LeadToolInputs = {
     /** ADR-0030 §4: a resolver's assessment of the combined change (advice for the policy gate). */
     assessment: VerificationAssessmentInputSchema.optional(),
   }),
+  /**
+   * ADR-0033 §3: a helper's, tester's or reviewer's question to its parent (the lead, or the
+   * depth-2 parent helper). It is delivered as a message, never stored; the parent answers with
+   * `message_agent`. The asker keeps working. At most `MAX_OPEN_QUESTIONS` open per agent.
+   */
+  ask_lead: z.object({ question: z.string().trim().min(1).max(2000) }),
+  /**
+   * ADR-0037 §3: a researcher's findings note, stored as a ticket comment of kind `research` with
+   * its agent run and kept for the agents it researches for. Calling it ends the researcher's turn,
+   * like `report_work`. Only `researcher` gets this tool; the engine refuses it from anyone else.
+   */
+  report_findings: z.object({
+    findings: z.string().trim().min(1).max(MAX_RESEARCH_FINDINGS_CHARS),
+  }),
+  /**
+   * ADR-0038 §1: a tester's structured test results, once per turn, before `report_work`. Stored
+   * as ticket comments of kind `test-results` and kept for the failure context. `failed` lists
+   * the failing tests: empty when `status` is `passed`, at least one when `failed`. Only `tester`
+   * gets this tool; the engine refuses it from anyone else.
+   */
+  report_test_results: z
+    .object({
+      status: TestResultStatusSchema,
+      failed: z.array(FailedTestSchema).max(MAX_TEST_FAILURES),
+      summary: z.string().trim().min(1).max(MAX_TEST_SUMMARY_CHARS),
+    })
+    .superRefine((v, issue) => {
+      if (v.status === 'passed' && v.failed.length > 0) {
+        issue.addIssue({
+          code: 'custom',
+          path: ['failed'],
+          message: 'must be empty when the tests passed',
+        });
+      }
+      if (v.status === 'failed' && v.failed.length === 0) {
+        issue.addIssue({
+          code: 'custom',
+          path: ['failed'],
+          message: 'must list at least one failing test when the tests failed',
+        });
+      }
+    }),
+  /**
+   * ADR-0033 §5: the stored review findings of one helper's change again (verdict, findings,
+   * reviewer), from the review loop's records. Refused when none are stored.
+   */
+  get_review_findings: z.object({ agentId: z.string().min(1) }),
+  /**
+   * ADR-0038 §4 (FR-5): the lead moves a fix the workflow started along a When arrow. `fixId` names
+   * the fix (from the engine's notice), or `changeId` the agent whose change is being fixed or the
+   * fixer itself; exactly one of them. `to` is a helper block's id or label, `lead` (the lead takes
+   * it over) or `author` (whoever wrote the failing code). The running fix turn is stopped first.
+   * `note` is the lead's own words for the new fixer. Refused for a fix that is not running.
+   */
+  reroute_fix: z
+    .object({
+      fixId: z.string().trim().min(1).max(100).optional(),
+      changeId: z.string().trim().min(1).max(100).optional(),
+      to: z.string().trim().min(1).max(120),
+      note: z.string().trim().min(1).max(2000).optional(),
+    })
+    .superRefine((v, issue) => {
+      if ((v.fixId === undefined) === (v.changeId === undefined)) {
+        issue.addIssue({
+          code: 'custom',
+          path: ['fixId'],
+          message: 'give either fixId or changeId',
+        });
+      }
+    }),
+  /**
+   * ADR-0038 §5 (FR-5): the run's workflow in words (every agent and every arrow as a sentence),
+   * read-only; the same text as the lead's "Your workflow" brief section.
+   */
+  view_workflow: z.object({}),
+  /**
+   * ADR-0034 §4: a read-only lookup in the project code map at the run's base commit, for every
+   * role. Answers are paths, names and line numbers, never file content. `query` is a symbol name
+   * (`find_symbol`) or a search text (`search`); `path` a repository path (`file`, `neighbors`);
+   * `depth` the neighbourhood's import hops (default 1). Which fields each action needs, and the
+   * path rules, are checked when it is answered.
+   */
+  code_map: z.object({
+    action: z.enum(CODE_MAP_TOOL_ACTIONS),
+    query: z.string().trim().min(1).max(CODE_MAP_TOOL_MAX_QUERY).optional(),
+    path: z.string().min(1).max(MAX_CODE_MAP_PATH_LENGTH).optional(),
+    depth: z.union([z.literal(1), z.literal(2)]).optional(),
+  }),
+  // The project assistant's tools (ADR-0035 §3), answered by the server's assistant service. Only
+  // the `assistant` role gets them; the engine refuses them from every agent of a run.
+  /** One ticket's state by key (e.g. `WEB-12`), or every open ticket of the project. */
+  ticket_status: z.object({ ticketKey: z.string().trim().min(1).max(40).optional() }),
+  /** The project's settings, workflow, harness checks, and existing skills and agents. */
+  project_info: z.object({}),
+  /**
+   * A complete `.claude/skills/<slug>/SKILL.md` (front matter included), checked by the same
+   * rules as the Skills & Agents page (ADR-0018). `replace` must be true to replace an existing
+   * skill, and only after the owner agreed.
+   */
+  propose_skill: z.object({
+    slug: SkillNameSchema,
+    content: z.string().min(1).max(MAX_SKILL_BYTES),
+    replace: z.boolean().optional(),
+  }),
+  /** A complete `.claude/agents/<slug>.md`, as for `propose_skill`. */
+  propose_agent: z.object({
+    slug: SkillNameSchema,
+    content: z.string().min(1).max(MAX_AGENT_BYTES),
+    replace: z.boolean().optional(),
+  }),
 } as const;
 export type LeadToolName = keyof typeof LeadToolInputs;
 export const LEAD_TOOL_NAMES = Object.keys(LeadToolInputs) as LeadToolName[];
@@ -308,6 +487,14 @@ export const CHANGE_DECISION_TOOL_NAMES: readonly LeadToolName[] = Object.freeze
   'request_rework',
   'discard_change',
   'ask_owner',
+  'get_review_findings',
+]);
+/** The project assistant's own control tools (ADR-0035 §3); no other role gets them. */
+export const ASSISTANT_CONTROL_TOOL_NAMES: readonly LeadToolName[] = Object.freeze([
+  'ticket_status',
+  'project_info',
+  'propose_skill',
+  'propose_agent',
 ]);
 /** The change reviewer's one tool (ADR-0021 §3). */
 export const CHANGE_REVIEWER_TOOL_NAMES: readonly LeadToolName[] = Object.freeze(['submit_review']);
@@ -340,7 +527,84 @@ export const CONTROL_TOOL_LABELS: Readonly<Record<LeadToolName, string>> = Objec
   ask_owner: 'Asked the owner about a change',
   submit_review: 'Submitted a change review',
   report_work: 'Reported its work',
+  ask_lead: 'Asked the lead a question',
+  report_findings: 'Reported its findings',
+  report_test_results: 'Reported its test results',
+  get_review_findings: "Read a change's review findings",
+  reroute_fix: 'Moved a fix to another agent',
+  view_workflow: 'Read the workflow',
+  code_map: 'Looked up the code map',
+  ticket_status: 'Checked the tickets',
+  project_info: 'Read the project settings',
+  propose_skill: 'Proposed a skill',
+  propose_agent: 'Proposed an agent definition',
 });
+
+// ---------------------------------------------------------------- tool-use counts (CM-2)
+
+/**
+ * ADR-0034 (CM-2): what kind of tool an agent used, for content-free measurement. `read`: reading a
+ * file; `search`: listing or searching files; `edit`: changing files; `shell`: any other command;
+ * `code_map`: the code map tool; `other`: everything else (other control-plane tools, skills, web).
+ * Never a tool's name or input.
+ */
+export const TOOL_USE_CATEGORIES = [
+  'read',
+  'search',
+  'edit',
+  'shell',
+  'code_map',
+  'other',
+] as const;
+export const ToolUseCategorySchema = z.enum(TOOL_USE_CATEGORIES);
+export type ToolUseCategory = z.infer<typeof ToolUseCategorySchema>;
+
+const toolUseCount = z.number().int().nonnegative();
+/** Tool calls of one agent run by category (`agent_runs.tool_counts`, `AgentRunDto.toolCounts`). */
+export const ToolUseCountsSchema = z.object({
+  read: toolUseCount,
+  search: toolUseCount,
+  edit: toolUseCount,
+  shell: toolUseCount,
+  code_map: toolUseCount,
+  other: toolUseCount,
+});
+export type ToolUseCounts = z.infer<typeof ToolUseCountsSchema>;
+
+/** Counts with one more call of `category` (a new object; `counts` absent means none so far). */
+export function addToolUse(
+  counts: ToolUseCounts | undefined,
+  category: ToolUseCategory,
+): ToolUseCounts {
+  const base: ToolUseCounts = counts ?? {
+    read: 0,
+    search: 0,
+    edit: 0,
+    shell: 0,
+    code_map: 0,
+    other: 0,
+  };
+  return { ...base, [category]: base[category] + 1 };
+}
+
+/** ADR-0033 §3: open `ask_lead` questions one agent may have before it is refused. */
+export const MAX_OPEN_QUESTIONS = 5;
+
+/**
+ * ADR-0033 §7: what a lead/agent message is. `message`: the lead's (or a parent helper's)
+ * `message_agent`; `question`: an agent's `ask_lead`; `notice`: an engine notice to a parent.
+ */
+export const AGENT_MESSAGE_KINDS = ['message', 'question', 'notice'] as const;
+export type AgentMessageKind = (typeof AGENT_MESSAGE_KINDS)[number];
+
+/**
+ * ADR-0033 §1, §2: where a message stands. `delivered`: handed to the agent's live process;
+ * `queued`: the agent is starting and gets it once it runs; `held`: the agent cannot take input
+ * now (waiting for the owner, or between turns) and gets it when it can; `dropped`: it never
+ * arrives (the agent ended, or has no process and never will).
+ */
+export const AGENT_MESSAGE_STATES = ['delivered', 'queued', 'held', 'dropped'] as const;
+export type AgentMessageState = (typeof AGENT_MESSAGE_STATES)[number];
 
 function isLeadToolName(name: string): name is LeadToolName {
   return Object.hasOwn(LeadToolInputs, name);

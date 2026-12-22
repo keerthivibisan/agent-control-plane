@@ -19,15 +19,20 @@ type LeadToolDefinitions = NonNullable<Parameters<typeof createSdkMcpServer>[0][
 const DESCRIPTIONS: Record<LeadToolName, string> = {
   start_agent:
     'Start a worker agent with a short role name and one task. It works in its own copy of the ' +
-    'project. The control plane may refuse (limits, budget, run state) and says why.',
+    'project. Optional files (up to 20 repository-relative paths) and notes (your findings: what ' +
+    'you learned, where the code is, constraints) go into its first prompt as starting points; ' +
+    'fill them from what you read or found with code_map. They are hints, not a limit on what it ' +
+    "may change. Without them it gets the matching plan step's. The control plane may refuse " +
+    '(limits, budget, run state) and says why.',
   list_agents: 'List the worker agents you manage, with their status.',
-  message_agent: 'Send a follow-up message to one of your worker agents.',
+  message_agent:
+    'Send a message to one of your worker agents, or answer an agent that asked you a question (ask_lead). The reply says whether it was delivered now, queued for its next turn, or dropped (the agent ended) and why.',
   stop_agent: 'Stop one of your worker agents.',
   agent_status: "Get one of your worker agents' status, latest activity and budget use.",
   request_review:
     "Hand the work over when you are done: no helper is working and, with change review, every helper's change is decided. With change review you must call it once every change is decided (merged, discarded or with no changes): nothing goes on until you do. The final review and the owner come next.",
   submit_plan:
-    'Submit your plan for this ticket: a short summary and the steps (title, which helper role does it, detail). The owner approves it or asks for changes before any helper can start.',
+    'Submit your plan for this ticket: a short summary and the steps (title, which helper role does it, detail). Give a step files (up to 20 repository-relative paths) and notes (your findings: what you learned, where the code is, constraints) from what you read or found with code_map: its helper starts from them instead of searching again. They are hints, not a limit on what the helper may change. The owner approves the plan or asks for changes before any helper can start.',
   post_review:
     'Post your code review findings as plain text. They become a comment on the ticket for the owner; they do not block or merge anything.',
   // ADR-0021 review loop: the lead's change tools and the change reviewer's one tool.
@@ -43,6 +48,29 @@ const DESCRIPTIONS: Record<LeadToolName, string> = {
     'Submit your review of this change: a verdict (approve or rework) and your findings as plain text. The lead decides what happens next.',
   report_work:
     'Report what you did, in 2 to 4 plain sentences (what changed, how you checked it). It becomes your note on the ticket; a later report replaces it.',
+  report_findings:
+    'Report your research findings once, as plain text (at most 16,384 characters): what you found, with the file paths that show it. They become a research note on the ticket and go to the agents you research for. Then end your turn.',
+  report_test_results:
+    'Report the result of your test run once per turn, before report_work: status passed or failed, the failing tests (up to 50, each with its name, the repository-relative file and a short message; none when passed, at least one when failed) and a short summary. It becomes the test results on the ticket and goes to the lead, which decides who fixes a failure.',
+  ask_lead:
+    'Ask the agent that started you (the lead, or your parent helper) one short question. It gets it as a message and answers with a message to you; keep working meanwhile. The reply says whether it was delivered, queued or dropped. At most 5 open questions at a time.',
+  get_review_findings:
+    "Get the stored review findings of one helper's change again: the review agent's verdict and findings text. Refused when no review agent has reviewed it.",
+  reroute_fix:
+    "Move a fix the workflow started along a When arrow: pass fixId (from the notice) or changeId (the agent whose change is being fixed, or the fixer), and to: a helper block's id or label, author (whoever wrote the failing code) or lead (you take it over). The running fix turn is stopped first; note is your own words for the new fixer. Refused for a fix that is not running.",
+  view_workflow:
+    'Read this run\'s workflow in words: every agent block with its role, and every arrow as a sentence, the When arrows that route failures included. Read-only; the same text as the "Your workflow" part of your brief.',
+  code_map:
+    "Look up the project's code map at the run's base commit: paths, symbol names and line numbers, never file content. action find_symbol (query: a symbol name) says where it is declared; file (path) lists its exports, imports, importers and tests; neighbors (path, depth 1 or 2) lists files linked to it by imports; search (query) matches symbol names and paths. Use it before broad searches, then read only the files you need. Refused when no map is built yet.",
+  // ADR-0035: the project assistant's tools, answered by the server.
+  ticket_status:
+    "Get the project's tickets: status, current run, agents (role, provider, status, latest activity), approvals waiting for the owner and plan steps. Pass ticketKey (e.g. WEB-12) for one ticket; without it, every open ticket.",
+  project_info:
+    "Get the project's settings (provider, model, approval mode), its workflow nodes, harness checks, and the existing skills and agent definitions (slug, name, description). Look here before proposing a skill or agent.",
+  propose_skill:
+    'Propose a project skill: slug and the complete SKILL.md text, starting with front matter (name equal to the slug, and description). The owner sees it and applies it, or the app writes it at once in Auto mode. An existing skill is replaced only with replace: true, after the owner agreed.',
+  propose_agent:
+    'Propose a project agent definition: slug and the complete .claude/agents/<slug>.md text, starting with front matter (name equal to the slug, description, optional tools and model). The owner sees it and applies it, or the app writes it at once in Auto mode. An existing one is replaced only with replace: true, after the owner agreed.',
 };
 
 const REFUSED = 'The control plane could not run this tool';
@@ -157,6 +185,62 @@ export function leadToolDefinitions(
       d.report_work,
       i.report_work.shape,
       run(handler, 'report_work'),
+    ),
+    report_findings: tool(
+      'report_findings',
+      d.report_findings,
+      i.report_findings.shape,
+      run(handler, 'report_findings'),
+    ),
+    report_test_results: tool(
+      'report_test_results',
+      d.report_test_results,
+      i.report_test_results.shape,
+      run(handler, 'report_test_results'),
+    ),
+    ask_lead: tool('ask_lead', d.ask_lead, i.ask_lead.shape, run(handler, 'ask_lead')),
+    get_review_findings: tool(
+      'get_review_findings',
+      d.get_review_findings,
+      i.get_review_findings.shape,
+      run(handler, 'get_review_findings'),
+    ),
+    code_map: tool('code_map', d.code_map, i.code_map.shape, run(handler, 'code_map')),
+    reroute_fix: tool(
+      'reroute_fix',
+      d.reroute_fix,
+      i.reroute_fix.shape,
+      run(handler, 'reroute_fix'),
+    ),
+    view_workflow: tool(
+      'view_workflow',
+      d.view_workflow,
+      i.view_workflow.shape,
+      run(handler, 'view_workflow'),
+    ),
+    ticket_status: tool(
+      'ticket_status',
+      d.ticket_status,
+      i.ticket_status.shape,
+      run(handler, 'ticket_status'),
+    ),
+    project_info: tool(
+      'project_info',
+      d.project_info,
+      i.project_info.shape,
+      run(handler, 'project_info'),
+    ),
+    propose_skill: tool(
+      'propose_skill',
+      d.propose_skill,
+      i.propose_skill.shape,
+      run(handler, 'propose_skill'),
+    ),
+    propose_agent: tool(
+      'propose_agent',
+      d.propose_agent,
+      i.propose_agent.shape,
+      run(handler, 'propose_agent'),
     ),
   };
   return LEAD_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => all[name]);

@@ -49,7 +49,8 @@ function must<T>(value: T | undefined, what: string): T {
   return value;
 }
 
-function agentNode(node: AgentWorkflowNode): ProgramAgentNode {
+function agentNode(node: AgentWorkflowNode, ctx: CompileContext): ProgramAgentNode {
+  const provider = node.provider ?? ctx.projectProvider;
   return {
     id: node.id,
     type: node.type,
@@ -60,10 +61,16 @@ function agentNode(node: AgentWorkflowNode): ProgramAgentNode {
     agent: node.agent,
     // ADR-0028 §1: copied only when set, so a block without one compiles as before.
     ...(node.effort !== undefined ? { effort: node.effort } : {}),
+    // ADR-0031: likewise, so a graph and project without a provider compile as before.
+    ...(provider !== undefined ? { provider } : {}),
   };
 }
 
 /**
+ * The version 2 compiler, kept as the reference the version 3 compiler is tested against
+ * (ADR-0037: a migrated version 2 graph compiles to the same program). `compileWorkflow` takes
+ * both versions and runs the version 3 compiler.
+ *
  * A valid graph compiled for one run (ADR-0023 §4, README §3 and WG-0 refinements 3 and 5–7).
  * Pure. Throws `WorkflowGraphInvalidError` when `validateWorkflowGraph` reports any error, so it
  * can never accept a graph the validator refuses.
@@ -88,9 +95,10 @@ function agentNode(node: AgentWorkflowNode): ProgramAgentNode {
  *   otherwise); `ctx.maxReworkRounds` is the review's setting and does not replace it.
  *   An old graph compiles to `{ merge: { required, lead }, branch: null, change: {} }`; a graph
  *   without a block before the merge (ADR-0028 §2) has `merge: null`.
- * - Agent nodes carry their `effort` only when it is set (ADR-0028 §1).
+ * - Agent nodes carry their `effort` only when it is set (ADR-0028 §1), and their `provider`
+ *   (the node's, else `ctx.projectProvider`) only when one is set (ADR-0031).
  */
-export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): WorkflowProgram {
+export function compileWorkflowV2(graph: WorkflowGraph, ctx: CompileContext): WorkflowProgram {
   const errors = validateWorkflowGraph(graph, {
     projectMode: ctx.projectMode,
     maxConcurrentHelpers: ctx.maxConcurrentHelpers,
@@ -121,8 +129,15 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
     if (target.type === 'lead') return { by: 'lead', leadRounds };
     const reviewerRounds = reworkRounds(target.id, nodeId);
     return reviewerRounds === undefined
-      ? { by: 'agent', reviewer: target.id, then: 'lead', leadRounds }
-      : { by: 'agent', reviewer: target.id, then: 'direct', reviewerRounds, leadRounds };
+      ? { by: 'agent', reviewer: target.id, reviewers: [target.id], then: 'lead', leadRounds }
+      : {
+          by: 'agent',
+          reviewer: target.id,
+          reviewers: [target.id],
+          then: 'direct',
+          reviewerRounds,
+          leadRounds,
+        };
   };
 
   const nodeModes: Record<WorkflowNodeId, EffectiveNodeMode> = Object.create(null) as Record<
@@ -139,7 +154,7 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
   for (const node of graph.nodes) {
     if (node.type !== 'helper') continue;
     helpers.push({
-      ...agentNode(node),
+      ...agentNode(node, ctx),
       type: 'helper',
       description: node.description,
       maxInstances: node.maxInstances,
@@ -151,7 +166,7 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
   const pool = nodeOf('helper-pool');
   if (pool !== undefined) {
     helpers.push({
-      ...agentNode(pool),
+      ...agentNode(pool, ctx),
       type: 'helper-pool',
       description: '',
       maxInstances: ctx.maxConcurrentHelpers,
@@ -178,13 +193,13 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
       branchBlock = { ...programBlock(node), place: 'branch', afterStages: finalStages.length };
     } else if (node.type === 'tester') {
       finalStages.push({
-        ...agentNode(node),
+        ...agentNode(node, ctx),
         type: 'tester',
         mode: modeOf(node),
         review: routeOf(node.id),
       });
     } else if (node.type === 'reviewer') {
-      finalStages.push({ ...agentNode(node), type: 'reviewer' });
+      finalStages.push({ ...agentNode(node, ctx), type: 'reviewer' });
     }
     step = flowNext(node.id);
   }
@@ -194,7 +209,7 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
   const changeReviewers = graph.nodes
     .filter((n): n is WorkflowNodeOf<'reviewer'> => isChangeReviewer(n) && n.type === 'reviewer')
     .filter((n) => usedReviewers.has(n.id))
-    .map(agentNode);
+    .map((n) => agentNode(n, ctx));
 
   // ADR-0028 §2: optional; the validator allows at most one.
   const mergeNode = graph.nodes.find((n): n is WorkflowNodeOf<'checks'> =>
@@ -227,8 +242,11 @@ export function compileWorkflow(graph: WorkflowGraph, ctx: CompileContext): Work
   const planner = nodeOf('planner');
   const gate = must(nodeOf('plan-approval'), 'the plan gate');
   return {
-    lead: agentNode(lead),
-    planner: planner === undefined ? null : agentNode(planner),
+    lead: agentNode(lead, ctx),
+    planner: planner === undefined ? null : agentNode(planner, ctx),
+    planners: planner === undefined ? [] : [agentNode(planner, ctx)],
+    researchers: [],
+    handoffs: [],
     planAutoApprove: gate.auto && ctx.approvalCeilings.every((c) => c === 'full-auto'),
     helpers,
     changeReviewers,

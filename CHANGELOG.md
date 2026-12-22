@@ -9,6 +9,56 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
+  (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
+  that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
+  authors, which the lead always gets. A new When arrow sends a failure to a helper, the lead or
+  the new Author block, for a set number of fix rounds; the lead is told about every fix and can
+  move it (`reroute_fix`). The lead's brief describes the whole workflow in words, and the editor
+  shows the same "Flow in words". Existing rework arrows and Checks settings work as before.
+  After a routed fix of a tester's failure is merged, the tester runs again ("Test again after
+  the fix", on by default per When arrow), and the live graph shows the rounds each When arrow
+  used.
+- **Flexible workflows: one Agent block, roles from typed arrows** (ADR-0037). Every agent except
+  the lead is an Agent block whose role comes from its arrows, with presets for researcher,
+  planner, helper, reviewer and tester. New arrows: `research` (read-only researchers run before
+  the planner or the lead they feed, on Claude Code or Codex, and their findings go into its
+  brief), `custom` (order and hand-off) and labels and reasons on any arrow, given to agents as
+  quoted data. Two or more planners each write a plan, shown side by side on the ticket page;
+  you approve one (never automatically). A change can go to several reviewers; any rework verdict
+  wins. Workflows are now stored as version 3; saved graphs migrate on read. This release adds
+  database migration 0016; back up first.
+- **Code map** (ADR-0034). ACP indexes each project's repository locally (paths, symbols, imports
+  and tests; no source text; no AI model) at a ticket's base commit, re-reading only changed files.
+  Every agent gets a short repository map and a read-only `code_map` tool; plan steps can name
+  files and notes that helpers start from. A new **Code map** page per project shows the files as
+  a folder-grouped graph with import links, search and file details. `ACP_CODE_MAP=off` turns it
+  off. This release adds database migrations 0014 and 0015; back up first.
+- **Codex as a second managed provider** (ADR-0031). Each workflow block, the lead included, can
+  run on Claude Code or Codex, and one ticket can mix both. Codex runs through `codex app-server`
+  with the owner's own Codex (ChatGPT) login, the same approval modes, lead tools, follow-ups and
+  rework, and per-agent permission profiles that keep `.git` read-only and block private files.
+  A provider picker per block and a project default, provider labels, Codex availability on Data
+  health, and Codex usage on the Tokens page (by provider; no combined dollar total; ADR-0032).
+  Known gaps: no project skills on Codex, agent-file tool limits are refused, reads outside the
+  project are not prompted. This release includes a database migration (0013); back up first.
+- **Lead and agent messaging** (ADR-0033): honest delivery states for `message_agent`, held
+  messages for a blocked lead, `ask_lead` for helpers, reviewers and testers, finish notices,
+  `get_review_findings`, a bounded merge wait, and a metadata-only message list on the ticket.
+
+### Documentation
+
+- Clarify experimental POC status, current provider and known limits; add contributor entry
+  points and a dev-first branching/release guide, including synchronization after a release.
+
+## [0.4.0] - 2026-10-28
+
+Conflict recovery for parallel tickets, explicit verification and delivery policies, and a
+shareable architecture and knowledge-transfer guide. Existing projects keep manual resolution
+and delivery. This release includes a database migration; back up before upgrading.
+
+### Added
+
 - **Update from target / Resolve conflicts** on a ticket branch whose target moved, also while a
   pull request is open. The app merges in its own copy; a resolver helper repairs conflicts; the
   result is checked and applied only if nothing moved meanwhile (ADR-0030, proposed).
@@ -29,6 +79,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A ticket whose helpers changed nothing no longer offers **Merge** or **Push & open PR**, which
   failed because the branch has no commits ahead of its target. The final step says "The ticket has
   no changes" and explains why; **Request changes** and **Discard** stay available.
+
+### Documentation
+
+- A standalone [knowledge-transfer guide](docs/knowledge-transfer/README.md) and responsive static
+  site covering the engine, authorization, workflow configuration, conflict recovery, token
+  accounting and optimization examples, code findings, and future Codex integration. Implemented
+  behavior, proposed improvements and illustrative token numbers are labelled separately.
+- Architecture and helper-authorization diagrams, official ACP branding, and GitHub Pages
+  publication instructions. The manual **Publish ACP knowledge transfer** workflow uploads only
+  `docs/knowledge-transfer/site/`; merging this release does not deploy the site automatically.
+
+### Development
+
+- CI now runs on pull requests into and code pushes to `dev`, alongside `main`, `dev/*` and
+  `release/*`. Package tests continue after another package fails so all failures are visible.
+- Linux browser-test repositories have a git identity even when the test server omits the runner's
+  home environment.
+
+### Known limitations
+
+- Target updates use local refs; the app does not fetch `origin` before resolving conflicts.
+- Automatic recovery starts on supported ticket reads or local ticket merges, without a background
+  timer. Delegated GitHub delivery opens or updates a pull request; it does not merge that PR.
+- Adaptive verification is project policy, not conditional workflow nodes. There is no separate
+  assessor agent or missing-check test-preparation route; missing checks route to escalation or a
+  draft PR according to policy.
+- Rework after a server restart (ADR-0029), previously planned for 0.3.2, is **not included**. The
+  existing [Q-series plan](docs/v0.3.2/README.md) remains future work; see the
+  [release scope](docs/releases/0.4.0.md).
+- ADR-0030 and its CR status records still carry proposed/review labels from before the feature PR
+  was merged. Release review must reconcile these records with the owner-only safety wording in
+  AGENTS.md; this release preparation does not change architectural authority.
 
 ### Database
 
@@ -87,7 +169,7 @@ change: 0.3.1 opens the 0.3.0 database as it is.
 
 - After the server stops while agents are working (a restart, or quitting the app), their run
   waits for you as "Needs review". You can merge or discard a finished change, but not send it
-  back for rework; start the ticket again instead. Planned for 0.3.2
+  back for rework; start the ticket again instead. Still planned, not included in 0.4.0
   ([ADR-0029](docs/decisions/0029-owner-rework-after-restart.md)).
 
 ### Development
@@ -485,7 +567,8 @@ an early version: features and data formats may change in any release before 1.0
   - Logs are redacted.
   - The app never reads Claude Code's session credential files, settings files or prompt history.
 
-[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.1.0...v0.2.0

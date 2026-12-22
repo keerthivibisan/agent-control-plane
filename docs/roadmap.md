@@ -12,7 +12,11 @@ Where the project stands and what comes next. Nothing listed as planned is built
 | v0.2.0  | 2026-10-21 | editable workflow graphs per project (ADR-0023)                                                                                                                                    |
 | v0.3.0  | 2026-10-25 | GitHub and branching strategies, a pull-request-like ticket page, attachments and agent notes, the harness in the workflow, session names, the branch guard (ADR-0024 to ADR-0027) |
 | v0.3.1  | 2026-10-26 | effort per agent, optional Checks blocks, one Finish block, easier linking in the Workflow editor, runs no longer end while waiting for you (ADR-0028; [plan](v0.3.1/README.md))   |
-| v0.3.2  | planned    | the owner can send a change back for rework after a restart (ADR-0029, proposed; [plan](v0.3.2/README.md))                                                                         |
+| v0.4.0  | merged     | conflict recovery and delivery policies, no-change ticket actions, knowledge-transfer guide and manual Pages workflow ([release scope](releases/0.4.0.md))                         |
+
+Rework after a server restart (ADR-0029; [Q-series plan](v0.3.2/README.md)) remains planned and
+is not included in the merged 0.4.0 release. The earlier version assignment in that plan is
+historical; no Q-series implementation is claimed.
 
 Details: [CHANGELOG.md](../CHANGELOG.md). The plans of the earlier series are in
 [history/](history/README.md).
@@ -27,10 +31,15 @@ Details: [CHANGELOG.md](../CHANGELOG.md). The plans of the earlier series are in
 | **3 — Managed orchestration**       | runs, a lead and helpers over the Claude Agent SDK, budgets, worktree isolation, cancellation, owner review                                                                                                          | **done** (M1); carried on by Phase 4             |
 | **4 — Agent workspace**             | the board per project, tickets with plan-first runs, project setup, the harness and checks, the agent tree (≤ 6 helpers, depth ≤ 2), the review loop, workflow graphs, GitHub                                        | **done** (v0.0.1 to v0.3.0), improving in v0.3.x |
 | 5 — Harness Lab                     | harness experiments: baseline vs harness-assisted runs, repeated trials, comparisons with variance                                                                                                                   | planned                                          |
-| 6 — Codex adapter                   | `packages/adapters/codex` against Codex's supported app-server interface; contract tests                                                                                                                             | planned                                          |
+| 6 — Codex adapter                   | `packages/adapters/codex` against Codex's supported app-server interface; contract tests                                                                                                                             | managed: in progress; observation: planned       |
 | 7 — Evidence-driven recommendations | recommendations with evidence and measurable acceptance criteria; approval before applying                                                                                                                           | research                                         |
 
 Phase 3's validation runner (P3-G) was replaced by the Phase 4 harness checks.
+
+Codex as a managed provider was brought forward from Phase 6 by the owner (ADR-0031, 2026-11-07):
+any agent block can run on Codex through `codex app-server`, built on `feat/codex-integration`
+([plan](codex/README.md), [status](codex/STATUS.md)). Observation of Codex session files stays in
+Phase 6.
 
 ## Feasibility notes (preliminary estimates, 2026-10-10, not guarantees)
 

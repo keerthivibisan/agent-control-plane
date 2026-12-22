@@ -1,4 +1,8 @@
-import { CHANGE_DECISION_TOOL_NAMES, LEAD_TOOL_NAMES } from '@acp/core';
+import {
+  ASSISTANT_CONTROL_TOOL_NAMES,
+  CHANGE_DECISION_TOOL_NAMES,
+  LEAD_TOOL_NAMES,
+} from '@acp/core';
 import type { ManagedAgentSpec, PermissionDecision, PermissionRequest } from '@acp/core';
 import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
@@ -201,13 +205,31 @@ describe('P3-B canUseTool (ADR-0013 §4)', () => {
     // ADR-0021: the lead has its five change tools, never post_review or submit_review.
     expect(LEAD_ROLE_TOOL_NAMES).toEqual(
       LEAD_TOOL_NAMES.filter(
-        (n) => n !== 'post_review' && n !== 'submit_review' && n !== 'report_work',
+        (n) =>
+          n !== 'post_review' &&
+          n !== 'submit_review' &&
+          n !== 'report_work' &&
+          n !== 'ask_lead' &&
+          // ADR-0037 §3: the researcher's findings note.
+          n !== 'report_findings' &&
+          // ADR-0038 §1: the tester's test results.
+          n !== 'report_test_results' &&
+          // ADR-0035: the project assistant's own tools.
+          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
       ),
     );
     for (const name of CHANGE_DECISION_TOOL_NAMES) expect(LEAD_ROLE_TOOL_NAMES).toContain(name);
     const { canUseTool, requests } = setup('lead');
-    // ADR-0026 §3: nor the helpers' report_work.
-    for (const name of ['post_review', 'submit_review', 'report_work']) {
+    // ADR-0026 §3: nor the helpers' report_work; ADR-0033 §3: nor ask_lead.
+    for (const name of [
+      'post_review',
+      'submit_review',
+      'report_work',
+      'ask_lead',
+      'report_findings',
+      'report_test_results',
+      ...ASSISTANT_CONTROL_TOOL_NAMES,
+    ]) {
       await expect(
         canUseTool(`mcp__acp__${name}`, {}, opts({ mcpServer: { name: 'acp', source: 'sdk' } })),
       ).resolves.toEqual({ behavior: 'deny', message: DENY_NOT_YOUR_TOOL, toolUseID: 'toolu_1' });
@@ -229,13 +251,16 @@ describe('P3-B canUseTool (ADR-0013 §4)', () => {
     ]);
   });
 
-  it('denies a worker every lead tool but report_work without asking (depth 1)', async () => {
+  it('denies a worker every lead tool but report_work and ask_lead without asking (depth 1)', async () => {
     const { canUseTool, requests } = setup('worker');
-    // ADR-0026 §3: its note tool, from our server, runs without asking.
-    await expect(
-      canUseTool('mcp__acp__report_work', {}, opts({ mcpServer: { name: 'acp', source: 'sdk' } })),
-    ).resolves.toEqual({ behavior: 'allow', toolUseID: 'toolu_1' });
-    for (const name of [...LEAD_TOOL_NAMES.filter((n) => n !== 'report_work'), 'unknown']) {
+    // ADR-0026 §3, ADR-0033 §3: its note and question tools, from our server, run without asking.
+    for (const own of ['report_work', 'ask_lead', 'code_map']) {
+      await expect(
+        canUseTool(`mcp__acp__${own}`, {}, opts({ mcpServer: { name: 'acp', source: 'sdk' } })),
+      ).resolves.toEqual({ behavior: 'allow', toolUseID: 'toolu_1' });
+    }
+    const own = new Set<string>(['report_work', 'ask_lead', 'code_map']);
+    for (const name of [...LEAD_TOOL_NAMES.filter((n) => !own.has(n)), 'unknown']) {
       await expect(
         canUseTool(`mcp__acp__${name}`, {}, opts({ mcpServer: { name: 'acp', source: 'sdk' } })),
       ).resolves.toEqual({
@@ -274,9 +299,15 @@ describe('P4-I nested helpers: canUseTool for a depth-2 parent helper (ADR-0013 
     expect(managedToolNames(spec('worker', true))).toEqual([
       ...HELPER_PARENT_TOOL_NAMES,
       'report_work',
+      'ask_lead',
+      'code_map',
     ]);
-    expect(managedToolNames(spec('worker', false))).toEqual(['report_work']);
-    expect(managedToolNames(spec('worker'))).toEqual(['report_work']);
+    expect(managedToolNames(spec('worker', false))).toEqual([
+      'report_work',
+      'ask_lead',
+      'code_map',
+    ]);
+    expect(managedToolNames(spec('worker'))).toEqual(['report_work', 'ask_lead', 'code_map']);
     expect(HELPER_PARENT_TOOL_NAMES).toEqual([
       'start_agent',
       'list_agents',

@@ -3,10 +3,18 @@ import type {
   ManagedAgentHandle,
   ManagedAgentSpec,
   ManagedCallbacks,
+  ManagedCapabilities,
   ManagedExecutionAdapter,
   ManagedFailureCode,
 } from '@acp/core';
-import { MAX_AGENT_BYTES, MAX_CONTEXT_BYTES, SkillNameSchema } from '@acp/core';
+import {
+  ASSISTANT_INSTRUCTIONS,
+  RESEARCHER_INSTRUCTIONS,
+  MAX_AGENT_BYTES,
+  MAX_CONTEXT_BYTES,
+  MAX_REPO_MAP_BYTES,
+  SkillNameSchema,
+} from '@acp/core';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { applyProtection, classifyStartupError, launchProtectionOf } from './full-auto.js';
@@ -111,13 +119,19 @@ export function agentFileHeading(name: string): string {
  * The SDK system prompt for one agent: always Claude Code's own prompt (coordinator decision
  * 2026-10-13 — leaving it unset makes SDK 0.3.296 send an empty prompt, so agents would lack
  * Claude Code's tool and safety guidance), with appended, in this order:
+ * - the repository map of the run's base commit (ADR-0034 §4), capped at `MAX_REPO_MAP_BYTES`:
+ *   first, so every agent of a run shares the same prompt prefix (provider prompt caching);
  * - the project context when there is any (ADR-0012 amendment), capped at `MAX_CONTEXT_BYTES`;
  * - the stage agent file's instructions (ADR-0019 §6) under a heading naming the file, capped at
- *   `MAX_AGENT_BYTES`.
+ *   `MAX_AGENT_BYTES`;
+ * - for the project assistant (ADR-0035), its role instructions (`ASSISTANT_INSTRUCTIONS`); for a
+ *   researcher (ADR-0037 §3), `RESEARCHER_INSTRUCTIONS`.
  * The stage brief is the first user message, so it follows both.
  */
 export function systemPromptFor(spec: ManagedAgentSpec): NonNullable<Options['systemPrompt']> {
   const parts: string[] = [];
+  const repoMap = spec.repoMap ?? '';
+  if (repoMap.trim() !== '') parts.push(capUtf8(repoMap, MAX_REPO_MAP_BYTES));
   const context = spec.context ?? '';
   if (context.trim() !== '') parts.push(capUtf8(context, MAX_CONTEXT_BYTES));
   const profile = spec.profile;
@@ -126,6 +140,9 @@ export function systemPromptFor(spec: ManagedAgentSpec): NonNullable<Options['sy
       `${agentFileHeading(profile.name)}\n${capUtf8(profile.instructions, MAX_AGENT_BYTES)}`,
     );
   }
+  if (spec.kind === 'assistant') parts.push(ASSISTANT_INSTRUCTIONS);
+  // ADR-0037 §3: the researcher's limits and its one findings call, in the same words on Codex.
+  if (spec.kind === 'researcher') parts.push(RESEARCHER_INSTRUCTIONS);
   if (parts.length === 0) return { type: 'preset', preset: 'claude_code' };
   return { type: 'preset', preset: 'claude_code', append: parts.join('\n\n') };
 }
@@ -220,8 +237,9 @@ export function buildOptions(
  *   its id and usage keeps flowing to the lead through its session link; `cwd` is the lead's own
  *   folder (the caller passes the project root), where the session is stored;
  * - answers only: the `tools` base set is `Read`, `Grep`, `Glob` (narrowed further by the lead
- *   stage's agent file), with the read-only `disallowedTools` plus subagents; no MCP server at all
- *   (no control-plane tools); no skills plugin;
+ *   stage's agent file), with the read-only `disallowedTools` plus subagents; our MCP server only
+ *   with the read-only `code_map` (ADR-0034 §4, when the server passes a handler; `buildOptions`
+ *   set it from `managedToolNames`); no skills plugin;
  * - the options are passed again in full, since a resumed process restores none of them.
  * `allowedTools` is never set. The input closes after the one turn (`specKeepsInputOpen`).
  */
@@ -230,7 +248,6 @@ function applyFollowUp(options: Options, spec: ManagedAgentSpec, resumeSessionId
   options.forkSession = false;
   options.tools = [...followUpToolNames(spec)];
   options.disallowedTools = [...FOLLOW_UP_DISALLOWED_TOOLS];
-  options.mcpServers = {};
   delete options.plugins;
   delete options.skills;
 }
@@ -246,6 +263,17 @@ function applyFollowUp(options: Options, spec: ManagedAgentSpec, resumeSessionId
  * the owner's plan comments, until `abort()`. A follow-up turn of an ended lead (ADR-0020) takes
  * its one message and ends after that turn.
  */
+/** Claude Code honours every managed capability (ADR-0031) except `denyRead`: its reads are
+ * denied by Full auto's sandbox (`fullAuto.denyRead`), not for every agent. */
+export const CLAUDE_CODE_CAPABILITIES: ManagedCapabilities = Object.freeze({
+  skills: true,
+  profileTools: true,
+  fullAuto: true,
+  denyRead: false,
+  leadTools: true,
+  followUp: true,
+});
+
 export function createManagedClaudeCode(
   options: ManagedClaudeCodeOptions = {},
 ): ManagedExecutionAdapter {
@@ -253,6 +281,7 @@ export function createManagedClaudeCode(
   const env = options.env;
   return {
     provider: 'claude-code',
+    capabilities: CLAUDE_CODE_CAPABILITIES,
     start(spec, callbacks) {
       return startAgent(run, spec, callbacks, env);
     },

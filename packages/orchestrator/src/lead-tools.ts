@@ -1,12 +1,19 @@
-import { CHANGE_DECISION_TOOL_NAMES, LEAD_TOOL_NAMES, LeadToolInputs } from '@acp/core';
-import type { AgentRoleKind, LeadToolName } from '@acp/core';
+import {
+  ASSISTANT_CONTROL_TOOL_NAMES,
+  CHANGE_DECISION_TOOL_NAMES,
+  LEAD_TOOL_NAMES,
+  LeadToolInputs,
+} from '@acp/core';
+import type { LeadToolName, RunAgentKind } from '@acp/core';
 import type { z } from 'zod';
 import { beginChangeMerge, recordChangeDecision } from './change-commands.js';
 import { applyCommand, requestReview, stopAgent } from './commands.js';
 import { formatTokens } from './draft.js';
 import { refusal } from './errors.js';
 import { changeSummary } from './loop.js';
+import { agentsOfNode, researcherForStart, startResearcher, withHandoffs } from './handoffs.js';
 import { checkStepAttempts } from './step-attempts.js';
+import { planStepStartingPoints, startingPointsOf } from './starting-points.js';
 import { submitPlan } from './plan.js';
 import {
   checkNodeInstances,
@@ -17,7 +24,13 @@ import {
 } from './policy.js';
 import { helperNodeOf, programOf, resolveHelper } from './program.js';
 import { helperBrief } from './agent-note.js';
+import { editorNoteBlocks, withOwnerNotes } from './arrow-notes.js';
 import { reportWork } from './report-tool.js';
+import { reportFindings } from './findings-tool.js';
+import { reportTestResults } from './test-results-tool.js';
+import { rerouteFix } from './failure-router.js';
+import { workflowWords } from './briefs.js';
+import { askLead, parentOf } from './messaging.js';
 import { postReview, submitReview } from './review-tool.js';
 import { cleanSummary } from './summary.js';
 import {
@@ -25,9 +38,11 @@ import {
   isChangeReviewer,
   isSeparatePlanner,
   launchFieldsFor,
+  nodeProvider,
 } from './stages.js';
+import type { Draft } from './draft.js';
 import type { EngineAgent, EngineContext, EngineResult, RunState } from './state.js';
-import { isLiveAgentStatus } from './transitions.js';
+import { isActiveAgentStatus, isLiveAgentStatus } from './transitions.js';
 import { runLimits } from './limits.js';
 import { agentDepth } from './tree.js';
 
@@ -61,26 +76,37 @@ export const CHILD_MANAGEMENT_TOOLS: readonly LeadToolName[] = Object.freeze([
 ]);
 
 /** What the planner, reviewer and tester are told when they call a tool that is not theirs. */
-const NOT_YOUR_TOOL: Readonly<Record<'planner' | 'reviewer' | 'tester', string>> = Object.freeze({
-  planner: 'The planner can only submit the plan (submit_plan).',
-  reviewer: 'The reviewer can only post its findings (post_review).',
-  tester: 'The tester can only report its work (report_work).',
-});
+const NOT_YOUR_TOOL: Readonly<Record<'planner' | 'reviewer' | 'tester' | 'researcher', string>> =
+  Object.freeze({
+    planner: 'The planner can only submit the plan (submit_plan).',
+    researcher: 'The researcher can only report its findings (report_findings) or ask the lead.',
+    reviewer: 'The reviewer can only post its findings (post_review).',
+    tester:
+      'The tester can only report its test results (report_test_results) and its work (report_work).',
+  });
 
 /**
  * The control-plane tools one agent may use, for its `ManagedAgentSpec` (ADR-0019; the engine
  * still checks every call):
  * - lead: every lead tool; in separate planner mode, without `submit_plan`; the change tools
  *   (ADR-0021) only in a run with the review loop;
- * - planner: `submit_plan`; reviewer: `post_review`; change reviewer: `submit_review`;
+ * - planner: `submit_plan`; reviewer: `post_review`; change reviewer: `submit_review`; both
+ *   reviewers also `ask_lead` (ADR-0033 §3);
  * - worker: the child-management tools when it may start helpers (depth 2), else none; none in a
- *   rework turn (ADR-0021); plus `report_work` in a ticket run (ADR-0026 §3);
- * - tester: `report_work` in a ticket run, else none.
+ *   rework turn (ADR-0021); plus `report_work` in a ticket run (ADR-0026 §3); plus `ask_lead`;
+ * - tester: `report_test_results` (ADR-0038 §1) and `report_work` in a ticket run, and `ask_lead`;
+ * - researcher (ADR-0037 §3): `report_findings` in a ticket run, and `ask_lead`;
+ * - every agent: the read-only `code_map` (ADR-0034 §4).
  */
 export function controlToolsFor(state: RunState, agentRunId: string): readonly string[] {
   const agent = state.agents.find((a) => a.id === agentRunId);
   if (agent === undefined) return [];
-  const kind: AgentRoleKind = agent.kind;
+  return [...roleControlTools(state, agent), 'code_map'];
+}
+
+/** The role's own tools, without the read-only `code_map` every agent has (ADR-0034 §4). */
+function roleControlTools(state: RunState, agent: EngineAgent): readonly string[] {
+  const kind: RunAgentKind = agent.kind;
   switch (kind) {
     case 'lead':
       return LEAD_TOOL_NAMES.filter(
@@ -88,13 +114,22 @@ export function controlToolsFor(state: RunState, agentRunId: string): readonly s
           n !== 'post_review' &&
           n !== 'submit_review' &&
           n !== 'report_work' &&
+          n !== 'report_findings' &&
+          n !== 'report_test_results' &&
+          n !== 'ask_lead' &&
+          n !== 'code_map' &&
+          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n) &&
           (state.integration !== undefined || !CHANGE_DECISION_TOOL_NAMES.includes(n)) &&
+          // ADR-0038 §4: fixes along When arrows exist only with the review loop.
+          (state.integration !== undefined || n !== 'reroute_fix') &&
+          // ADR-0038 §5: a ticket run's workflow; a chat run (Phase 3) has none to show.
+          (state.run.ticketId !== null || n !== 'view_workflow') &&
           !(n === 'submit_plan' && isSeparatePlanner(state)),
       );
     case 'planner':
       return ['submit_plan'];
     case 'reviewer':
-      return isChangeReviewer(agent) ? ['submit_review'] : ['post_review'];
+      return [isChangeReviewer(agent) ? 'submit_review' : 'post_review', 'ask_lead'];
     case 'worker': {
       const children =
         agent.change === undefined &&
@@ -102,10 +137,16 @@ export function controlToolsFor(state: RunState, agentRunId: string): readonly s
         mayStartHelpers(state, agent)
           ? CHILD_MANAGEMENT_TOOLS
           : [];
-      return state.run.ticketId === null ? children : [...children, 'report_work'];
+      return state.run.ticketId === null
+        ? [...children, 'ask_lead']
+        : [...children, 'report_work', 'ask_lead'];
     }
     case 'tester':
-      return state.run.ticketId === null ? [] : ['report_work'];
+      return state.run.ticketId === null
+        ? ['ask_lead']
+        : ['report_test_results', 'report_work', 'ask_lead'];
+    case 'researcher':
+      return state.run.ticketId === null ? ['ask_lead'] : ['report_findings', 'ask_lead'];
   }
 }
 
@@ -133,7 +174,69 @@ export function leadToolCall(
   if (caller === undefined) {
     return { ok: false, refusal: refusal('unknown-agent', 'Unknown calling agent.') };
   }
+  // ADR-0035: the project assistant is never an agent of a run. Its tools are answered by the
+  // server's assistant service, never by the engine; a stored row claiming the role is refused.
+  if ((caller.kind as string) === 'assistant') {
+    return {
+      ok: false,
+      refusal: refusal('not-lead', 'The project assistant is not part of a ticket run.'),
+    };
+  }
+  if (ASSISTANT_CONTROL_TOOL_NAMES.includes(call.name)) {
+    return {
+      ok: false,
+      refusal: refusal('not-lead', 'Only the project assistant has this tool.'),
+    };
+  }
   const loop = state.integration !== undefined;
+  if (call.name === 'code_map') {
+    // ADR-0034 §4: any agent of the run may look up the code map; it changes no engine state.
+    // The server answers from the map of the run's base commit, or refuses without one.
+    const parsed = LeadToolInputs.code_map.safeParse(call.input);
+    if (!parsed.success) return invalid(parsed.error);
+    return readOnly(state, '');
+  }
+  if (call.name === 'ask_lead') {
+    // ADR-0033 §3: helpers, the tester and reviewers ask their parent; the lead and planner don't.
+    if (caller.kind === 'lead' || caller.kind === 'planner') {
+      return {
+        ok: false,
+        refusal: refusal(
+          'not-lead',
+          caller.kind === 'lead'
+            ? 'The lead has nobody to ask; use ask_owner for a change, or write to the owner in chat.'
+            : NOT_YOUR_TOOL.planner,
+        ),
+      };
+    }
+    const parsed = LeadToolInputs.ask_lead.safeParse(call.input);
+    if (!parsed.success) return invalid(parsed.error);
+    return askLead(state, caller.id, parsed.data.question, ctx);
+  }
+  if (call.name === 'report_findings') {
+    // ADR-0037 §3: the researcher's findings note; nobody else has it.
+    if (caller.kind !== 'researcher') {
+      return {
+        ok: false,
+        refusal: refusal('not-lead', 'Only a researcher reports findings.'),
+      };
+    }
+    const parsed = LeadToolInputs.report_findings.safeParse(call.input);
+    if (!parsed.success) return invalid(parsed.error);
+    return reportFindings(state, caller.id, parsed.data.findings, ctx);
+  }
+  if (call.name === 'report_test_results') {
+    // ADR-0038 §1: the tester's structured test results; nobody else has them.
+    if (caller.kind !== 'tester') {
+      return {
+        ok: false,
+        refusal: refusal('not-lead', 'Only the tester reports test results.'),
+      };
+    }
+    const parsed = LeadToolInputs.report_test_results.safeParse(call.input);
+    if (!parsed.success) return invalid(parsed.error);
+    return reportTestResults(state, caller.id, parsed.data, ctx);
+  }
   if (call.name === 'report_work') {
     // ADR-0026 §3: the helper's and tester's note; nobody else has it.
     if (caller.kind !== 'worker' && caller.kind !== 'tester') {
@@ -153,9 +256,16 @@ export function leadToolCall(
     if (!parsed.success) return invalid(parsed.error);
     return reportWork(state, caller.id, parsed.data, ctx);
   }
-  if (caller.kind === 'planner' || caller.kind === 'reviewer' || caller.kind === 'tester') {
+  if (
+    caller.kind === 'planner' ||
+    caller.kind === 'reviewer' ||
+    caller.kind === 'tester' ||
+    caller.kind === 'researcher'
+  ) {
     // ADR-0019: the planner's one tool is submit_plan; the reviewer's is post_review; a change
-    // reviewer's (ADR-0021) is submit_review.
+    // reviewer's (ADR-0021) is submit_review. A researcher (ADR-0037 §3) has no tool left here:
+    // `report_findings`, `ask_lead` and `code_map` were answered above, and the tester's
+    // `report_test_results` and `report_work` (ADR-0038 §1).
     const changeReviewer = isChangeReviewer(caller);
     const own =
       (caller.kind === 'planner' && call.name === 'submit_plan') ||
@@ -203,6 +313,15 @@ export function leadToolCall(
     a.kind === 'worker' && (caller.kind === 'lead' || a.parentAgentRunId === caller.id);
   const findManaged = (agentId: string): EngineAgent | undefined =>
     state.agents.find((a) => a.id === agentId && manages(a));
+  /**
+   * ADR-0033 §3: `message_agent` also reaches an agent that asked the caller a question (the
+   * tester or a reviewer asking the lead), so the question can be answered.
+   */
+  const findMessageTarget = (agentId: string): EngineAgent | undefined =>
+    findManaged(agentId) ??
+    state.agents.find(
+      (a) => a.id === agentId && (a.openQuestions ?? 0) > 0 && parentOf(state, a)?.id === caller.id,
+    );
   /** ADR-0021: the lead's change tools act on a helper's or the tester's change. */
   const findChangeOwner = (agentId: string): EngineAgent | undefined =>
     state.agents.find((a) => a.id === agentId && hasReviewableChange(a.kind));
@@ -216,11 +335,36 @@ export function leadToolCall(
     case 'start_agent': {
       const parsed = LeadToolInputs.start_agent.safeParse(call.input);
       if (!parsed.success) return invalid(parsed.error);
-      const { role, task, helper } = parsed.data;
+      const { role, task, helper, files, notes } = parsed.data;
       const policyRefusal = checkStartAgent(state, caller.id, call.registeredProjectIds);
       if (policyRefusal !== null) return { ok: false, refusal: policyRefusal };
       // ADR-0023 §7: the helper node to start. A helper's own helpers belong to its node.
       const program = programOf(state);
+      // ADR-0037 §3: the lead starts the researchers that do not run before planning.
+      const research =
+        caller.kind === 'lead' ? researcherForStart(program, { helper, role }) : null;
+      if (research !== null) {
+        if (!research.ok) {
+          return { ok: false, refusal: refusal('invalid-input', research.message) };
+        }
+        const node = research.node;
+        if (agentsOfNode(state, node.id).some((a) => isActiveAgentStatus(a.status))) {
+          return {
+            ok: false,
+            refusal: refusal(
+              'too-many-agents',
+              `${node.label} is already researching; wait for its findings.`,
+            ),
+          };
+        }
+        return applyCommand(state, ctx, (d) => {
+          const agent = startResearcher(d, node, { parentAgentRunId: caller.id, task });
+          if (d.integration !== undefined) humanized(`Started ${node.label}`)(d);
+          return {
+            value: `Started researcher ${agent.id} (${node.label}). Its findings reach the agents it researches for${node.targets.some((t) => t.nodeId === program.lead.id) ? ', you included, as a message' : ''}.`,
+          };
+        });
+      }
       const resolved =
         caller.kind === 'worker'
           ? (() => {
@@ -239,6 +383,11 @@ export function leadToolCall(
       // F-2: replacement helpers for a plan step are bounded.
       const attemptsRefusal = checkStepAttempts(state, node, role);
       if (attemptsRefusal !== null) return { ok: false, refusal: attemptsRefusal };
+      // ADR-0034 §4 (CM-3): the call's own files and notes, else (the lead's starts only) those of
+      // the approved plan's step for this node and role. Data for the prompt, never permissions.
+      const fromStep =
+        caller.kind === 'lead' ? planStepStartingPoints(state, node.id, role) : undefined;
+      const startingPoints = startingPointsOf(files ?? fromStep?.files, notes ?? fromStep?.notes);
       return applyCommand(state, ctx, (d) => {
         const id = d.freshId();
         // Depth of the new helper: one below its caller; its node must allow helpers of its own.
@@ -260,8 +409,10 @@ export function leadToolCall(
           latestActivity: null,
           review: null,
           reportedCostUsd: null,
+          provider: nodeProvider(program, node.id),
           // Ticket runs record each agent's node (ADR-0019, ADR-0023).
           ...(d.run.ticketId !== null ? { stage: node.id } : {}),
+          ...(startingPoints !== undefined ? { startingPoints } : {}),
         };
         d.agents.push(worker);
         d.setAgentStatus(worker, 'STARTING');
@@ -273,10 +424,24 @@ export function leadToolCall(
           kind: 'worker',
           role,
           // ADR-0026 §3: a ticket run's helper ends with its note (`report_work`).
-          ...launchFieldsFor(program, node.id, helperBrief(task, d.run.ticketId !== null)),
+          ...launchFieldsFor(
+            program,
+            node.id,
+            // ADR-0037 §2: plus hand-offs to the helper's node from agents already done.
+            // ADR-0037 §2 (amended 2026-11-14): with the owner's note on its implement arrow.
+            withHandoffs(
+              d,
+              worker,
+              withOwnerNotes(
+                helperBrief(task, d.run.ticketId !== null),
+                editorNoteBlocks(program, node.id),
+              ),
+            ),
+          ),
           ...(canStartHelpers ? { canStartHelpers: true } : {}),
           ...(branch !== null ? { fromBranch: branch } : {}),
           ...d.launchModeFields(worker),
+          ...(startingPoints !== undefined ? { startingPoints } : {}),
         });
         if (d.integration !== undefined) humanized(`Started ${role}`)(d);
         return { value: `Started agent ${id} (${role}).` };
@@ -320,11 +485,26 @@ export function leadToolCall(
       if (!parsed.success) return invalid(parsed.error);
       const runRefusal = checkRunActive(state.run.status);
       if (runRefusal !== null) return { ok: false, refusal: runRefusal };
-      const target = findManaged(parsed.data.agentId);
+      const target = findMessageTarget(parsed.data.agentId);
       if (target === undefined) return unknownWorker();
-      if (!isLiveAgentStatus(target.status)) {
-        return { ok: false, refusal: refusal('agent-not-live', 'That agent has stopped.') };
-      }
+      const text = parsed.data.text;
+      /** ADR-0033 §1: sent through the server, which reports the delivery state to the caller. */
+      const send = (d: Draft): { value: string } => {
+        const self = d.agent(target.id);
+        // ADR-0033 §3: the parent's message answers the agent's open questions.
+        if (self !== undefined && parentOf(d, self)?.id === caller.id) delete self.openQuestions;
+        // Sent, never stored: lead-to-worker messages are worker conversation (ADR-0015).
+        d.effects.push({
+          type: 'send-to-agent',
+          agentRunId: target.id,
+          text,
+          message: { from: caller.id, kind: 'message' },
+        });
+        if (d.integration !== undefined) humanized(`Messaged ${target.role}`)(d);
+        return { value: `Message for ${target.role}.` };
+      };
+      // ADR-0033 §1: an ended agent is no refusal: the server reports the message as dropped.
+      if (!isLiveAgentStatus(target.status)) return applyCommand(state, ctx, send);
       if (target.status === 'AWAITING_REVIEW') {
         return {
           ok: false,
@@ -352,13 +532,7 @@ export function leadToolCall(
           ),
         };
       }
-      const text = parsed.data.text;
-      return applyCommand(state, ctx, (d) => {
-        // Sent, never stored: lead-to-worker messages are worker conversation (ADR-0015).
-        d.effects.push({ type: 'send-to-agent', agentRunId: target.id, text });
-        if (d.integration !== undefined) humanized(`Messaged ${target.role}`)(d);
-        return { value: `Message sent to ${target.role}.` };
-      });
+      return applyCommand(state, ctx, send);
     }
 
     case 'stop_agent': {
@@ -366,7 +540,7 @@ export function leadToolCall(
       if (!parsed.success) return invalid(parsed.error);
       const target = findManaged(parsed.data.agentId);
       if (target === undefined) return unknownWorker();
-      const stopped = stopAgent(state, target.id, ctx);
+      const stopped = stopAgent(state, target.id, ctx, caller.id);
       if (stopped.ok && loop) {
         const lead = stopped.state.agents.find((a) => a.id === caller.id);
         if (lead !== undefined)
@@ -465,13 +639,70 @@ export function leadToolCall(
       );
     }
 
+    case 'get_review_findings': {
+      const parsed = LeadToolInputs.get_review_findings.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      if (!loop) return noLoopTool();
+      const target = findChangeOwner(parsed.data.agentId);
+      if (target?.change === undefined) return unknownChange();
+      // ADR-0033 §5: the server appends the stored findings (`reviewFindingsReply`), or refuses
+      // when none are stored.
+      const value = `${target.role}'s change (agentId ${target.id}).`;
+      return applyCommand(state, ctx, (d) => {
+        humanized(`Read the review of ${target.role}'s change`)(d);
+        return { value };
+      });
+    }
+
+    // ADR-0038 §4-§5 (FR-5): the lead's failure-routing tools.
+    case 'reroute_fix': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.reroute_fix.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      if (!loop) return noLoopTool();
+      const moved = rerouteFix(state, parsed.data, ctx);
+      if (moved.ok) {
+        const lead = moved.state.agents.find((a) => a.id === caller.id);
+        if (lead !== undefined) lead.latestActivity = cleanSummary('Moved a fix', 'Working');
+      }
+      return moved;
+    }
+
+    case 'view_workflow': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.view_workflow.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      if (state.run.ticketId === null) {
+        return {
+          ok: false,
+          refusal: refusal('invalid-input', 'This run follows no workflow; it is a chat run.'),
+        };
+      }
+      return readOnly(state, workflowWords(state));
+    }
+
     case 'submit_review': {
       if (!loop) return noLoopTool();
       const parsed = LeadToolInputs.submit_review.safeParse(call.input);
       if (!parsed.success) return invalid(parsed.error);
       return submitReview(state, caller.id, parsed.data, ctx);
     }
+
+    // Refused above (ADR-0035): only the project assistant has these.
+    case 'ticket_status':
+    case 'project_info':
+    case 'propose_skill':
+    case 'propose_agent':
+      return {
+        ok: false,
+        refusal: refusal('not-lead', 'Only the project assistant has this tool.'),
+      };
   }
+}
+
+/** A lead-only tool called by a helper allowed to start helpers (depth 2). */
+function leadOnly(): EngineResult<string> {
+  return { ok: false, refusal: refusal('not-lead', 'Only the lead agent can use this tool.') };
 }
 
 /** A review-loop tool called in a run without the loop (the same text since RL-0). */
