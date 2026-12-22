@@ -534,6 +534,26 @@ describe('API: PATCH /api/projects/:id', () => {
     expect(ErrorDtoSchema.parse(empty.body).error.code).toBe('invalid_request');
     expect((await patch(p.id, { name: '' })).status).toBe(400);
   });
+
+  it.each(['.', '..', 'work/app', '~/app'])(
+    'refuses the relative root %j with 400 and leaves the project as it was',
+    async (rootPath) => {
+      // Without the absolute-path rule the root would be resolved against the server's own cwd.
+      const { s, create, patch } = await setup();
+      const p = await create('app', '/work/app');
+      s.notices.length = 0;
+      const before = s.polls.length;
+      const res = await patch(p.id, { rootPath });
+      expect(res.status).toBe(400);
+      const error = ErrorDtoSchema.parse(res.body).error;
+      expect(error.code).toBe('invalid_request');
+      expect(error.message).toContain('rootPath');
+      expect(s.notices).toEqual([]);
+      expect(s.polls.length).toBe(before);
+      const after = await request(s.app).get(`/api/projects/${p.id}`);
+      expect(ProjectDtoSchema.parse(after.body).rootPath).toBe('/work/app');
+    },
+  );
 });
 
 describe('API: PATCH /api/projects/:id folder change and ADR-0036 busy projects', () => {

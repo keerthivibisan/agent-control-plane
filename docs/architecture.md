@@ -149,7 +149,8 @@ event row id, and a heartbeat comment is sent every 15 s.
 
 `PATCH /api/projects/:id` takes `{ name?, rootPath? }` (at least one; `UpdateProjectInput` in
 `@acp/core/api`) and returns the `ProjectDto`. It renames the project and/or re-points its root
-path. Only the database changes: nothing is moved, created or deleted on disk. A new root is
+path. Only the database changes: nothing is moved, created or deleted on disk. A new root must be
+an absolute path, as on registration (a relative one such as `.` answers 400), and is then
 normalized like on registration; a root already used by another project answers 409, an unknown
 project 404, an invalid body 400. After a re-point, sessions that were unassigned are matched
 against the new root, and a `projects-changed` notice is published.

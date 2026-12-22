@@ -74,11 +74,15 @@ export const ProjectDtoSchema = ProjectSchema.extend({
 });
 export type ProjectDto = z.infer<typeof ProjectDtoSchema>;
 
-/** `PATCH /api/projects/:id` body. The root is only re-pointed in the database; nothing moves on disk. */
+/**
+ * `PATCH /api/projects/:id` body. The root is only re-pointed in the database; nothing moves on disk.
+ * `rootPath` follows the registration rule (absolute only): a relative path such as "." would be
+ * resolved against the server's own working directory, not anything the owner chose.
+ */
 export const UpdateProjectInputSchema = z
   .object({
     name: RegisterProjectInputSchema.shape.name.optional(),
-    rootPath: z.string().min(1).optional(),
+    rootPath: RegisterProjectInputSchema.shape.rootPath.optional(),
   })
   .refine((v) => v.name !== undefined || v.rootPath !== undefined, {
     message: 'at least one of name or rootPath is required',
