@@ -186,6 +186,7 @@ describe('P3-B createManagedClaudeCode: SDK options (ADR-0012, ADR-0013)', () =>
       denyRead: false,
       leadTools: true,
       followUp: true,
+      projectVm: true,
     });
   });
 });

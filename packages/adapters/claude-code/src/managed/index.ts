@@ -46,3 +46,5 @@ export {
   gitGuardMessage,
 } from './branch-guard.js';
 export type { GitGuardDenial } from './branch-guard.js';
+export { applyVm, vmOf } from './vm.js';
+export type { VmSpawner } from './vm.js';
