@@ -209,7 +209,7 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
       ) : null}
       {hosts.length === 0 ? (
         <p className="text-dim" data-testid="allowlist-empty">
-          {state === 'applied' ? A.empty.applied : A.empty.other}
+          {dirty ? A.empty.draft : state === 'applied' ? A.empty.applied : A.empty.other}
         </p>
       ) : (
         <ul

@@ -4903,7 +4903,8 @@ export const PROJECT_VM_COPY = {
     title: 'Network allowlist',
     /** What the list means, by how it stands: "allowed" is claimed only once it is applied. */
     text: {
-      applied: 'The VM can reach only these hosts, plus the model and sign-in hosts Claude needs.',
+      applied:
+        'ACP added an allow rule to the VM for each of these hosts. Besides them, the VM can reach the model and sign-in hosts Claude needs, the few hosts Docker Sandboxes allows every VM (such as its package mirrors), and any rule added to this VM outside ACP.',
       unenforced:
         'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows.',
       pending:
@@ -4917,9 +4918,11 @@ export const PROJECT_VM_COPY = {
     unavailable: 'This version of the app has no network allowlist to edit yet.',
     loadFailed: 'The allowlist could not be read.',
     empty: {
-      applied: 'No hosts. The VM can reach only the model and sign-in hosts.',
+      applied:
+        'No hosts. The VM can still reach the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
+      draft: 'No hosts in this draft. Nothing changes until you save.',
       other:
-        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts.',
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
     },
     listLabel: 'Allowed hosts',
     addLabel: 'Add a host',

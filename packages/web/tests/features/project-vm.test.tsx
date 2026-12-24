@@ -573,8 +573,10 @@ describe('Network allowlist', () => {
     const s = server({ vm: vm(), policy: policy() });
     renderCard(s);
     expect((await screen.findByTestId('allowlist-text')).textContent).toBe(
-      'The VM can reach only these hosts, plus the model and sign-in hosts Claude needs.',
+      'ACP added an allow rule to the VM for each of these hosts. Besides them, the VM can reach the model and sign-in hosts Claude needs, the few hosts Docker Sandboxes allows every VM (such as its package mirrors), and any rule added to this VM outside ACP.',
     );
+    // Never an exhaustive guarantee: the VM's own rules and sbx's defaults also apply.
+    expect(screen.getByTestId('allowlist-text').textContent).not.toMatch(/only these hosts/);
     expect(screen.queryByTestId('allowlist-commands')).toBeNull();
   });
 
@@ -599,8 +601,17 @@ describe('Network allowlist', () => {
     const s = server({ vm: vm(), policy: policy([]) });
     renderCard(s);
     expect((await screen.findByTestId('allowlist-empty')).textContent).toBe(
-      'No hosts. The VM can reach only the model and sign-in hosts.',
+      'No hosts. The VM can still reach the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
     );
+  });
+
+  it('a draft emptied of every host says nothing changes until it is saved', async () => {
+    const s = server({ vm: vm(), policy: policy(['github.com:443']) });
+    renderCard(s);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove github.com:443' }));
+    const empty = (await screen.findByTestId('allowlist-empty')).textContent ?? '';
+    expect(empty).toBe('No hosts in this draft. Nothing changes until you save.');
+    expect(empty).not.toMatch(/can still reach|can reach only/);
   });
 
   it.each(['pending', 'no-vm', 'failed', 'unenforced'] as const)(
@@ -613,7 +624,7 @@ describe('Network allowlist', () => {
       renderCard(s);
       const empty = (await screen.findByTestId('allowlist-empty')).textContent ?? '';
       expect(empty).toBe(
-        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts.',
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
       );
     },
   );
