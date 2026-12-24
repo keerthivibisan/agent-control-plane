@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A saved policy per project** (ADR-0043 §7, proposed). `GET` and `PUT /api/projects/:id/policy`
+  store the project's egress allowlist with its SHA-256 (database migration 0019; back up first).
+  While an agent of the project runs, a change can only tighten it. **The policy is not applied to
+  the project's VM**: `sbx` 0.56.0 cannot restrict one sandbox to an allowlist under the global
+  `sbx` policy, so a project with a VM reports the policy as "saved but not applied" and the VM's
+  network stays what the global `sbx` policy allows.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

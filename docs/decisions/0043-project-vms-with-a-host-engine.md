@@ -34,7 +34,8 @@ measured `sbx` v0.56.0. It found the following:
 - The owner's Claude sign-in stays on the host: the proxy adds it to requests, and the VM holds
   only placeholders.
 - Only the workspace is mounted.
-- The network is deny by default.
+- The network is deny by default, under the owner's global `sbx` policy (a per-sandbox allowlist
+  could not be added: see decision 6 and 7).
 - Agents inside the VM are root.
 
 ## Decision
@@ -99,7 +100,14 @@ measured `sbx` v0.56.0. It found the following:
    - The trusted points, all outside the VM:
      - the host engine: tool gate, budgets and limits, gates;
      - the VM boundary: only the project folder;
-     - the `sbx` network policy, deny by default;
+     - the owner's global `sbx` network policy (deny by default, widened by its presets). ACP does
+       not change it and **cannot narrow it to a project's allowlist**: measured on `sbx` 0.56.0,
+       a rule for one sandbox can only narrow the global policy, never widen it past a deny, and a
+       deny beats an allow of any specificity (docs/security.md, "VM network"). The caveats of
+       `sbx policy --help` apply: connections the proxy does not decrypt are not checked for the
+       HTTP Host inside them, cleartext HTTP is checked on the first request of a connection
+       only, and a connection that names no host is allowed when any host resolved to its
+       address is allowed;
      - the host git broker: refs are outside the mount, compare-and-swap, merges and pushes only on
        the owner's click;
      - setup steps and checks run on the host, never in the project folder: in a host-only
@@ -155,6 +163,17 @@ measured `sbx` v0.56.0. It found the following:
      required checks.
    - Each run records its SHA-256, and so does every approval, check and merge. One pure function,
      `evaluatePolicy`, decides allow, deny or ask. A change during a run can only tighten.
+   - **Implemented so far (proposed ADR, experimental):** the version 1 policy holds only the
+     egress allowlist. It is stored per project (`project_policy`, migration 0019) with its
+     SHA-256 and served by `GET` and `PUT /api/projects/:id/policy`; a `PUT` that widens it while
+     an agent runs is refused (`409 policy_widening_during_run`).
+   - **Not implemented:** applying the allowlist to the VM (see decision 6: `sbx` cannot do it
+     under the owner's global policy), recording the SHA-256 on runs, approvals, checks and merges,
+     `evaluatePolicy`, and the other policy fields. The policy's apply state therefore reads
+     `failed` ("saved but not applied") for a project with a VM. Enforcement would need either an
+     `sbx` version where a sandbox allow can override the global policy, or the owner running a
+     deny-all global policy (a sandbox allow does widen when nothing denies it); the opt-in test
+     `tests/vm/policy.real.test.ts` fails when `sbx` changes this, so the question is re-asked.
 8. **The standing project lead.**
    - One lead identity per project. Its memory, queue and pending questions live in host SQLite.
    - A lead session starts only on an event: a ticket arrives, a question comes in, something

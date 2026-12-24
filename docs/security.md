@@ -571,6 +571,32 @@ runs as before.
 - **A follow-up reads what was merged.** A lead's follow-up or a later read-only turn reads the
   merge commit once the ticket branch is merged, the branch's tip while it is open, and the run's
   base commit only when there is no (or a discarded) ticket branch.
+- **VM network: the owner's global `sbx` policy decides, and a per-project allowlist is not
+  enforced (ADR-0043 §6 and §7).** Measured on `sbx` 0.56.0 with one throwaway VM (the opt-in test
+  `tests/vm/policy.real.test.ts` pins the central fact):
+  - A rule scoped to one sandbox (`sbx policy allow|deny network --sandbox <vm> <host>`) is added
+    on top of the global policy (here "balanced", with `default-deny-all` as the fallback).
+  - A sandbox **deny beats every allow**, of any specificity. A sandbox deny of `**` also cuts
+    off the model hosts the VM's own provisioned rule opens (`api.anthropic.com`), and a sandbox
+    allow of one host does not reopen it. A sandbox deny of a wildcard that the global policy
+    allows (`**.githubusercontent.com`) cannot be carved open for one host.
+  - A sandbox **allow does widen** when nothing denies the host (it opened `example.com`, which
+    the balanced policy blocks), and a sandbox deny of an exact host narrows a global allow.
+  - So "deny everything, then allow the project's hosts" cannot be built for one sandbox. The
+    only exact route is a deny-all **global** policy, which ACP never sets: it does not change the
+    owner's global `sbx` policy, nor any sandbox that is not `acp-p-*`.
+  - What ACP does: `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist
+    (`project_policy`, migration 0019) with its SHA-256, and a change while an agent runs can only
+    tighten it (`409 policy_widening_during_run`). The answer says `applied.state: "failed"` with
+    "This policy is saved but not applied to the VM…" for a project with a VM, and `"no-vm"`
+    otherwise. **Nothing in a VM is restricted by this policy.** The VM's network is what the
+    owner's global `sbx` policy allows. No agent start is refused because of it, and runs do not
+    record the policy hash: a hash of a policy nothing enforces would suggest more than is true.
+  - `sbx policy` itself warns that network rules match the host a connection names: on
+    connections the proxy does not decrypt the HTTP Host inside the stream is not checked, on
+    cleartext HTTP only the first request per connection has its Host checked, and a connection
+    that names no host is allowed when any host the sandbox resolved to that address is allowed.
+    A host allowlist is not an exfiltration boundary even where it is enforced.
 - **Not yet shown against the real thing.** The wiring is tested with a fake VM runtime and fake
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
