@@ -118,3 +118,40 @@ describe('api client: DELETE (redesign R-D)', () => {
     expect((await rejection(createApiClient(server.fetch).delete('/api/x'))).kind).toBe('parse');
   });
 });
+
+describe('api client: DELETE answered by a JSON body (ADR-0043)', () => {
+  const schema = { safeParse: (d: unknown) => ({ success: true as const, data: d }) };
+
+  it('parses the body with its schema and sends the method and headers', async () => {
+    const server = fakeServer({ 'DELETE /api/x': { removed: true } });
+    const got = await createApiClient(server.fetch).deleteJson('/api/x', schema, undefined, {
+      'X-Test': '1',
+    });
+    expect(got).toEqual({ removed: true });
+    expect(server.calls).toEqual([{ method: 'DELETE', path: '/api/x', body: undefined }]);
+  });
+
+  it('rejects a body its schema refuses as a contract violation', async () => {
+    const server = fakeServer({ 'DELETE /api/x': { removed: 'yes' } });
+    const strict = {
+      safeParse: () => ({
+        success: false as const,
+        error: { issues: [{ path: ['removed'], message: 'expected boolean' }] },
+      }),
+    };
+    expect((await rejection(createApiClient(server.fetch).deleteJson('/api/x', strict))).kind).toBe(
+      'parse',
+    );
+  });
+
+  it('rejects an ErrorDto refusal as a typed http error', async () => {
+    const server = fakeServer({
+      'DELETE /api/x': jsonResponse(409, {
+        error: { code: 'project_busy', message: 'busy', requestId: 'r' },
+      }),
+    });
+    expect(
+      await rejection(createApiClient(server.fetch).deleteJson('/api/x', schema)),
+    ).toMatchObject({ kind: 'http', status: 409, code: 'project_busy' });
+  });
+});

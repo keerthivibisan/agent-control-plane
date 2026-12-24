@@ -60,6 +60,7 @@ import {
   MAX_PAGE_SIZE,
   withTransaction,
   type AcpDatabase,
+  type AgentRunsIn,
   type Repositories,
   type WorkspaceRow,
 } from '@acp/db';
@@ -3015,6 +3016,20 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     return denyReadList;
   }
 
+  /**
+   * ADR-0043: where the agent started, kept for the owner's page (`AgentRunDto.runsIn`). Written
+   * once the adapter has started it, so an agent that never started stays unrecorded. A failed
+   * write is counted and logged; the agent is not stopped for it.
+   */
+  function recordPlacement(agentRunId: string, runsIn: AgentRunsIn): void {
+    try {
+      store.repos.agentRuns.setRunsIn(agentRunId, runsIn);
+    } catch (error) {
+      countDiagnostic('runs-in-unrecorded');
+      logger.log('warn', 'agent placement not recorded', { agentRunId, ...errorFields(error) });
+    }
+  }
+
   function launchOn(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
     const runId = live.state.run.id;
     const { agentRunId, kind, setup } = input;
@@ -3135,6 +3150,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
     live.handles.set(agentRunId, handle);
     logger.log('info', 'agent started', { runId, agentRunId, kind });
+    recordPlacement(agentRunId, spec.vm !== undefined ? 'vm' : 'host');
     mailbox.started(live, agentRunId);
     const usage = { provider, cwd: spec.cwd, model: spec.model, inVm: spec.vm !== undefined };
     const pumping = pump(live, agentRunId, handle, usage).catch((error: unknown) => {
@@ -3553,10 +3569,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function agentDto(live: LiveRun, agentRunId: string): AgentRunDto {
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     if (agent === undefined) throw notFound(`Agent ${agentRunId} not found`);
+    const stored = store.repos.agentRuns.getById(agentRunId);
     return toAgentDto(
       agent,
-      store.repos.agentRuns.getById(agentRunId)?.sessionId ?? null,
+      stored?.sessionId ?? null,
       store.repos.workspaces.getByAgentRun(agentRunId),
+      stored?.runsIn ?? null,
     );
   }
 

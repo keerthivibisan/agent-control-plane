@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
+  the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
+  (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
+  first and says the project and its repository stay). A refused action says why in plain words
+  (another project's agents are using the running VM; this project has agents running; another VM
+  action is running), and the card follows a create while it runs. The same card edits the VM's
+  network allowlist (add and remove hosts, each checked before it is added, with the apply state
+  and the short SHA); the editor appears when the server has the policy routes and is hidden
+  otherwise. In a run, an agent that runs in the VM carries a small "VM" badge, and an agent
+  now says where it started (`runsIn`: `host` or `vm`, left out when it never started), kept in
+  the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
+  first.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

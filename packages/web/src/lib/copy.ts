@@ -4819,6 +4819,123 @@ export const AUTOMATION_COPY = {
 } as const;
 
 /**
+ * ADR-0043 (proposed): "Where this project runs" on a project's Settings page: whether its agents
+ * run on this computer or in the project's own VM (one Docker Sandboxes microVM), the owner's
+ * Create, Start, Stop and Remove, and the VM's network allowlist. Errors say what to do next; the
+ * server's own sentence is shown when it has no entry here.
+ */
+export const PROJECT_VM_COPY = {
+  title: 'Where this project runs',
+  description:
+    'Agents run on this computer, or inside a virtual machine (VM) made for this project.',
+  tip: 'A VM keeps the agents of this project away from the rest of your computer. It is one Docker Sandboxes microVM per project, and you decide when it is created, started, stopped and removed.',
+  /** The server has no project VMs (a version before ADR-0043). */
+  noVms: 'This version of the app has no project VMs, so agents always run on this computer.',
+  whatIsAVm:
+    'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and its network is closed except for the hosts on the allowlist below. Once it exists, every agent of this project runs in it.',
+  host: {
+    headline: 'On this computer',
+    text: 'This project has no VM, so its agents run on this computer.',
+  },
+  vm: {
+    headline: 'In a VM',
+    text: 'Every agent of this project runs in its VM, never on this computer.',
+  },
+  sbxProblem: (problem: string | null) =>
+    problem ?? 'Docker Sandboxes (sbx) is not available on this computer.',
+  memory: {
+    label: 'Memory (MiB)',
+    hint: 'From 512 to 32,768. The default, 3,072 (3 GiB), is sized for three agents working at once.',
+    invalid: 'Enter a whole number from 512 to 32,768.',
+  },
+  create: 'Create VM',
+  creating: 'Creating…',
+  creatingNote:
+    'The VM is being made. The first one can take a minute or more; you can leave this page.',
+  start: 'Start',
+  starting: 'Starting…',
+  stop: 'Stop',
+  stopping: 'Stopping…',
+  stopNote: 'Stopping the VM ends any agent still working in it.',
+  remove: 'Remove VM',
+  removing: 'Removing…',
+  removeQuestion:
+    'Remove this project’s VM? This deletes the VM only, not the project or its repository. Agents of this project run on this computer again until you create a new VM.',
+  removeConfirm: 'Remove the VM',
+  removeKeep: 'Keep it',
+  busy: 'An action on this VM is running. The buttons come back when it ends.',
+  facts: { status: 'Status', memory: 'Memory', created: 'Created', name: 'VM name' },
+  memoryValue: (mib: number) => `${mib.toLocaleString('en-US')} MiB`,
+  status: {
+    absent: 'Missing',
+    creating: 'Being created',
+    running: 'Running',
+    stopped: 'Stopped',
+    unavailable: 'Unknown',
+  },
+  statusText: {
+    absent:
+      'The app has a record of this VM, but Docker Sandboxes does not list it any more. Remove it here to clear the record, then create a new one.',
+    creating: 'The VM is being created.',
+    running: 'The VM is running.',
+    stopped: 'The VM is stopped. Start it, or let the next agent start it.',
+    unavailable: 'The VM’s state cannot be read right now.',
+  },
+  lastError: 'The last action failed:',
+  failed: {
+    create: 'The VM could not be created.',
+    start: 'The VM could not be started.',
+    stop: 'The VM could not be stopped.',
+    remove: 'The VM could not be removed.',
+  },
+  // The server's 409 refusals, in plain words.
+  conflicts: {
+    vm_in_use:
+      'Another project’s agents are using the VM that is running, and only one VM runs at a time. Wait until they finish, then try again.',
+    project_busy:
+      'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+    vm_busy: 'Another action on a VM is already running. Wait until it ends, then try again.',
+  },
+  allowlist: {
+    title: 'Network allowlist',
+    text: 'The VM’s network is closed. Besides the model and sign-in hosts Claude needs, it can reach only the hosts below.',
+    unavailable: 'This version of the app has no network allowlist to edit yet.',
+    loadFailed: 'The allowlist could not be read.',
+    empty: 'No hosts. The VM can reach only the model and sign-in hosts.',
+    listLabel: 'Allowed hosts',
+    addLabel: 'Add a host',
+    addPlaceholder: 'registry.npmjs.org:443',
+    add: 'Add',
+    remove: (host: string) => `Remove ${host}`,
+    duplicate: 'That host is already in the list.',
+    full: (max: number) => `The list holds at most ${max} hosts.`,
+    save: 'Save allowlist',
+    saving: 'Saving…',
+    saved: 'Saved',
+    reset: 'Discard changes',
+    unsaved: 'You have unsaved changes.',
+    saveFailed: 'The allowlist could not be saved.',
+    wideningDuringRun: 'A run is active, so you can only remove hosts now.',
+    version: 'Policy version',
+    versionTip:
+      'The first characters of the SHA-256 of the saved allowlist. Two lists with the same hosts have the same value.',
+    notSaved: 'Not saved yet',
+    apply: {
+      applied: 'Applied to the VM.',
+      pending: 'Saved. The VM gets it the next time it is created or started.',
+      failed: 'The VM did not take the allowlist.',
+      'no-vm': 'This project has no VM yet. The allowlist applies when one is created.',
+    },
+    applyLabel: 'State',
+  },
+  badge: {
+    text: 'VM',
+    label: 'Runs in the project’s VM',
+    tip: 'This agent runs in the project’s VM, not on this computer.',
+  },
+} as const;
+
+/**
  * ADR-0031 (CX-6): Codex as a second provider that runs managed agents. Its name on blocks, in the
  * agent's details, in project settings and on Data health. The provider is only ever shown as
  * the API reports it or as the owner chose it; nothing is guessed from a model name.

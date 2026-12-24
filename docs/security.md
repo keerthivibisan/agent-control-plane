@@ -393,6 +393,16 @@ runs as before.
   tools are left alone.
 - **Limits.** One action per project at a time (`vm_busy`); at most one project VM runs at a time;
   a create needs 10 GiB free where the data folder is.
+- **The owner's page and where an agent ran.** Settings has a "Where this project runs" card: the
+  VM's status, Create, Start, Stop and Remove (Remove asks first), and the network allowlist
+  editor (a project policy of version 1; the page hides it when the server has no policy routes). The page only calls the routes above, each mutation with
+  the CSRF token; it never runs anything itself. An agent's start records where it ran
+  (`agent_runs.runs_in`, `host` or `vm`, written once the adapter has started it; NULL for an agent
+  that never started and for agents stored before migration 0020, which are never read as `host`),
+  and the run page shows a "VM" badge for `vm`. The record is about the launch: it does not change
+  when the VM is removed later. It is a label for the owner, not a guard; the placement itself is
+  decided as described under "Agents in the VM". Stopping a VM from the page ends any agent still
+  working in it (the server does not refuse a stop for running agents; create and remove do).
 - **Agents in the VM.** When a project has a VM record, the lead, planner, researcher, helpers,
   tester, change and final reviewers, the lead's follow-up turns, rework turns and the project
   assistant all start through the VM runtime (`sbx exec`, from the host, with an argument array).
