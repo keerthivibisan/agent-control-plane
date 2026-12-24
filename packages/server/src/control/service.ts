@@ -3031,7 +3031,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
   /**
    * ADR-0043: where the agent started, kept for the owner's page (`AgentRunDto.runsIn`). Written
-   * once the adapter has started it, so an agent that never started stays unrecorded. A failed
+   * on the managed `started` event, not when `adapter.start` returns a handle: a launch that
+   * fails before the agent starts (the gateway, the spawn) stays unrecorded. A failed
    * write is counted and logged; the agent is not stopped for it.
    */
   function recordPlacement(agentRunId: string, runsIn: AgentRunsIn): void {
@@ -3163,7 +3164,6 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
     live.handles.set(agentRunId, handle);
     logger.log('info', 'agent started', { runId, agentRunId, kind });
-    recordPlacement(agentRunId, spec.vm !== undefined ? 'vm' : 'host');
     mailbox.started(live, agentRunId);
     const usage = { provider, cwd: spec.cwd, model: spec.model, inVm: spec.vm !== undefined };
     const pumping = pump(live, agentRunId, handle, usage).catch((error: unknown) => {
@@ -3236,6 +3236,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     try {
       for await (const event of handle.events) {
         if (closed) break;
+        // ADR-0043: the agent has really started (a returned handle may still fail before this).
+        if (event.type === 'started') recordPlacement(agentRunId, usage.inVm ? 'vm' : 'host');
         record(event);
         const result = apply(live, (s, c) => agentEvent(s, agentRunId, event, c));
         if (!result.ok) {

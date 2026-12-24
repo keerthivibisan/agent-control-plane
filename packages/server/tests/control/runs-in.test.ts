@@ -34,7 +34,8 @@ describe('AgentRunDto.runsIn (ADR-0043)', () => {
     const s = await setupControl({ vm: fakeVmRuntime() });
     const run = await s.startRun();
     s.fake.lead().started();
-    await s.startWorker();
+    (await s.startWorker()).started();
+    await s.control.idle();
     const detail = RunDetailDtoSchema.parse(await s.detail(run.id));
     expect(detail.agents.map((a) => [a.kind, a.runsIn])).toEqual([
       ['lead', 'host'],
@@ -45,6 +46,8 @@ describe('AgentRunDto.runsIn (ADR-0043)', () => {
   it('says host when the app has no VM runtime at all', async () => {
     const s = await setupControl();
     const run = await s.startRun();
+    s.fake.lead().started();
+    await s.control.idle();
     expect((await s.detail(run.id)).agents.map((a) => a.runsIn)).toEqual(['host']);
   });
 
@@ -80,6 +83,30 @@ describe('AgentRunDto.runsIn (ADR-0043)', () => {
     const lead = (await s.detail(run.id)).agents.find((a) => a.kind === 'lead');
     expect(lead?.status).toBe('FAILED');
     expect('runsIn' in (lead ?? {})).toBe(false);
+  });
+
+  it('leaves it out while the agent has not started, and for a handle whose stream fails first', async () => {
+    const s = await setupControl({ vm: fakeVmRuntime() });
+    s.enableVm();
+    const run = await s.startRun();
+    // `adapter.start` returned a handle, but no `started` event has come: not recorded yet.
+    expect('runsIn' in ((await s.detail(run.id)).agents[0] ?? {})).toBe(false);
+    // The launch then fails before the agent starts (the gateway, the spawn): still not recorded.
+    s.fake.lead().finish('error');
+    await s.control.idle();
+    const lead = (await s.detail(run.id)).agents.find((a) => a.kind === 'lead');
+    expect(lead?.status).toBe('FAILED');
+    expect('runsIn' in (lead ?? {})).toBe(false);
+  });
+
+  it('records it when the started event arrives, not before', async () => {
+    const s = await setupControl({ vm: fakeVmRuntime() });
+    s.enableVm();
+    const run = await s.startRun();
+    expect((await s.detail(run.id)).agents[0]?.runsIn).toBeUndefined();
+    s.fake.lead().started();
+    await s.control.idle();
+    expect((await s.detail(run.id)).agents[0]?.runsIn).toBe('vm');
   });
 
   it('keeps what the launch was after the VM is gone, and after a restart', async () => {

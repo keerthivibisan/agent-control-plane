@@ -108,8 +108,8 @@ sure the VM runs, hands out a per-agent VM spec and stops an agent's process.
   (`inUse`, wired in `bootstrap.ts` to the control service and the assistant); nothing is stopped.
 
 `AgentRunDto.runsIn` says where an agent started: `control/service.ts` writes `agent_runs.runs_in`
-(`vm` when the launch carried a VM spec, `host` when not) right after the adapter has started the
-agent, and `control/mappers.ts` reads it back; it is left out for an agent that never started and
+(`vm` when the launch carried a VM spec, `host` when not) when the managed `started` event arrives
+(a handle whose stream fails first stays unrecorded), and `control/mappers.ts` reads it back; it is left out for an agent that never started and
 for rows before migration 0020. A failed write is counted (`runs-in-unrecorded`), not fatal.
 
 ### The project policy (ADR-0043 §7, proposed)
