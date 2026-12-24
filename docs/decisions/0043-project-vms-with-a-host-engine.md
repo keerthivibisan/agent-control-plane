@@ -204,9 +204,13 @@ measured `sbx` v0.56.0. It found the following:
       that runs), `project_busy` (this project has agents), `vm_busy` (a VM action is running).
     - The same card edits the egress allowlist of §7 (`GET` and `PUT /api/projects/:id/policy`);
       while a run is active a widening save is refused (`policy_widening_during_run`). The page
-      hides the editor when the server answers 404 to the policy read.
+      hides the editor when the server answers 404 to the policy read. It claims that the VM can
+      reach only the listed hosts only while the state is `applied`; in the other states it says
+      the list is saved and not enforced, and why (for `unenforced`, the server's sentence and
+      the two commands). A save sends the hash the draft is based on (`expectedSha256`); a change
+      from elsewhere never overwrites a draft with unsaved edits.
     - Each agent run records where it started (`agent_runs.runs_in`, migration 0020: `host` or
-      `vm`, left out when it never started); the run page shows a "VM" badge for `vm`. It is a
+      `vm`, written on the managed `started` event, left out when it never started); the run page shows a "VM" badge for `vm`. It is a
       label for the owner, not a guard.
 
 ## Alternatives considered
