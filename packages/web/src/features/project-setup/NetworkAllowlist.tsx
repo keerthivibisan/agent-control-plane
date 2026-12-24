@@ -11,7 +11,7 @@ import {
   isProjectVmPath,
   projectVmPaths,
   projectVmSchemas,
-  putProjectPolicy,
+  saveProjectPolicy,
 } from '../../lib/api';
 import { PROJECT_VM_COPY } from '../../lib/copy';
 import { useApiQuery } from '../../lib/query';
@@ -27,6 +27,7 @@ const APPLY_TONE: Record<ProjectPolicyDto['applied']['state'], PillTone> = {
   pending: 'warning',
   failed: 'danger',
   'no-vm': 'neutral',
+  unenforced: 'warning',
 };
 
 /** The short form of the policy's SHA-256 (the first seven characters, as git shows a commit). */
@@ -63,26 +64,54 @@ export function NetworkAllowlist({ projectId }: { projectId: string }) {
   return <AllowlistEditor projectId={projectId} policy={query.data} />;
 }
 
+/** The policy a draft is based on: the hash a save must send, and the hosts the draft started from. */
+interface Base {
+  sha256: string;
+  hosts: readonly string[];
+}
+
+const baseOf = (dto: ProjectPolicyDto): Base => ({
+  sha256: dto.sha256,
+  hosts: dto.policy.egress.allowHosts,
+});
+
 function AllowlistEditor({ projectId, policy }: { projectId: string; policy: ProjectPolicyDto }) {
-  const saved = policy.policy.egress.allowHosts;
-  const [hosts, setHosts] = useState<string[]>(() => [...saved]);
+  const [base, setBase] = useState<Base>(() => baseOf(policy));
+  const [hosts, setHosts] = useState<string[]>(() => [...base.hosts]);
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
-  // The saved list changed (this owner's save, or another tab's): the draft starts from it again.
+  // A stored policy that is not the one the draft is based on, shown to the owner to choose from.
+  const [changed, setChanged] = useState<ProjectPolicyDto | null>(null);
+  // The hash of a change the owner chose to keep editing past (a refetch of it asks no more).
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const dirty = !sameHosts(hosts, base.hosts);
+
+  const rebase = (dto: ProjectPolicyDto) => {
+    setBase(baseOf(dto));
+    setHosts([...dto.policy.egress.allowHosts]);
+    setProblem(null);
+    setChanged(null);
+    setDismissed(null);
+  };
+
+  // The stored policy changed under this editor (this owner's save, or another tab's). A clean
+  // draft follows it; a dirty one is never overwritten: the owner is asked.
   const [seen, setSeen] = useState(policy.sha256);
   if (seen !== policy.sha256) {
     setSeen(policy.sha256);
-    setHosts([...saved]);
-    setProblem(null);
+    if (policy.sha256 !== base.sha256) {
+      if (!dirty) rebase(policy);
+      else if (policy.sha256 !== dismissed) setChanged(policy);
+    }
   }
+
   const invalidate = useMemo(() => isProjectVmPath(projectId), [projectId]);
-  const save = useSetupAction(putProjectPolicy, invalidate);
+  const save = useSetupAction(saveProjectPolicy, invalidate);
   const inputId = useId();
   const problemId = useId();
-  const dirty = !sameHosts(hosts, saved);
   const full = hosts.length >= MAX_EGRESS_HOSTS;
-  const newHosts = new Set(hosts.filter((h) => !saved.includes(h)));
+  const newHosts = new Set(hosts.filter((h) => !base.hosts.includes(h)));
 
   const add = (e: FormEvent) => {
     e.preventDefault();
@@ -99,17 +128,31 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
   };
 
   const submit = async () => {
-    const ok = await save.run(projectId, { policy: { version: 1, egress: { allowHosts: hosts } } });
-    if (ok !== null) setJustSaved(true);
+    const result = await save.run(projectId, {
+      policy: { version: 1, egress: { allowHosts: hosts } },
+      expectedSha256: base.sha256,
+    });
+    if (result === null) return;
+    if (result.kind === 'changed') {
+      // Someone saved first: nothing was written. The stored policy is the server's, from the 409.
+      setDismissed(null);
+      setChanged(result.current);
+      return;
+    }
+    rebase(result.policy);
+    setJustSaved(true);
   };
 
   const widening = save.error?.kind === 'http' && save.error.code === 'policy_widening_during_run';
   const state = policy.applied.state;
+  const explained = state === 'unenforced' || state === 'failed';
   return (
     <div className="flex flex-col gap-3" data-testid="allowlist">
       <div>
         <h3 className="flex items-center gap-1 font-medium">{A.title}</h3>
-        <p className="text-dim">{A.text}</p>
+        <p className="text-dim" data-testid="allowlist-text">
+          {A.text[state]}
+        </p>
       </div>
       <div
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption"
@@ -125,15 +168,48 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
           </code>
         </span>
       </div>
-      {state === 'failed' && policy.applied.lastError !== null ? (
+      {explained && policy.applied.lastError !== null ? (
         <p role="alert" className={alertClass} data-testid="allowlist-apply-error">
           <AlertIcon size={16} className="mt-0.5 shrink-0" />
           <span className="min-w-0">{policy.applied.lastError}</span>
         </p>
       ) : null}
+      {state === 'unenforced' ? (
+        <div className="flex flex-col gap-1" data-testid="allowlist-commands">
+          <p className="text-dim">{A.commandsIntro}</p>
+          {A.commands.map((command) => (
+            <code key={command} className="w-fit rounded-control bg-sunken px-2 py-1 font-mono">
+              {command}
+            </code>
+          ))}
+        </div>
+      ) : null}
+      {changed !== null ? (
+        <div role="alert" className={alertClass} data-testid="allowlist-changed">
+          <AlertIcon size={16} className="mt-0.5 shrink-0" />
+          <div className="flex min-w-0 flex-col gap-2">
+            <p className="font-medium">{A.changed.title}</p>
+            <p>{A.changed.text}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="primary" onClick={() => rebase(changed)}>
+                {A.changed.reload}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setDismissed(changed.sha256);
+                  setChanged(null);
+                }}
+              >
+                {A.changed.keep}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {hosts.length === 0 ? (
         <p className="text-dim" data-testid="allowlist-empty">
-          {A.empty}
+          {state === 'applied' ? A.empty.applied : A.empty.other}
         </p>
       ) : (
         <ul
@@ -210,7 +286,7 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
               variant="quiet"
               disabled={save.pending}
               onClick={() => {
-                setHosts([...saved]);
+                setHosts([...base.hosts]);
                 setProblem(null);
               }}
             >

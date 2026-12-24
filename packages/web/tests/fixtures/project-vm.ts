@@ -44,6 +44,7 @@ export function sbxMissing(over: Partial<ProjectVmDto> = {}): ProjectVmDto {
 
 export const HASH_A = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 export const HASH_B = 'b9f8e7d6c5b4a3928170615243342516b9f8e7d6c5b4a3928170615243342516';
+export const HASH_C = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
 
 /** The stored policy of the project, with its hash (`sha256`) and how it stands against the VM. */
 export function policy(

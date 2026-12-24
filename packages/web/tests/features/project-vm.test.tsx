@@ -10,7 +10,7 @@ import { ApiProvider } from '../../src/lib/query';
 import { CSRF, LEAD_ID, RUN_ID, agent, lead } from '../fixtures/control';
 import { project } from '../fixtures/dto';
 import { PROJECT_ID, candidates, harness, setup } from '../fixtures/project-setup';
-import { HASH_A, HASH_B, noVm, policy, sbxMissing, vm } from '../fixtures/project-vm';
+import { HASH_A, HASH_B, HASH_C, noVm, policy, sbxMissing, vm } from '../fixtures/project-vm';
 import { fakeServer, jsonResponse, renderWithApi, type RouteTable } from '../helpers';
 
 /*
@@ -75,14 +75,31 @@ describe('Where this project runs: no VM', () => {
     expect(within(none).getByText(/so its agents run on this computer/)).toBeTruthy();
     expect(
       within(none).getByText(
-        /one Docker Sandboxes microVM for this project\. Only the project’s folder is inside it, and its network is closed except for the hosts on the allowlist/,
+        /one Docker Sandboxes microVM for this project\. Only the project’s folder is inside it, and once it exists, every agent of this project runs in it\./,
       ),
     ).toBeTruthy();
+    // No promise about the network: the server has no policy routes here (policy: null).
+    expect(none.textContent).not.toMatch(/network is closed|can reach only|closed except/);
+    expect(screen.queryByTestId('vm-network-note')).toBeNull();
     expect(within(none).getByLabelText<HTMLInputElement>('Memory (MiB)').value).toBe('3072');
     const create = within(none).getByRole('button', { name: 'Create VM' });
     expect((create as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove VM' })).toBeNull();
+  });
+
+  it('says the allowlist limits the network only under a deny-all sbx policy, once the policy routes exist', async () => {
+    const s = server({
+      vm: noVm(),
+      policy: policy(['github.com:443'], { applied: { state: 'no-vm', lastError: null } }),
+    });
+    renderCard(s);
+    const note = await screen.findByTestId('vm-network-note');
+    expect(note.textContent).toContain(
+      'only while this computer’s Docker Sandboxes network policy',
+    );
+    expect(note.textContent).toContain('deny-all');
+    expect(screen.getByTestId('vm-none').textContent).not.toMatch(/network is closed/);
   });
 
   it('disables Create VM and gives the sbx problem sentence when Docker Sandboxes is not available', async () => {
@@ -519,30 +536,87 @@ describe('Network allowlist', () => {
     ).toBe(true);
   });
 
+  const UNENFORCED =
+    "The machine's sbx network policy is not deny-all, so this allowlist cannot be enforced. Run `sbx policy reset` and `sbx policy init deny-all`.";
+
   it.each([
-    ['pending', null, 'Saved. The VM gets it the next time it is created or started.'],
-    ['no-vm', null, 'This project has no VM yet. The allowlist applies when one is created.'],
-    ['failed', 'The VM did not accept the rules (exit 1).', 'The VM did not take the allowlist.'],
-  ] as const)('shows the %s apply state', async (state, lastError, text) => {
+    ['pending', null, 'Saved, not applied yet.', /not enforced yet/],
+    ['no-vm', null, 'Saved. This project has no VM yet.', /this project has no VM yet/],
+    [
+      'failed',
+      'The project’s network policy could not be applied: sbx did not answer.',
+      'The VM did not take the allowlist.',
+      /the VM did not take it, so it is not enforced/,
+    ],
+    ['unenforced', UNENFORCED, 'Saved, but not enforced.', /saved, but it is not enforced/],
+  ] as const)(
+    'shows the %s apply state without claiming enforcement',
+    async (state, lastError, pill, intro) => {
+      const s = server({
+        vm: vm(),
+        policy: policy(['github.com:443'], { applied: { state, lastError } }),
+      });
+      renderCard(s);
+      const box = await screen.findByTestId('allowlist');
+      expect(within(box).getByTestId('allowlist-state').getAttribute('data-state')).toBe(state);
+      expect(within(box).getByText(pill)).toBeTruthy();
+      const text = within(box).getByTestId('allowlist-text').textContent ?? '';
+      expect(text).toMatch(intro);
+      // "Allowed" is promised only once the list is applied.
+      expect(text).not.toMatch(/can reach only/);
+      if (lastError === null) expect(within(box).queryByTestId('allowlist-apply-error')).toBeNull();
+      else expect(within(box).getByTestId('allowlist-apply-error').textContent).toBe(lastError);
+    },
+  );
+
+  it('applied: the VM can reach only the listed hosts, plus Claude’s own', async () => {
+    const s = server({ vm: vm(), policy: policy() });
+    renderCard(s);
+    expect((await screen.findByTestId('allowlist-text')).textContent).toBe(
+      'The VM can reach only these hosts, plus the model and sign-in hosts Claude needs.',
+    );
+    expect(screen.queryByTestId('allowlist-commands')).toBeNull();
+  });
+
+  it('unenforced: a warning pill, the server’s sentence and the two commands to run', async () => {
     const s = server({
       vm: vm(),
-      policy: policy(['github.com:443'], { applied: { state, lastError } }),
+      policy: policy(['github.com:443'], {
+        applied: { state: 'unenforced', lastError: UNENFORCED },
+      }),
     });
     renderCard(s);
     const box = await screen.findByTestId('allowlist');
-    expect(within(box).getByTestId('allowlist-state').getAttribute('data-state')).toBe(state);
-    expect(within(box).getByText(text)).toBeTruthy();
-    if (lastError === null) expect(within(box).queryByTestId('allowlist-apply-error')).toBeNull();
-    else expect(within(box).getByTestId('allowlist-apply-error').textContent).toBe(lastError);
+    expect(within(box).getByText('Saved, but not enforced.').className).toMatch(/warning/);
+    expect(within(box).getByTestId('allowlist-apply-error').textContent).toBe(UNENFORCED);
+    const commands = within(within(box).getByTestId('allowlist-commands'))
+      .getAllByText(/^sbx policy/)
+      .map((c) => c.textContent);
+    expect(commands).toEqual(['sbx policy reset', 'sbx policy init deny-all']);
   });
 
-  it('says there are no hosts when the list is empty', async () => {
+  it('says there are no hosts when the list is empty, and promises the model hosts only once applied', async () => {
     const s = server({ vm: vm(), policy: policy([]) });
     renderCard(s);
-    expect((await screen.findByTestId('allowlist-empty')).textContent).toContain(
-      'can reach only the model and sign-in hosts',
+    expect((await screen.findByTestId('allowlist-empty')).textContent).toBe(
+      'No hosts. The VM can reach only the model and sign-in hosts.',
     );
   });
+
+  it.each(['pending', 'no-vm', 'failed', 'unenforced'] as const)(
+    'an empty list in the %s state promises nothing yet',
+    async (state) => {
+      const s = server({
+        vm: vm(),
+        policy: policy([], { applied: { state, lastError: state === 'pending' ? null : 'Why.' } }),
+      });
+      renderCard(s);
+      const empty = (await screen.findByTestId('allowlist-empty')).textContent ?? '';
+      expect(empty).toBe(
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts.',
+      );
+    },
+  );
 
   it('adds a host checked with the egress schema: trimmed, lower case, once', async () => {
     const s = server({ vm: vm(), policy: policy(['github.com:443']) });
@@ -624,6 +698,7 @@ describe('Network allowlist', () => {
             version: 1,
             egress: { allowHosts: ['registry.npmjs.org:443', 'pypi.org:443'] },
           },
+          expectedSha256: HASH_A,
         },
       },
     ]);
@@ -634,6 +709,175 @@ describe('Network allowlist', () => {
     );
     expect(hostsOf()).toEqual(['registry.npmjs.org:443', 'pypi.org:443']);
     expect(screen.queryByText('You have unsaved changes.')).toBeNull();
+  });
+
+  describe('a draft and a stored policy that changes under it', () => {
+    const SERVER_ERROR = () =>
+      jsonResponse(500, { error: { code: 'internal', message: 'Disk full.', requestId: 'r' } });
+    const putBodies = (s: ReturnType<typeof server>) =>
+      s.calls
+        .filter((c) => c.method === 'PUT')
+        .map((c) => (c.body as { expectedSha256: string }).expectedSha256);
+
+    async function dirtyDraft() {
+      fireEvent.change(await screen.findByLabelText('Add a host'), {
+        target: { value: 'pypi.org:443' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+      expect(hostsOf()).toContain('pypi.org:443');
+    }
+
+    it('never overwrites a dirty draft when a refetch brings a new hash: asks, and Reload drops the draft', async () => {
+      const world: World = { vm: vm(), policy: policy(['github.com:443']) };
+      let puts = 0;
+      const s = server(world, {
+        [`PUT ${POLICY}`]: (body: unknown) => {
+          puts += 1;
+          if (puts === 1) {
+            // Another tab saves; this save fails for another reason, and the reread brings it in.
+            world.policy = policy(['github.com:443', 'other.example.org:443'], { sha256: HASH_B });
+            return SERVER_ERROR();
+          }
+          const next = (body as { policy: ProjectPolicyDto['policy'] }).policy;
+          world.policy = policy(next.egress.allowHosts, { sha256: HASH_C });
+          return jsonResponse(200, world.policy);
+        },
+      });
+      renderCard(s);
+      await dirtyDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      const notice = await screen.findByTestId('allowlist-changed');
+      expect(notice.textContent).toContain('This allowlist was changed elsewhere');
+      // The draft is still there.
+      expect(hostsOf()).toEqual(['github.com:443', 'pypi.org:443']);
+      expect(screen.getByRole('button', { name: 'Save allowlist' })).toBeTruthy();
+
+      fireEvent.click(within(notice).getByRole('button', { name: 'Reload' }));
+      expect(screen.queryByTestId('allowlist-changed')).toBeNull();
+      expect(hostsOf()).toEqual(['github.com:443', 'other.example.org:443']);
+      expect(screen.queryByText('You have unsaved changes.')).toBeNull();
+
+      // The next save is based on the reloaded policy.
+      fireEvent.click(screen.getByRole('button', { name: 'Remove github.com:443' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      await screen.findByRole('status');
+      expect(putBodies(s)).toEqual([HASH_A, HASH_B]);
+    });
+
+    it('Keep editing keeps the draft on its base, and saving it asks again with the server’s stored policy', async () => {
+      const world: World = { vm: vm(), policy: policy(['github.com:443']) };
+      let puts = 0;
+      const s = server(world, {
+        [`PUT ${POLICY}`]: () => {
+          puts += 1;
+          if (puts === 1) {
+            world.policy = policy(['github.com:443', 'other.example.org:443'], { sha256: HASH_B });
+            return SERVER_ERROR();
+          }
+          // The stored policy the 409 carries is newer than what this page has read.
+          return jsonResponse(409, {
+            error: { code: 'policy_changed', message: 'server wording', requestId: 'r' },
+            current: policy(['from-the-409.example.org:443'], { sha256: HASH_C }),
+          });
+        },
+      });
+      renderCard(s);
+      await dirtyDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      fireEvent.click(
+        within(await screen.findByTestId('allowlist-changed')).getByRole('button', {
+          name: 'Keep editing',
+        }),
+      );
+      expect(screen.queryByTestId('allowlist-changed')).toBeNull();
+      expect(hostsOf()).toEqual(['github.com:443', 'pypi.org:443']);
+
+      // Saving again sends the draft's own base, not the hash the page has since read.
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      const again = await screen.findByTestId('allowlist-changed');
+      expect(putBodies(s)).toEqual([HASH_A, HASH_A]);
+      expect(hostsOf()).toEqual(['github.com:443', 'pypi.org:443']);
+      fireEvent.click(within(again).getByRole('button', { name: 'Reload' }));
+      expect(hostsOf()).toEqual(['from-the-409.example.org:443']);
+    });
+
+    it('a choice to keep editing is not asked again when the reread brings the same stored policy', async () => {
+      const world: World = { vm: vm(), policy: policy(['github.com:443']) };
+      const reread = gate();
+      let hold = false;
+      const s = server(world, {
+        [POLICY]: async () => {
+          if (hold) await reread.open;
+          return jsonResponse(200, world.policy);
+        },
+        [`PUT ${POLICY}`]: () => {
+          // The 409 answers first; the reread of the same stored policy is still on its way.
+          hold = true;
+          world.policy = policy([], { sha256: HASH_B });
+          return jsonResponse(409, {
+            error: { code: 'policy_changed', message: 'server wording', requestId: 'r' },
+            current: world.policy,
+          });
+        },
+      });
+      renderCard(s);
+      await dirtyDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      fireEvent.click(
+        within(await screen.findByTestId('allowlist-changed')).getByRole('button', {
+          name: 'Keep editing',
+        }),
+      );
+      expect(screen.queryByTestId('allowlist-changed')).toBeNull();
+      reread.release();
+      await waitFor(() =>
+        expect(screen.getByTestId('allowlist-sha').textContent).toBe(HASH_B.slice(0, 7)),
+      );
+      expect(screen.queryByTestId('allowlist-changed')).toBeNull();
+      expect(hostsOf()).toEqual(['github.com:443', 'pypi.org:443']);
+    });
+
+    it('a 409 policy_changed keeps the draft even when the reread brings a new hash', async () => {
+      const world: World = { vm: vm(), policy: policy(['github.com:443']) };
+      const s = server(world, {
+        [`PUT ${POLICY}`]: () => {
+          // A concurrent tightening landed: the reread brings its hash, and so does the 409.
+          world.policy = policy([], { sha256: HASH_B });
+          return jsonResponse(409, {
+            error: { code: 'policy_changed', message: 'server wording', requestId: 'r' },
+            current: world.policy,
+          });
+        },
+      });
+      renderCard(s);
+      await dirtyDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      await screen.findByTestId('allowlist-changed');
+      await waitFor(() =>
+        expect(screen.getByTestId('allowlist-sha').textContent).toBe(HASH_B.slice(0, 7)),
+      );
+      // The reread did not replace the draft, and the question is still there.
+      expect(hostsOf()).toEqual(['github.com:443', 'pypi.org:443']);
+      expect(screen.getByTestId('allowlist-changed')).toBeTruthy();
+      expect(screen.getByText('You have unsaved changes.')).toBeTruthy();
+    });
+
+    it('a clean draft follows a change from elsewhere without asking', async () => {
+      const world: World = { vm: vm(), policy: policy(['github.com:443']) };
+      const s = server(world, {
+        [`PUT ${POLICY}`]: (body: unknown) => {
+          const next = (body as { policy: ProjectPolicyDto['policy'] }).policy;
+          // Another tab saved once more right after this one.
+          world.policy = policy(['elsewhere.example.org:443'], { sha256: HASH_C });
+          return jsonResponse(200, policy(next.egress.allowHosts, { sha256: HASH_B }));
+        },
+      });
+      renderCard(s);
+      await dirtyDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Save allowlist' }));
+      await waitFor(() => expect(hostsOf()).toEqual(['elsewhere.example.org:443']));
+      expect(screen.queryByTestId('allowlist-changed')).toBeNull();
+    });
   });
 
   it('says only removing is possible while a run is active, and keeps the draft', async () => {

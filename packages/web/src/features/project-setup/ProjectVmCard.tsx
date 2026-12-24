@@ -62,6 +62,8 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 /** No VM yet: where agents run, what a VM is, the memory field and Create VM. */
 function NoVm({ projectId, vm }: { projectId: string; vm: ProjectVmDto }) {
   const actions = useProjectVmActions(projectId);
+  // The network sentence is said only when the allowlist exists here (the policy routes answer).
+  const hasPolicy = useApiQuery(projectVmPaths.policy(projectId), projectVmSchemas.policy).data;
   const [memory, setMemory] = useState(DEFAULT_MEMORY_TEXT);
   const [problem, setProblem] = useState<string | null>(null);
   const memoryId = useId();
@@ -88,6 +90,11 @@ function NoVm({ projectId, vm }: { projectId: string; vm: ProjectVmDto }) {
         <p className="text-dim">{C.host.text}</p>
       </div>
       <p className="text-dim">{C.whatIsAVm}</p>
+      {hasPolicy !== undefined ? (
+        <p className="text-dim" data-testid="vm-network-note">
+          {C.networkNote}
+        </p>
+      ) : null}
       {blocked ? (
         <p role="status" className={alertClass} data-testid="vm-sbx-problem">
           <AlertIcon size={16} className="mt-0.5 shrink-0" />

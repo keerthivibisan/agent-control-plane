@@ -4832,7 +4832,10 @@ export const PROJECT_VM_COPY = {
   /** The server has no project VMs (a version before ADR-0043). */
   noVms: 'This version of the app has no project VMs, so agents always run on this computer.',
   whatIsAVm:
-    'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and its network is closed except for the hosts on the allowlist below. Once it exists, every agent of this project runs in it.',
+    'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and once it exists, every agent of this project runs in it.',
+  /** Shown with the Create explanation only when the server has the policy routes. */
+  networkNote:
+    'The network allowlist below is saved with the project. It limits the VM’s network only while this computer’s Docker Sandboxes network policy is deny-all; until then the VM can reach whatever that policy allows.',
   host: {
     headline: 'On this computer',
     text: 'This project has no VM, so its agents run on this computer.',
@@ -4898,10 +4901,26 @@ export const PROJECT_VM_COPY = {
   },
   allowlist: {
     title: 'Network allowlist',
-    text: 'The VM’s network is closed. Besides the model and sign-in hosts Claude needs, it can reach only the hosts below.',
+    /** What the list means, by how it stands: "allowed" is claimed only once it is applied. */
+    text: {
+      applied: 'The VM can reach only these hosts, plus the model and sign-in hosts Claude needs.',
+      unenforced:
+        'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows.',
+      pending:
+        'This list is saved, but it is not enforced yet. It is added to the VM when the VM is created or started, and before an agent starts.',
+      failed: 'This list is saved, but the VM did not take it, so it is not enforced.',
+      'no-vm':
+        'This list is saved, but it is not enforced: this project has no VM yet. It is added when a VM is created, and only if this computer’s Docker Sandboxes network policy is deny-all.',
+    },
+    commandsIntro: 'To enforce it, run these two commands in a terminal on this computer:',
+    commands: ['sbx policy reset', 'sbx policy init deny-all'],
     unavailable: 'This version of the app has no network allowlist to edit yet.',
     loadFailed: 'The allowlist could not be read.',
-    empty: 'No hosts. The VM can reach only the model and sign-in hosts.',
+    empty: {
+      applied: 'No hosts. The VM can reach only the model and sign-in hosts.',
+      other:
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts.',
+    },
     listLabel: 'Allowed hosts',
     addLabel: 'Add a host',
     addPlaceholder: 'registry.npmjs.org:443',
@@ -4922,9 +4941,17 @@ export const PROJECT_VM_COPY = {
     notSaved: 'Not saved yet',
     apply: {
       applied: 'Applied to the VM.',
-      pending: 'Saved. The VM gets it the next time it is created or started.',
+      pending: 'Saved, not applied yet.',
       failed: 'The VM did not take the allowlist.',
-      'no-vm': 'This project has no VM yet. The allowlist applies when one is created.',
+      'no-vm': 'Saved. This project has no VM yet.',
+      unenforced: 'Saved, but not enforced.',
+    },
+    /** Another editor saved while this draft was open (or a save was refused as stale). */
+    changed: {
+      title: 'This allowlist was changed elsewhere',
+      text: 'A different list was saved while you were editing. Reload to drop your changes and start from the saved list, or keep editing: saving then asks again.',
+      reload: 'Reload',
+      keep: 'Keep editing',
     },
     applyLabel: 'State',
   },

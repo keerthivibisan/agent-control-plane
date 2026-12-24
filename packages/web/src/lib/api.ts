@@ -42,6 +42,7 @@ import {
   ContextCandidateDtoSchema,
   CreateRepoProjectRequestSchema,
   HarnessStatusDtoSchema,
+  PolicyChangedDtoSchema,
   ProjectAgentSetupDtoSchema,
   ProjectPolicyDtoSchema,
   ProjectRemovalPreviewDtoSchema,
@@ -50,6 +51,7 @@ import {
   CreateProjectVmRequestSchema,
   UpdateProjectSetupRequestSchema,
 } from '@acp/core/api';
+import type { ProjectPolicyDto } from '@acp/core/api';
 // Ticket page (Phase 4, P4-G). `CheckRunDtoSchema` and `TicketDetailDtoSchema` are imported above.
 import {
   PlanDecisionRequestSchema,
@@ -155,6 +157,8 @@ export class ApiError extends Error {
   readonly code: string | null;
   readonly requestId: string | null;
   readonly issues: readonly ApiIssue[];
+  /** The parsed JSON body of an error answer, when it had one (a 409 can carry state). */
+  readonly body: unknown;
 
   constructor(init: {
     kind: ApiErrorKind;
@@ -164,6 +168,7 @@ export class ApiError extends Error {
     code?: string | null;
     requestId?: string | null;
     issues?: readonly ApiIssue[];
+    body?: unknown;
   }) {
     super(init.message);
     this.name = 'ApiError';
@@ -173,6 +178,7 @@ export class ApiError extends Error {
     this.code = init.code ?? null;
     this.requestId = init.requestId ?? null;
     this.issues = init.issues ?? [];
+    this.body = init.body ?? null;
   }
 }
 
@@ -304,7 +310,15 @@ export function createApiClient(fetchImpl: FetchLike = (i, init) => fetch(i, ini
       const parsedError = json.ok ? ErrorDtoSchema.safeParse(json.value) : null;
       if (parsedError?.success) {
         const { code, message, requestId } = parsedError.data.error;
-        throw new ApiError({ kind: 'http', path, status: res.status, code, message, requestId });
+        throw new ApiError({
+          kind: 'http',
+          path,
+          status: res.status,
+          code,
+          message,
+          requestId,
+          body: json.ok ? json.value : null,
+        });
       }
       // The dev proxy marks a refused connection; a bare 502/503/504 also means nothing answered.
       if (res.headers.get(PROXY_ERROR_HEADER) !== null || [502, 503, 504].includes(res.status)) {
@@ -1732,7 +1746,43 @@ export async function removeProjectVm(client: ApiClient, projectId: string) {
   }
 }
 
-/** Saves the project's policy; 409 `policy_widening_during_run` while a run is active. */
+/**
+ * The stored policy a `409 policy_changed` carries (another editor saved first), or null when
+ * `error` is anything else. The body is checked against core's `PolicyChangedDtoSchema`.
+ */
+export function policyConflict(error: ApiError | null): ProjectPolicyDto | null {
+  if (error === null || error.kind !== 'http' || error.code !== 'policy_changed') return null;
+  const parsed = PolicyChangedDtoSchema.safeParse(error.body);
+  return parsed.success ? parsed.data.current : null;
+}
+
+/** What a policy save came to: stored, or refused because the stored policy is not the base. */
+export type PolicySave =
+  { kind: 'saved'; policy: ProjectPolicyDto } | { kind: 'changed'; current: ProjectPolicyDto };
+
+/**
+ * `putProjectPolicy`, with a `409 policy_changed` answered as a value (`kind: 'changed'`, the
+ * stored policy in `current`) and not thrown; any other failure still throws.
+ */
+export async function saveProjectPolicy(
+  client: ApiClient,
+  projectId: string,
+  input: PutProjectPolicyRequest,
+): Promise<PolicySave> {
+  try {
+    return { kind: 'saved', policy: await putProjectPolicy(client, projectId, input) };
+  } catch (e) {
+    const current = e instanceof ApiError ? policyConflict(e) : null;
+    if (current !== null) return { kind: 'changed', current };
+    throw e;
+  }
+}
+
+/**
+ * Saves the project's policy. `expectedSha256` is the hash the draft is based on: when the stored
+ * policy has another, the answer is 409 `policy_changed` with the stored policy (`policyConflict`).
+ * 409 `policy_widening_during_run` while a run is active.
+ */
 export function putProjectPolicy(
   client: ApiClient,
   projectId: string,

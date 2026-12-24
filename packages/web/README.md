@@ -67,7 +67,12 @@ main-check runs, so a create survives leaving the page; while an action runs, or
 `busy`, the page reads the VM again every two seconds. The 409 refusals (`vm_in_use`,
 `project_busy`, `vm_busy`) are shown in plain words. `NetworkAllowlist.tsx` edits the egress
 allowlist (`GET` and `PUT …/policy`), checking each host with core's `EgressHostSchema`; a 404 from
-a server without those routes hides it with a note. `AgentTree` marks an agent whose `runsIn` is
+a server without those routes hides it with a note. It says the VM can reach only the listed
+hosts only while the state is `applied`; otherwise it says the list is saved and not enforced
+(`unenforced` shows the server's sentence and the two `sbx policy` commands). A save sends the
+hash the draft is based on; a stored policy that changes under a draft with edits is never
+applied over it (Reload or Keep editing), and a `409 policy_changed` shows the server's stored
+policy. `AgentTree` marks an agent whose `runsIn` is
 `vm` with a "VM" badge.
 
 **Shell.** ⌘K (Ctrl+K) opens the command palette (`features/palette`): jump to a project, a page or

@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, createApiClient, paths, schemas, withQuery } from '../../src/lib/api';
+import {
+  ApiError,
+  createApiClient,
+  paths,
+  policyConflict,
+  projectVmPaths,
+  saveProjectPolicy,
+  schemas,
+  withQuery,
+} from '../../src/lib/api';
 import { PROXY_ERROR_HEADER } from '../../src/lib/constants';
 import { overview } from '../fixtures/dto';
+import { HASH_A, HASH_B, policy } from '../fixtures/project-vm';
 import { fakeServer, jsonResponse } from '../helpers';
 
 async function rejection(p: Promise<unknown>): Promise<ApiError> {
@@ -153,5 +163,64 @@ describe('api client: DELETE answered by a JSON body (ADR-0043)', () => {
     expect(
       await rejection(createApiClient(server.fetch).deleteJson('/api/x', schema)),
     ).toMatchObject({ kind: 'http', status: 409, code: 'project_busy' });
+  });
+});
+
+describe('the project policy save (ADR-0043 §7)', () => {
+  const PATH = projectVmPaths.policy('p1');
+  const input = (expectedSha256 = HASH_A) => ({
+    policy: { version: 1 as const, egress: { allowHosts: ['github.com:443'] } },
+    expectedSha256,
+  });
+  const route = (body: unknown, status = 409) => ({
+    '/api/control/token': { token: 'c'.repeat(64) },
+    [`PUT ${PATH}`]: jsonResponse(status, body),
+  });
+  const changed = (current: unknown) => ({
+    error: { code: 'policy_changed', message: 'x', requestId: 'r' },
+    current,
+  });
+
+  it('keeps the JSON body of an error answer on the ApiError', async () => {
+    const body = changed(policy());
+    const server = fakeServer({ '/api/x': jsonResponse(409, body) });
+    const e = await rejection(createApiClient(server.fetch).get('/api/x', schemas.overview));
+    expect(e.body).toEqual(body);
+    // No body to keep: null.
+    const bare = fakeServer({ '/api/x': jsonResponse(500, 'plain') });
+    expect(
+      (await rejection(createApiClient(bare.fetch).get('/api/x', schemas.overview))).body,
+    ).toBe(null);
+  });
+
+  it('sends the expected hash, and answers a stale one as a value with the stored policy', async () => {
+    const stored = policy(['other.example.org'], { sha256: HASH_B });
+    const server = fakeServer(route(changed(stored)));
+    const got = await saveProjectPolicy(createApiClient(server.fetch), 'p1', input());
+    expect(got).toEqual({ kind: 'changed', current: stored });
+    expect(server.calls.find((c) => c.method === 'PUT')?.body).toEqual(input());
+  });
+
+  it('answers a stored save as a value', async () => {
+    const saved = policy(['github.com:443'], { sha256: HASH_B });
+    const server = fakeServer(route(saved, 200));
+    expect(await saveProjectPolicy(createApiClient(server.fetch), 'p1', input())).toEqual({
+      kind: 'saved',
+      policy: saved,
+    });
+  });
+
+  it('still throws any other refusal, and a policy_changed without a stored policy', async () => {
+    for (const body of [
+      { error: { code: 'policy_widening_during_run', message: 'x', requestId: 'r' } },
+      changed(undefined),
+      changed({ nonsense: true }),
+    ]) {
+      const server = fakeServer(route(body));
+      expect(
+        (await rejection(saveProjectPolicy(createApiClient(server.fetch), 'p1', input()))).status,
+      ).toBe(409);
+    }
+    expect(policyConflict(null)).toBeNull();
   });
 });
