@@ -75,6 +75,9 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
 - `routes/project-vm.ts`: `GET /api/projects/:id/vm` and `POST` (create, 201), `POST .../start`,
   `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
   proposed; see "Project VMs" below).
+- `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
+  policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
+  mode too (it only stores).
 - `routes/workflow.ts`, `routes/skills.ts`, `routes/agents.ts`, `routes/tokens.ts`: project
   workflows and graphs, skills, agent files, and token usage.
 
@@ -103,6 +106,20 @@ sure the VM runs, hands out a per-agent VM spec and stops an agent's process.
 - `sbx` output is never logged or stored: logs carry project ids, failure kinds and counts.
 - A create or start is refused with `409 vm_in_use` while another project's running VM has agents
   (`inUse`, wired in `bootstrap.ts` to the control service and the assistant); nothing is stopped.
+
+### The project policy (ADR-0043 §7, proposed)
+
+`vm/project-policy-service.ts` stores and reports the project's policy (version 1: the egress
+allowlist; the default is package registries and GitHub, never written until the owner saves).
+**It does not apply the policy to a VM.** `sbx` 0.56.0 cannot restrict one sandbox to an allowlist
+under the owner's global policy (a sandbox deny beats every allow; a sandbox rule can only narrow),
+so a project with a VM reports `applied: { state: 'failed', lastError: 'This policy is saved but
+not applied…' }` and a project without one `'no-vm'`. No agent start is refused because of it, and
+runs do not record the hash. A `PUT` that adds a host while an agent of the project runs or starts
+(`controlService.vmInUse` or the assistant's) is refused with `409 policy_widening_during_run`.
+Evidence and the caveats of `sbx policy`: docs/security.md, "VM network". The opt-in test
+`tests/vm/policy.real.test.ts` (`ACP_SANDBOX_TESTS=1`, one throwaway `acp-p-policytest-*` VM, only
+sandbox-scoped rules) pins the `sbx` behaviour that decided this.
 
 ### Agents in the VM
 

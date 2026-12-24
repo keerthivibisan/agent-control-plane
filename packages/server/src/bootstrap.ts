@@ -58,6 +58,7 @@ import {
 } from './workspace/index.js';
 import { createSbxClient } from './vm/sbx-client.js';
 import { createVmStartupSweep } from './vm/startup-sweep.js';
+import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -533,6 +534,14 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
   });
 
+  // ADR-0043 §7 (proposed): the saved policy. Stored in demo mode too; no VM is touched.
+  const projectPolicy = createProjectPolicyService({
+    repo: workspaceRepos.projectPolicy,
+    projectExists: (projectId) => repos.projects.getById(projectId) !== undefined,
+    hasVm: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+    runActive: (projectId) => controlService.vmInUse(projectId) || assistant.vmInUse(projectId),
+  });
+
   const app = createApp({
     config,
     logger,
@@ -557,6 +566,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(controlService.enabled && { assistant }),
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
+    projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();
