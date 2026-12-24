@@ -9,6 +9,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Git broker for agents in a project VM, host side** (ADR-0043, proposed). Contracts in
+  `@acp/core` and a read-only service in the server answer status, diff, log and show for an
+  agent's workspace and ticket from the host's own records, with bounded output, no change to the
+  repository and no program a tree names. It is not exposed to agents yet, so nothing changes for
+  a run today.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

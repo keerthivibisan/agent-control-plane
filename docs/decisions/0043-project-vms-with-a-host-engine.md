@@ -179,8 +179,31 @@ measured `sbx` v0.56.0. It found the following:
   other projects.
 - Inside one project, a root shell can read and change every ticket's files. Tickets of one
   project are not isolated from each other.
-- Agents have no native git with authority. A broker gives them status and diff, or a `--clone`
-  scratch repository; this is still to be decided.
+- Agents have no native git with authority. **Decided (owner, 2026-12-24): broker tools only, no
+  scratch clone, and agents cannot commit.**
+  - The host answers four read-only questions: `git_status`, `git_diff`, `git_log` and `git_show`.
+    There is no commit, branch, staging, fetch, push or free-form git tool.
+  - A scratch clone is not built. An agent is root in its VM and can commit in and rewrite a clone
+    at will, so nothing in it could be trusted, and its commits are never imported as delivery
+    objects.
+  - The host keeps sealing finished work into app-attributed commits as before, lead-requested
+    helper-to-ticket integration keeps its gates and compare-and-swap, and the final merge of the
+    ticket into its target stays the owner's click.
+  - What the broker may show comes from the host's own records: a view (the agent's workspace, or
+    the commits of a ticket) and the commits recorded for it (the run's start, the workspace head,
+    the ticket tip, the target). A commit id from an agent is accepted only if it is one of those
+    or is reachable from one. A well-formed hash alone grants nothing.
+  - Tree reads (status, and a diff of the files in the tree) use the host-only snapshot of section
+    6, never start a VM, refuse when the VM is stopped, is no longer the generation the caller
+    started in, or when the tree is marked behind its branch, and never change the repository: git
+    works through a temporary index made from the pinned head and an object folder of its own in
+    front of the repository's. No hook, fsmonitor, external diff, textconv or filter runs. History
+    and commit diffs read the repository's objects and need no VM.
+  - Output is bounded (32 KiB per patch or file, 50 log entries, 200 files per page) and says when
+    it was cut. Nothing read is stored or logged.
+  - **[implemented]** the contracts (`@acp/core`), the read-only service and the manager's
+    `inspect` (`@acp/server`). **[planned]** exposing the tools to agents by role, and the
+    adversarial tests for that wiring.
 - ADR-0042's per-agent runtime, argv builder and image are not merged. Its adapter spawn hook and
   confined transcript roots are not used: a VM agent's transcripts are never read on the host.
 - To revisit:
