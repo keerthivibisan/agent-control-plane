@@ -37,8 +37,10 @@ import {
   type ProjectRemovalDeps,
 } from '../../src/projects/removal.js';
 import { createFakeManagedAdapter, type FakeAdapterOptions } from '../control/fake-adapter.js';
+import type { FakeVmRuntime } from '../control/vm-helpers.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
+import { emulatedVm } from '../workspace/vm-reach.js';
 
 /**
  * The full app with the Phase 4 board wired as `startServer` wires it: a temp-file database, the
@@ -104,6 +106,13 @@ export interface BoardSetupOptions {
   control?: Partial<ControlServiceDeps>;
   /** ADR-0036: the assistant and code map the project removal service stops first. */
   removal?: Pick<ProjectRemovalDeps, 'assistant' | 'codeMap'>;
+  /**
+   * ADR-0043: a fake VM runtime. The control service and its workspace manager then see the
+   * projects the test gives a VM (`enableVm`); the fake Claude adapter can run in a VM unless
+   * `claudeProjectVm` is false (a provider without the capability).
+   */
+  vm?: FakeVmRuntime;
+  claudeProjectVm?: boolean;
 }
 
 export async function setupBoard(options: BoardSetupOptions = {}) {
@@ -129,7 +138,10 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     gitCalls.push({ args, cwd: runOptions.cwd });
     return realGit(args, runOptions);
   };
-  const fake = createFakeManagedAdapter();
+  const vm = options.vm;
+  const fake = createFakeManagedAdapter(
+    vm !== undefined && options.claudeProjectVm !== false ? { projectVm: true } : {},
+  );
   const codex =
     options.codex === undefined
       ? undefined
@@ -139,7 +151,17 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
   const hooks: ControlWorkspaceHooks = {};
   // The owner's home is a temp directory, so the real ~/.claude is never listed or copied.
   const homeDir = tempDir('acp-board-home-');
-  const workspaces = createWorkspaceManager({ dataDir, git });
+  // ADR-0043 §6: the VM side of the VM folder, emulated on the host (tests/workspace/vm-reach.ts).
+  const vmReach = vm === undefined ? undefined : emulatedVm(vm.projectRootOf);
+  const workspaces = createWorkspaceManager({
+    dataDir,
+    git,
+    ...(vm !== undefined && { projectRootOf: vm.projectRootOf, vmReach }),
+    // ADR-0043: the same gate the app gives the manager's start-up cleanup of VM folders.
+    ...(options.control?.vmSweep !== undefined && {
+      vmSweepable: (projectId: string) => options.control?.vmSweep?.sweepable(projectId) === true,
+    }),
+  });
   const control = createControlService({
     db,
     repos,
@@ -152,6 +174,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
       base.pipeline.ingestEvents(events);
     },
     workspaces,
+    ...(vm !== undefined && { vmRuntime: vm, projectRootOf: vm.projectRootOf, vmReach }),
     git,
     dataDir,
     enabled: options.enabled ?? true,
@@ -185,6 +208,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     harness,
     publish: base.publish,
     logger,
+    ...(vm !== undefined && { usesVm: (id: string) => vm.projectRootOf(id) !== undefined }),
   });
   open.push({ control, checks });
   const board = createBoardService({
@@ -317,6 +341,14 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     clock,
     token,
     workspace,
+    workspaces,
+    /** ADR-0043 §6: the emulated VM side of the VM folder (undefined without a VM runtime). */
+    vmReach,
+    /** ADR-0043: gives the project a VM (its folder); returns the folder. */
+    enableVm: (): string => {
+      if (vm === undefined) throw new Error('setupBoard was called without a VM runtime');
+      return vm.enable(project.id, dataDir);
+    },
     send,
     post,
     get,

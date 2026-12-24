@@ -91,11 +91,11 @@ export function spyingGit(): { git: GitRunner; calls: ExecCall[] } {
   const calls: ExecCall[] = [];
   const execFile: ExecFileFn = (file, args, options, callback) => {
     calls.push({ file, args: [...args], options });
-    execFileReal(file, args, options, callback);
+    // The child is returned so `input` reaches its stdin (`check-attr --stdin`).
+    return execFileReal(file, args, options, callback);
   };
   return { git: createGitRunner({ execFile, env: GIT_TEST_ENV }), calls };
 }
 
-const execFileReal: ExecFileFn = (file, args, options, callback) => {
+const execFileReal: ExecFileFn = (file, args, options, callback) =>
   execFile(file, args, options, callback);
-};

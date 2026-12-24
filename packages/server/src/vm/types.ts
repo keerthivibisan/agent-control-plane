@@ -1,10 +1,24 @@
-import type { ProjectVmSettings, SbxSandbox } from '@acp/core';
+import type { AgentVmSpec, ProjectVmSettings, SbxSandbox } from '@acp/core';
+import type { VmSpawner } from '@acp/adapter-claude-code';
 import type { ProjectVmDto } from '@acp/core/api';
 
 /**
  * ADR-0043 (proposed): the contracts between the `sbx` client and the project VM service. The
  * client runs `sbx` (argument arrays from `@acp/core`, no shell); the service decides when.
  */
+
+/**
+ * ADR-0043 phase 2b: the answer when the project's VM appeared or went while an agent (or the
+ * assistant's chat) was starting; the start is refused, never run on the host.
+ */
+export const VM_CHANGED_REASON = "The project's VM changed while the agent was starting.";
+
+/**
+ * ADR-0043: an agent of the project was not confirmed stopped. Its hold on the VM and its checkout
+ * stay, the VM is stopped again on every sweep, and no agent of the project starts until then.
+ */
+export const STOP_UNCONFIRMED_REASON =
+  'An earlier agent of this project did not stop; ACP is stopping the VM.';
 
 export type SbxAvailability = { ok: true; version: string } | { ok: false; reason: string };
 
@@ -60,4 +74,100 @@ export interface ProjectVmService {
    * with the record read again. Never throws; logs counts only.
    */
   reconcile(): Promise<{ removed: number }>;
+  /**
+   * ADR-0043 phase 2b: before an agent starts. The project's VM must have a record; a stopped VM
+   * is started (stopping any other running project VM first, under the same busy lock as
+   * `start`). Never creates a VM. `{ ok: false }` with the app's own sentence when there is no VM,
+   * it is busy, or it cannot be started.
+   *
+   * One machine-wide lock covers this call and every switch of VMs (`create` and `start` stopping
+   * the others), so a VM is never stopped between the answer here and the agent that asked.
+   * `{ ok: true }` carries a lease: until `release` is called (idempotent), the project counts as
+   * in use and no other project's switch stops its VM (`vm_in_use`). The caller releases it once
+   * the agent is registered as running (its own in-use answer takes over). A lease nobody
+   * releases expires after two minutes.
+   */
+  ensureRunning(
+    projectId: string,
+  ): Promise<{ ok: true; name: string; release: () => void } | { ok: false; reason: string }>;
+  /**
+   * ADR-0043 phase 2b: stops the project's VM because an agent in it did not stop when asked
+   * (`sbx stop`, trusted: nothing in the VM is). Waits for an action in flight, ignores whether
+   * agents run (that is the point), keeps the reason in the VM's `lastError`. True when the VM is
+   * stopped or gone afterwards. Never throws.
+   */
+  forceStop(projectId: string): Promise<boolean>;
+  /** Whether the project's VM is being created now: its agents must not start on the host. */
+  creating(projectId: string): boolean;
+}
+
+/**
+ * ADR-0043 §6: how the host reaches a project's VM folder without following a path into it while
+ * the VM may run. `useVm` reads the VM's state from sbx under the machine-wide lock of VM
+ * switching: a running VM gets `running(name)` (with a lease, so no other project's switch stops
+ * it meanwhile; the work happens inside the VM over `sbx exec`); a stopped or absent VM gets
+ * `stopped()`, run while the lock is held, so the VM cannot start until it is done (the host may
+ * then act on the folder itself). Any other state, or sbx not answering, throws an `HttpError`.
+ */
+export interface VmExecLock {
+  /**
+   * Runs `run` while the machine-wide lock of VM switching is held, with the VM's state read from
+   * sbx under it (`unknown`: sbx did not answer, or a state that is neither running nor stopped)
+   * and its generation (bumped by every start, stop, create and removal the app asks for).
+   * Nothing the app does starts or stops a VM until `run` is done. Not re-entrant.
+   */
+  withExecLock<T>(
+    projectId: string,
+    run: (vm: {
+      name: string;
+      state: 'running' | 'down' | 'unknown';
+      generation: number;
+    }) => Promise<T>,
+  ): Promise<T>;
+}
+
+export interface VmFolderAccess {
+  useVm<T>(
+    projectId: string,
+    ops: { running: (name: string) => Promise<T>; stopped: () => Promise<T> },
+  ): Promise<T>;
+}
+
+/**
+ * ADR-0043 phase 2b: runs a project's agents inside its VM. `prepare` before each agent (the VM
+ * running, the agent's config folder made with the placeholder credential); `spawn` is the
+ * adapter's `VmSpawner`; `stop` kills the agent's process group inside the VM.
+ */
+export interface VmAgentRuntime {
+  /**
+   * `ok: true`: the VM is running and the agent turn's own identity is made: `vm.agentRunId` is
+   * `<agentRunId>-<turn nonce>`, so every turn has its own process-group file in the VM, while
+   * `vm.configDir` stays the agent's own (a resumed session needs its transcripts). `release`
+   * ends the lease the service holds for the start (idempotent): call it once the agent is
+   * registered as holding the VM, or at once when it will not start.
+   */
+  prepare(input: {
+    projectId: string;
+    agentRunId: string;
+  }): Promise<{ ok: true; vm: AgentVmSpec; release: () => void } | { ok: false; reason: string }>;
+  spawn: VmSpawner;
+  /**
+   * Ends the turn's agent inside the VM and says whether it is gone: TERM, a grace period, KILL,
+   * a second grace period, and then (only when the `sbx exec` client of the agent is still alive,
+   * which the agent cannot fake) `sbx stop` of the whole VM. `stopped` is true when the client
+   * has exited or the VM is stopped or gone. Never throws.
+   */
+  stop(vm: AgentVmSpec): Promise<{ stopped: boolean }>;
+  /**
+   * ADR-0043: whether a turn of the project (a run's agent or the assistant) was not confirmed
+   * stopped. `prepare` refuses the project's agents meanwhile (`STOP_UNCONFIRMED_REASON`).
+   */
+  stopUnconfirmed(projectId: string): boolean;
+  /** Asks again, for every turn not confirmed stopped; a retry ends in `sbx stop` of the VM. */
+  retryUnconfirmed(): void;
+  /**
+   * Whether the project runs its agents in a VM: it has a `project_vm` record, or one is being
+   * created (an agent that starts meanwhile is refused, never run on the host).
+   */
+  usesVm(projectId: string): boolean;
 }

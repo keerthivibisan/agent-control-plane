@@ -15,7 +15,9 @@ import {
   parseSkillFile,
   reducedSkill,
 } from '../../src/workflow/skills-plugin.js';
+import { createVmLayout } from '../../src/workspace/index.js';
 import { tempDir } from '../workspace/helpers.js';
+import { emulatedVm } from '../workspace/vm-reach.js';
 
 const RUN = 'run-1';
 
@@ -153,5 +155,100 @@ describe('createSkillsPlugins (ADR-0019 §4)', () => {
     await expect(
       plugins.build({ runId: '../x', projectRoot: root, skills: ['good'] }),
     ).rejects.toThrow(/unsafe run id/);
+  });
+});
+
+describe('createSkillsPlugins into a target folder (ADR-0043)', () => {
+  function vmTarget() {
+    const dataDir = tempDir('acp-plugin-data-');
+    const folder = join(dataDir, 'projects', 'proj-a');
+    mkdirSync(join(folder, 'runs', RUN), { recursive: true });
+    const vm = emulatedVm(() => folder);
+    const layout = createVmLayout({
+      dataDir,
+      projectRootOf: () => folder,
+      exec: vm.exec,
+      argv: vm.argv,
+    });
+    const dir = join(folder, 'runs', RUN);
+    return { dataDir, folder, dir, layout, vm };
+  }
+
+  it('builds the plugin in a host-only stage folder and places it from inside the VM in a new folder', async () => {
+    const project = tempDir('acp-plugin-project-');
+    skill(
+      project,
+      'lint',
+      '---\nname: lint\ndescription: Lint it.\nallowed-tools: Bash\n---\nSteps.\n',
+    );
+    const { dataDir, dir, layout, vm } = vmTarget();
+    const staged: string[] = [];
+    const plugins = createSkillsPlugins({ dataDir });
+    const into = {
+      dir,
+      stage: async () => {
+        const s = await layout.stage();
+        staged.push(s);
+        return s;
+      },
+      place: (from: string, parent: string, name: string) => layout.place(from, parent, name),
+    };
+    const built = await plugins.build({
+      runId: RUN,
+      projectRoot: project,
+      skills: ['lint', 'missing'],
+      into,
+    });
+    expect(built.skills).toEqual(['lint']);
+    expect(built.refused).toEqual(['missing']);
+    expect(built.path).toMatch(new RegExp(`^${dir}/skills-plugin-[0-9a-f-]{36}$`));
+    expect(
+      JSON.parse(readFileSync(join(built.path, '.claude-plugin', 'plugin.json'), 'utf8')),
+    ).toEqual({ name: 'acp-skills' });
+    const text = readFileSync(join(built.path, 'skills', 'lint', 'SKILL.md'), 'utf8');
+    expect(text).toContain('description: "Lint it."');
+    expect(text).not.toContain('allowed-tools');
+    // ADR-0043 §6: one in-VM place command naming the new folder; the VM was made to run.
+    expect(vm.commands).toHaveLength(1);
+    expect(vm.commands[0]?.slice(0, 5)).toEqual([
+      '--no-input',
+      'exec',
+      '-i',
+      'acp-p-proj-a',
+      'bash',
+    ]);
+    expect(vm.commands[0]?.slice(-3)).toEqual(['acp-place', dir, built.path]);
+    expect(vm.starts).toBe(1);
+    // Written outside the project folder, and the stage folder is gone afterwards.
+    expect(staged).toHaveLength(1);
+    expect(staged[0]?.startsWith(join(dataDir, 'vm-staging'))).toBe(true);
+    expect(existsSync(staged[0] ?? '')).toBe(false);
+    // A second build (another agent) gets its own folder; the first is untouched.
+    const again = await plugins.build({ runId: RUN, projectRoot: project, skills: ['lint'], into });
+    expect(again.path).not.toBe(built.path);
+    expect(existsSync(join(built.path, 'skills', 'lint', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(dataDir, 'runs'))).toBe(false);
+  });
+
+  it('refuses when the VM refuses the new folder, and removes the stage', async () => {
+    const project = tempDir('acp-plugin-project-');
+    skill(project, 'lint', '---\ndescription: x\n---\n');
+    const { dataDir, dir, layout, vm } = vmTarget();
+    const plugins = createSkillsPlugins({ dataDir });
+    let stage = '';
+    vm.failNext = true;
+    await expect(
+      plugins.build({
+        runId: RUN,
+        projectRoot: project,
+        skills: ['lint'],
+        into: {
+          dir,
+          stage: async () => (stage = await layout.stage()),
+          place: (f, p, n) => layout.place(f, p, n),
+        },
+      }),
+    ).rejects.toThrow(/did not succeed|emulated command failed/);
+    expect(existsSync(stage)).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isPathInside } from '@acp/core';
+import { createVmLayout, isInsideRoot, vmConfinedRoots } from '../workspace/index.js';
 
 /**
  * Deleting ACP's own folders with the file system only (ADR-0036 §2): no git command runs, and
@@ -41,6 +42,15 @@ export async function removeInsideDataDir(
   if (real === root || !isPathInside(root, real)) return 'refused';
   for (const protectedPath of options.protect ?? []) {
     if (isPathInside(protectedPath, real) || isPathInside(real, protectedPath)) return 'refused';
+  }
+  // ADR-0043: inside a project's VM folder an agent can swap any folder for a link mid-removal,
+  // so such a path (as given, never as resolved through such a link) goes through the trash.
+  const projects = join(root, 'projects');
+  const given = vmConfinedRoots(dataDir).some((r) => isInsideRoot(absolute, r));
+  if (given || isPathInside(projects, real)) {
+    if (!given) return 'refused';
+    const outcome = await createVmLayout({ dataDir }).trash(absolute);
+    return outcome === 'left' ? 'refused' : outcome;
   }
   await rm(real, { recursive: true, force: true });
   return 'removed';

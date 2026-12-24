@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { createCsrfToken, csrfTokenMatches } from '../../src/control/csrf.js';
@@ -92,6 +93,14 @@ describe('active worktrees as extra roots', () => {
     expect(s.control.extraRoots()).toEqual([{ projectId: s.project.id, rootPath: path }]);
     expect(s.control.isManagedPath(`${path}/src`)).toBe(true);
     expect(s.control.isManagedPath(s.repo)).toBe(false);
+  });
+
+  it('treats a project VM folder under <dataDir>/projects as managed (ADR-0043)', async () => {
+    const s = await setupControl();
+    const folder = join(s.dataDir, 'projects', 'p-1');
+    expect(s.control.isManagedPath(join(folder, 'worktrees', 'r', 'a', 'src'))).toBe(true);
+    expect(s.control.isManagedPath(join(folder, 'read', 'assistant'))).toBe(true);
+    expect(s.control.isManagedPath(join(s.dataDir, 'projects-other'))).toBe(false);
   });
 
   it('project discovery never offers a managed worktree as a new project', async () => {
