@@ -63,6 +63,7 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 | `0011_ticket_branch_source` | ticket_branches.source_branch                                                                                                        |
 | `0017_project_execution`    | project_execution: where a project's setup steps and checks run, host or docker (ADR-0041)                                           |
 | `0018_project_vm`           | project_vm: a project's Docker Sandboxes VM as the owner asked for it: name, memory, folder (ADR-0043)                               |
+| `0019_project_policy`       | project_policy: a project's saved policy (egress allowlist) as canonical JSON with its SHA-256; not applied to any VM (ADR-0043 §7)  |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).

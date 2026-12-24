@@ -68,6 +68,9 @@ const EXECUTION_TABLES = ['project_execution'];
 /** Added by 0018 (ADR-0043: a project's Docker Sandboxes VM). */
 const PROJECT_VM_TABLES = ['project_vm'];
 
+/** Added by 0019 (ADR-0043 §7: a project's saved policy). */
+const PROJECT_POLICY_TABLES = ['project_policy'];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -160,6 +163,7 @@ describe('0001_observability schema (B3)', () => {
         ...PLAN_OPTION_TABLES,
         ...EXECUTION_TABLES,
         ...PROJECT_VM_TABLES,
+        ...PROJECT_POLICY_TABLES,
       ].sort(),
     );
   });

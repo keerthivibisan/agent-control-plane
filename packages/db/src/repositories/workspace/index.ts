@@ -12,6 +12,7 @@ import {
   createProjectExecutionRepository,
   type ProjectExecutionRepository,
 } from './project-execution.js';
+import { createProjectPolicyRepository, type ProjectPolicyRepository } from './project-policy.js';
 import { createProjectVmRepository, type ProjectVmRepository } from './project-vm.js';
 import { createProjectSetupRepository, type ProjectSetupRepository } from './project-setup.js';
 import { createTicketsRepository, type TicketsRepository } from './tickets.js';
@@ -23,6 +24,8 @@ export interface WorkspaceRepositories {
   projectExecution: ProjectExecutionRepository;
   /** ADR-0043 (migration 0018): a project's Docker Sandboxes VM, as the owner asked for it. */
   projectVm: ProjectVmRepository;
+  /** ADR-0043 §7 (migration 0019): a project's saved policy; not applied to any VM. */
+  projectPolicy: ProjectPolicyRepository;
   tickets: TicketsRepository;
   plans: TicketPlansRepository;
   /** ADR-0037 §4 (migration 0016): several planners' plan options. */
@@ -47,6 +50,7 @@ export function createWorkspaceRepositories(
     projectSetup: createProjectSetupRepository(ctx),
     projectExecution: createProjectExecutionRepository(ctx),
     projectVm: createProjectVmRepository(ctx),
+    projectPolicy: createProjectPolicyRepository(ctx),
     tickets: createTicketsRepository(ctx),
     plans: createTicketPlansRepository(ctx),
     planOptions: createTicketPlanOptionsRepository(ctx),
@@ -58,6 +62,8 @@ export function createWorkspaceRepositories(
 
 export type { ProjectSetupInput, ProjectSetupRepository } from './project-setup.js';
 export type { ProjectExecutionRepository, StoredExecutionSettings } from './project-execution.js';
+export { policySha256 } from './project-policy.js';
+export type { ProjectPolicyRepository, StoredProjectPolicy } from './project-policy.js';
 export { MAX_PROJECT_VM_ERROR_LENGTH } from './project-vm.js';
 export type { ProjectVmInsertInput, ProjectVmRecord, ProjectVmRepository } from './project-vm.js';
 export type {
