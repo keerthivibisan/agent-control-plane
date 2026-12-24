@@ -167,8 +167,10 @@ measured `sbx` v0.56.0. It found the following:
      `evaluatePolicy`, decides allow, deny or ask. A change during a run can only tighten.
    - **Implemented so far (proposed ADR, experimental):** the version 1 policy holds only the
      egress allowlist. It is stored per project (`project_policy`, migration 0019) with its
-     SHA-256 and served by `GET` and `PUT /api/projects/:id/policy`; a `PUT` that widens it while
-     an agent runs is refused (`409 policy_widening_during_run`).
+     SHA-256 and served by `GET` and `PUT /api/projects/:id/policy`. A `PUT` carries `expectedSha256`
+     (the hash the editor started from; a stale one is `409 policy_changed` with the stored
+     policy, compared and written in one transaction), and one that widens the policy while an
+     agent runs is refused (`409 policy_widening_during_run`).
    - **Enforced only under the owner's global deny-all:** applied to the project's VM as
      per-sandbox `sbx` allow rules, one per host, under the machine-wide lock, after a VM is
      created or started, before every agent starts, and on every `PUT`. The rules ACP added are

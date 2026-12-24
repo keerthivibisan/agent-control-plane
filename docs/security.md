@@ -620,8 +620,14 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
     SHA-256 of the saved policy the run's first agent started under in its VM, written once, and
     only when the policy was applied (the VM's rules matched it). It is empty for a run on the
     host, for a policy that was not enforced, and for older runs.
+  - **A save carries the revision it started from.** `PUT /api/projects/:id/policy` needs
+    `expectedSha256`, the hash of the policy the editor read (the default policy's hash while
+    none was saved). When the stored policy has changed since, nothing is written and the answer
+    is `409 policy_changed` with the stored policy, so two editors cannot overwrite each other.
+    The comparison and the write are one transaction.
   - A change of the saved policy while an agent of the project runs can only tighten it
-    (`409 policy_widening_during_run`); a tightening is applied at once.
+    (`409 policy_widening_during_run`). A tightening is saved at once, and applied to the VM at
+    once only when the global policy is deny-all; otherwise the state is `unenforced`.
   - `sbx policy` itself warns that network rules match the host a connection names: on
     connections the proxy does not decrypt the HTTP Host inside the stream is not checked, on
     cleartext HTTP only the first request per connection has its Host checked, and a connection
