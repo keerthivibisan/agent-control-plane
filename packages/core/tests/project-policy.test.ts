@@ -4,6 +4,7 @@ import {
   DEFAULT_PROJECT_POLICY,
   EgressHostSchema,
   MAX_EGRESS_HOSTS,
+  PolicyApplyStateSchema,
   policyOnlyTightens,
   ProjectPolicyV1Schema,
   type ProjectPolicy,
@@ -111,6 +112,37 @@ describe('the project policy', () => {
     ).toBe(true);
     expect(
       PutProjectPolicyRequestSchema.safeParse({ policy: DEFAULT_PROJECT_POLICY, x: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('has the unenforced state, and the DTO accepts every state', () => {
+    expect(PolicyApplyStateSchema.options).toEqual([
+      'applied',
+      'pending',
+      'failed',
+      'no-vm',
+      'unenforced',
+    ]);
+    for (const state of PolicyApplyStateSchema.options) {
+      expect(
+        ProjectPolicyDtoSchema.safeParse({
+          projectId: 'p1',
+          policy: DEFAULT_PROJECT_POLICY,
+          sha256: 'a'.repeat(64),
+          updatedAt: null,
+          applied: { state, lastError: null },
+        }).success,
+        state,
+      ).toBe(true);
+    }
+    expect(
+      ProjectPolicyDtoSchema.safeParse({
+        projectId: 'p1',
+        policy: DEFAULT_PROJECT_POLICY,
+        sha256: 'a'.repeat(64),
+        updatedAt: null,
+        applied: { state: 'enforced', lastError: null },
+      }).success,
     ).toBe(false);
   });
 });

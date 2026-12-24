@@ -34,5 +34,6 @@ export * from './workspace/git-guard.js';
 export * from './execution/execution.js';
 export * from './execution/docker-argv.js';
 export * from './execution/project-vm.js';
+export * from './execution/sbx-policy.js';
 export * from './execution/project-policy.js';
 export * from './codemap/index.js';
