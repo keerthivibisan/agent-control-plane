@@ -9,7 +9,7 @@ import { VM_PLACE_SCRIPT, projectVmName } from '@acp/core';
 import { createVmExec, createVmGateway, type VmGateway } from '../../src/vm/vm-exec.js';
 import type { VmExecLock } from '../../src/vm/types.js';
 import type { VmSpawnFn } from '../../src/vm/agent-runtime.js';
-import { WorkspaceError } from '../../src/workspace/index.js';
+import { VmRefusedError, WorkspaceError } from '../../src/workspace/index.js';
 import { OTHER, PROJECT, setupVm } from './fakes.js';
 
 describe('useVm (ADR-0043 §6)', () => {
@@ -265,5 +265,38 @@ describe('createVmExec (ADR-0043 §6)', () => {
       ).run('p1', ARGS),
     ).rejects.toThrow('not running');
     expect(down.spawned).toEqual([]);
+  });
+
+  it('says why a command was refused (VmRefusedError), and honours the generation it is given', async () => {
+    const exec = (state: 'running' | 'down' | 'unknown', generation: number, spawn: VmSpawnFn) =>
+      createVmExec(deps(createVmGateway({ lock: fakeLock({ state, generation }).lock, spawn })));
+    const never = fakeSpawn({});
+    const whyOf = async (run: Promise<void>): Promise<string> => {
+      try {
+        await run;
+      } catch (error) {
+        return error instanceof VmRefusedError ? error.why : 'other';
+      }
+      return 'none';
+    };
+
+    expect(await whyOf(exec('down', 3, never.spawn).run('p1', ARGS))).toBe('not-running');
+    expect(await whyOf(exec('unknown', 3, never.spawn).run('p1', ARGS))).toBe('unknown');
+    // The VM is generation 3 now; the caller read its state in generation 2.
+    expect(await whyOf(exec('running', 3, never.spawn).run('p1', ARGS, { generation: 2 }))).toBe(
+      'stale',
+    );
+    expect(never.spawned).toEqual([]);
+    // The same generation runs; no generation asked for runs too.
+    const ok = fakeSpawn({});
+    expect(await whyOf(exec('running', 3, ok.spawn).run('p1', ARGS, { generation: 3 }))).toBe(
+      'none',
+    );
+    expect(await whyOf(exec('running', 3, ok.spawn).run('p1', ARGS))).toBe('none');
+    expect(ok.spawned).toHaveLength(2);
+    // Still a WorkspaceError for a caller that only knows that.
+    await expect(
+      exec('running', 3, never.spawn).run('p1', ARGS, { generation: 2 }),
+    ).rejects.toBeInstanceOf(WorkspaceError);
   });
 });

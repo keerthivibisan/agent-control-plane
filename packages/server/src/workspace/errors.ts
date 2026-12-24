@@ -78,3 +78,31 @@ export class GitCommandError extends Error {
     super(`git ${subcommand} failed (exit ${exitCode ?? 'unknown'})`);
   }
 }
+
+/**
+ * ADR-0043: the exec gateway refused to start a command in a project's VM. `not-running`: the VM
+ * is stopped or gone (nothing is started: a command would start it). `stale`: the VM is not the
+ * generation the caller read its state in. `unknown`: sbx did not answer, or the VM is neither
+ * running nor stopped. Still a `WorkspaceError`, so a caller that does not care keeps working.
+ */
+export class VmRefusedError extends WorkspaceError {
+  constructor(
+    readonly why: 'not-running' | 'stale' | 'unknown' | 'bad-argv',
+    message: string,
+  ) {
+    super('invalid-workspace', message);
+  }
+}
+
+/**
+ * Why `WorkspaceManager.inspect` read nothing (ADR-0043, the git broker). `vm-not-running`: the VM
+ * is not running (inspection never starts one). `vm-changed`: it is not the generation the caller
+ * asked for. `tree-behind`: the tree is marked behind its branch; only the synchronization path
+ * repairs that, never a read.
+ */
+export class TreeInspectRefusal extends Error {
+  override readonly name = 'TreeInspectRefusal';
+  constructor(readonly reason: 'vm-not-running' | 'vm-changed' | 'tree-behind') {
+    super(`The tree was not read (${reason})`);
+  }
+}

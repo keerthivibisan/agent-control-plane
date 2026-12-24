@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { VM_OVERWRITE_SCRIPT, VM_PLACE_SCRIPT, VM_REMOVE_SCRIPT, projectVmName } from '@acp/core';
 import { VM_ARGV } from '../../src/vm/vm-exec.js';
 import {
+  VmRefusedError,
   WorkspaceError,
   extractTar,
   packTree,
@@ -28,6 +29,10 @@ export interface EmulatedVm extends VmFolderReach {
   starts: number;
   /** True while the emulated VM does its own file work. */
   emulating(): boolean;
+  /** The VM's generation (bumped by every start, stop, create and removal in the real service). */
+  generation: number;
+  /** Runs when a snapshot command is about to start, under the "lock" (a restart racing a read). */
+  beforeSnapshot?: () => void;
   /** Replaces the next snapshot's stdout (a hostile tar, say). */
   nextSnapshot?: () => Readable;
   /** Makes the next command fail as a non-zero exit. */
@@ -62,6 +67,7 @@ export function emulatedVm(workspaceOf: (projectId: string) => string | undefine
   const vm: EmulatedVm = {
     commands: [],
     state: { running: true },
+    generation: 1,
     starts: 0,
     emulating: vmIsEmulating,
     argv: VM_ARGV,
@@ -105,6 +111,12 @@ export function emulatedVm(workspaceOf: (projectId: string) => string | undefine
       return vm.state.running ? ops.running(projectVmName(projectId)) : ops.stopped();
     },
     async run(_projectId, args, io = {}) {
+      if (args[3] === 'tar' && args[4] === '-c') vm.beforeSnapshot?.();
+      // The gateway's own check, under its lock: the generation the caller read must still be it,
+      // and a refused command is never started (so never recorded).
+      if (io.generation !== undefined && io.generation !== vm.generation) {
+        throw new VmRefusedError('stale', 'The VM changed, so the command was not started');
+      }
       vm.commands.push([...args]);
       // Host-side work (packing the stdin) happens before the VM acts.
       const input = await bytesOf(io.stdin);

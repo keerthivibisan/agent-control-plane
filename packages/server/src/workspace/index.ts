@@ -13,6 +13,7 @@ export type {
   CommitCheckout,
   CreateOptions,
   CreatedTicketBranch,
+  InspectedTree,
   IntegrateResult,
   LineCounts,
   ReadCheckout,
@@ -31,7 +32,7 @@ export type {
 } from './manager.js';
 export { VM_TREE_GIT_ENV, confinedGitRefusal, createGitRunner, isInsideRoot } from './git.js';
 export type { ExecFileFn, ExecFileOptions, GitResult, GitRunOptions, GitRunner } from './git.js';
-export { GitCommandError, WorkspaceError } from './errors.js';
+export { GitCommandError, TreeInspectRefusal, VmRefusedError, WorkspaceError } from './errors.js';
 export type { WorkspaceErrorCode } from './errors.js';
 export type { ChangedFile } from './diff.js';
 export { isSafeId } from './ids.js';
@@ -55,3 +56,11 @@ export type {
   VmLayout,
   VmLayoutDeps,
 } from './vm-layout.js';
+export { GIT_BROKER_DIR, GitBrokerError, createGitBroker } from './git-broker.js';
+export type {
+  GitBroker,
+  GitBrokerAccess,
+  GitBrokerDeps,
+  GitBrokerView,
+  GitViewSource,
+} from './git-broker.js';
