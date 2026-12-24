@@ -21,6 +21,10 @@ import {
   type VmExecLock,
 } from '../../src/vm/types.js';
 import { PROJECT, T0, anyFunction, setupVm, tempFolder, type VmHarness } from './fakes.js';
+import { setupVmWithPolicy } from './policy-fixture.js';
+import { POLICY_FAILED_PREFIX } from '../../src/vm/policy-enforcer.js';
+import { policySha256 } from '@acp/db';
+import { DEFAULT_PROJECT_POLICY } from '@acp/core';
 
 /*
  * ADR-0043 (proposed) phase 2b: the VM agent runtime over the real project VM service, a scripted
@@ -108,9 +112,11 @@ function rig(
     env?: Record<string, string | undefined>;
     deps?: Partial<VmAgentRuntimeDeps>;
     gateSleep?: boolean;
+    /** The VM service has a policy enforcer over a deny-all global policy (ADR-0043 §7). */
+    policy?: boolean;
   } = {},
 ): Rig {
-  const h = setupVm();
+  const h: VmHarness = options.policy === true ? setupVmWithPolicy() : setupVm();
   const folder = join(h.projectsDir, PROJECT);
   mkdirSync(folder, { recursive: true });
   const workspace = realpathSync(folder);
@@ -218,7 +224,8 @@ describe('prepare', () => {
   it('runs the prepare script with the exact argv and returns the VM spec', async () => {
     const r = rig();
     const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
-    expect(result).toEqual({ ok: true, vm: r.vm, release: anyFunction });
+    // No enforcer in this rig: nothing was applied, so no policy hash is claimed.
+    expect(result).toEqual({ ok: true, vm: r.vm, release: anyFunction, policySha256: null });
     expect(r.calls).toHaveLength(1);
     const call = r.calls[0];
     expect(call?.file).toBe('sbx');
@@ -228,6 +235,41 @@ describe('prepare', () => {
     expect(call?.args.at(-1)).toBe(join(r.workspace, 'claude', 'run-1'));
     expect(call?.options.shell).toBe(false);
     expect(call?.options.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+  });
+
+  it('applies the project’s policy first and returns the hash of what the VM’s rules match', async () => {
+    const r = rig({ policy: true });
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result).toEqual({
+      ok: true,
+      vm: r.vm,
+      release: anyFunction,
+      policySha256: policySha256(DEFAULT_PROJECT_POLICY),
+    });
+    const order = r.h.sbx.calls.filter((c) => c.startsWith('policy-'));
+    expect(order[0]).toBe(`policy-ls ${r.vm.vmName}`);
+    expect(order.length).toBe(1 + DEFAULT_PROJECT_POLICY.egress.allowHosts.length);
+    expect(r.calls).toHaveLength(1);
+    if (result.ok) result.release();
+  });
+
+  it('does not prepare the agent’s folder when the policy cannot be applied (deny-all)', async () => {
+    const r = rig({ policy: true });
+    r.h.sbx.fail.policyAllow = 'timeout';
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.reason.startsWith(POLICY_FAILED_PREFIX)).toBe(true);
+    // No script ran in the VM for this agent.
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('prepares the agent when the policy is not enforced, with no hash', async () => {
+    const r = rig({ policy: true });
+    r.h.sbx.globalRules = [];
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result).toMatchObject({ ok: true, policySha256: null });
+    expect(r.calls).toHaveLength(1);
+    if (result.ok) result.release();
   });
 
   it('starts a stopped VM first, through the service', async () => {

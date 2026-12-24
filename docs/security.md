@@ -581,6 +581,72 @@ runs as before.
 - **A follow-up reads what was merged.** A lead's follow-up or a later read-only turn reads the
   merge commit once the ticket branch is merged, the branch's tip while it is open, and the run's
   base commit only when there is no (or a discarded) ticket branch.
+- **VM network: a project's allowlist is enforced only when the machine's global `sbx` policy is
+  deny-all (ADR-0043 §6 and §7).** Measured on `sbx` 0.56.0 with throwaway VMs (the opt-in tests
+  `tests/vm/policy.real.test.ts` and `tests/vm/policy-apply.real.test.ts` pin the facts):
+  - A rule scoped to one sandbox (`sbx policy allow|deny network --sandbox <vm> <host>`) is added
+    on top of the machine's global policy.
+  - A sandbox **deny beats every allow**, of any specificity. A sandbox deny of `**` also cuts
+    off the model hosts the VM's own provisioned rule (`kit:<vm>`) opens, and a sandbox allow of
+    one host does not reopen it. A sandbox deny of a wildcard that the global policy allows
+    (`**.githubusercontent.com`) cannot be carved open for one host.
+  - A sandbox **allow does widen** when nothing denies the host (it opened `example.com`, which
+    the "balanced" preset blocks), and a sandbox deny of an exact host narrows a global allow.
+  - So a VM can be held to "exactly these hosts" only when the global policy allows nothing
+    itself. **That is the owner's step, and ACP never takes it:** `sbx policy reset`, then
+    `sbx policy init deny-all`. ACP does not change the global policy, nor any sandbox that is
+    not `acp-p-*`.
+  - **Detecting it.** On every apply, ACP reads `sbx policy ls <vm> --json` and looks at the rules
+    with `scope: "global"` only: deny-all means a global network deny of `**` and no global
+    network allow. (Written against the documented shape and the `balanced` listing; confirm it
+    against a real `init deny-all` before relying on it.) The VM's own rules, the Claude kit's
+    among them, never count.
+  - **Enforced** (global deny-all): applying makes the VM's allow rules for the project equal its
+    saved allowlist: one TCP rule per host (`sbx policy allow network --sandbox <vm> --protocol
+tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox <vm> --id`).
+    The ids ACP added are kept in `project_policy_rule` (migration 0021), and only those are ever
+    removed: the kit's rule, global rules and anything the owner added to the VM by hand are never
+    touched (a hand-added allow on the VM still applies, so the VM then allows more than the
+    allowlist). The Claude kit's rule keeps the model and sign-in hosts open
+    (`api.anthropic.com`, `platform.claude.com`, `downloads.claude.ai`, `claude.com`,
+    `mcp-proxy.anthropic.com`, `bridge.claudeusercontent.com`, and two package hosts).
+  - **When it is applied:** after a VM is created, after every start, before every agent starts
+    (the run's `prepare`: the agent's folder is not even prepared first), and on every `PUT`. All
+    of it under the machine-wide lock of VM switching, so a rule is never changed behind a
+    create, start or stop, or a launch. Reading the global policy for `GET` needs no lock.
+  - **Fail closed.** When the global policy is deny-all and the VM's rules cannot be made to
+    match (sbx not answering, a rule not added or removed), the agent is **not started**:
+    `vm-unavailable`, "The project's network policy could not be applied: <reason>." The same when
+    a policy that was applied can no longer be read. A failed apply after a create, start or
+    `PUT` does not fail that action; the VM stays as tight as the global policy, and the next
+    agent start applies again and is refused if it still fails.
+  - **Not enforced** (the global policy is anything else): nothing is added or removed, the state
+    is `unenforced` with "The machine's sbx network policy is not deny-all, so this allowlist
+    cannot be enforced. Run `sbx policy reset` and `sbx policy init deny-all`.", and agents are
+    **not** refused: the page warns the owner. The VM's network is then whatever the global policy
+    allows. If the global policy cannot be read at all and was never seen to be deny-all, the
+    state is `failed` ("…could not be read…") and agents are not refused either.
+  - **Runs record the policy.** `orchestration_runs.policy_sha256` (migration 0021) holds the
+    SHA-256 of the saved policy the run's first agent started under in its VM, written once, and
+    only when the policy was applied (the VM's rules matched it). It is empty for a run on the
+    host, for a policy that was not enforced, and for older runs.
+  - **A save carries the revision it started from.** `PUT /api/projects/:id/policy` needs
+    `expectedSha256`, the hash of the policy the editor read (the default policy's hash while
+    none was saved). When the stored policy has changed since, nothing is written and the answer
+    is `409 policy_changed` with the stored policy, so two editors cannot overwrite each other.
+    The comparison and the write are one transaction.
+  - A change of the saved policy while an agent of the project runs can only tighten it
+    (`409 policy_widening_during_run`). A tightening is saved at once, and applied to the VM at
+    once only when the global policy is deny-all; otherwise the state is `unenforced`.
+  - `sbx policy` itself warns that network rules match the host a connection names: on
+    connections the proxy does not decrypt the HTTP Host inside the stream is not checked, on
+    cleartext HTTP only the first request per connection has its Host checked, and a connection
+    that names no host is allowed when any host the sandbox resolved to that address is allowed.
+    A host allowlist is not an exfiltration boundary even where it is enforced. A deny rule the
+    owner adds to the VM or globally beats the allowlist's allows (a stricter result, not a
+    wider one).
+  - The real-`sbx` behaviour is covered by opt-in tests only; `policy-apply.real.test.ts` skips
+    its deny-all part, with a message, on a machine whose global policy is not deny-all.
 - **Not yet shown against the real thing.** The wiring is tested with a fake VM runtime and fake
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.

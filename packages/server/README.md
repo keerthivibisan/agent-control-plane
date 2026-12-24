@@ -75,6 +75,9 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
 - `routes/project-vm.ts`: `GET /api/projects/:id/vm` and `POST` (create, 201), `POST .../start`,
   `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
   proposed; see "Project VMs" below).
+- `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
+  policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
+  mode too (it only stores).
 - `routes/workflow.ts`, `routes/skills.ts`, `routes/agents.ts`, `routes/tokens.ts`: project
   workflows and graphs, skills, agent files, and token usage.
 
@@ -108,6 +111,40 @@ sure the VM runs, hands out a per-agent VM spec and stops an agent's process.
 (`vm` when the launch carried a VM spec, `host` when not) right after the adapter has started the
 agent, and `control/mappers.ts` reads it back; it is left out for an agent that never started and
 for rows before migration 0020. A failed write is counted (`runs-in-unrecorded`), not fatal.
+
+### The project policy (ADR-0043 §7, proposed)
+
+`vm/project-policy-service.ts` stores and reports the project's policy (version 1: the egress
+allowlist; the default is package registries and GitHub, never written until the owner saves).
+`vm/policy-enforcer.ts` applies it to the project's VM, and only when the machine's **global** `sbx`
+network policy is deny-all, which the owner sets (`sbx policy reset`, `sbx policy init deny-all`);
+ACP never changes the global policy. Measured on `sbx` 0.56.0: a sandbox deny beats every allow, so
+only a global deny-all lets a sandbox be held to an allowlist.
+
+- **Mode** is read on every apply from `sbx policy ls <vm> --json`, global-scope rules only
+  (`isGlobalDenyAll` in core). Not deny-all: state `unenforced`, nothing is added or removed,
+  agents still start. The detector follows the documented shape; the opt-in
+  `tests/vm/policy-apply.real.test.ts` checks it on a switched machine.
+- **Apply** adds one `--protocol tcp` allow rule per host, removes stale ones by id, and tracks the
+  ids it added (`project_policy_rule`); the Claude kit rule, global rules and rules the owner added
+  by hand are never touched (a hand-added allow still applies). It runs under the VM lifecycle lock
+  after create, after start, before every agent start (`prepare`) and on `PUT`. `GET` reads the
+  mode without the lock.
+- **Fail closed.** In deny-all mode a failed apply refuses the agent start (`vm-unavailable`, "The
+  project's network policy could not be applied: …"). A failure after create, start or `PUT` does
+  not fail that action. `unenforced` never refuses.
+- **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
+- A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
+  A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check
+  and the write are one transaction (`putIfCurrent`).
+- A `PUT` that adds a host while an agent of the project runs or starts (`controlService.vmInUse`
+  or the assistant's) is refused with `409 policy_widening_during_run`.
+
+Evidence and the caveats of `sbx policy`: docs/security.md, "VM network". Opt-in tests
+(`ACP_SANDBOX_TESTS=1`, one throwaway `acp-p-*` VM each, only sandbox-scoped rules):
+`policy.real.test.ts` pins the precedence that decided the design, `policy-apply.real.test.ts`
+covers apply, with its deny-all part skipped (with a message) when the global policy is not
+deny-all.
 
 ### Agents in the VM
 

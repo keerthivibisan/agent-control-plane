@@ -58,6 +58,8 @@ import {
 } from './workspace/index.js';
 import { createSbxClient } from './vm/sbx-client.js';
 import { createVmStartupSweep } from './vm/startup-sweep.js';
+import { createPolicyEnforcer } from './vm/policy-enforcer.js';
+import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -234,10 +236,21 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // no removal step, no reconcile, no agent runtime, so demo data never makes a VM.
   // The control service and the assistant are made below; `inUse` reads them when it is called.
   const sbxClient = config.mode === 'demo' ? undefined : createSbxClient({ logger });
+  const policyEnforcer =
+    sbxClient === undefined
+      ? undefined
+      : createPolicyEnforcer({
+          vms: workspaceRepos.projectVm,
+          policies: workspaceRepos.projectPolicy,
+          applyState: workspaceRepos.projectPolicyApply,
+          sbx: sbxClient,
+          logger,
+        });
   const projectVm =
     sbxClient === undefined
       ? undefined
       : createProjectVmService({
+          ...(policyEnforcer !== undefined && { policy: policyEnforcer }),
           repo: workspaceRepos.projectVm,
           projects: repos.projects,
           sbx: sbxClient,
@@ -533,6 +546,19 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
   });
 
+  // ADR-0043 §7 (proposed): the saved policy, and its apply to a project VM (an enforcer only where
+  // the VM service is: demo mode stores the policy and has no VM to hold to it).
+  const projectPolicy = createProjectPolicyService({
+    repo: workspaceRepos.projectPolicy,
+    applyState: workspaceRepos.projectPolicyApply,
+    projectExists: (projectId) => repos.projects.getById(projectId) !== undefined,
+    hasVm: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+    runActive: (projectId) => controlService.vmInUse(projectId) || assistant.vmInUse(projectId),
+    ...(policyEnforcer !== undefined && { globalMode: () => policyEnforcer.mode() }),
+    ...(projectVm !== undefined && { applyNow: (projectId) => projectVm.applyPolicy(projectId) }),
+    logger,
+  });
+
   const app = createApp({
     config,
     logger,
@@ -557,6 +583,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(controlService.enabled && { assistant }),
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
+    projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();

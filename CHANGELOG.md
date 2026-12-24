@@ -21,6 +21,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now says where it started (`runsIn`: `host` or `vm`, left out when it never started), kept in
   the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
   first.
+- **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
+  proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
+  SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
+  change can only tighten it. **Enforcement needs a step only the owner can take**: `sbx policy
+reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is
+  deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
+  after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
+  refuses an agent start with "The project's network policy could not be applied: …" when that
+  fails. Under any other global policy (such as the "balanced" preset) nothing is applied, the
+  state is `unenforced`, the page says what to run, and agents still start. A run records
+  `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
+  decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
+  `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the
+  stored policy, so two editors cannot overwrite each other.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

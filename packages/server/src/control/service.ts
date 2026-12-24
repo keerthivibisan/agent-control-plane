@@ -2423,6 +2423,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return { ok: false, reason: "The project's VM could not be prepared." };
     }
     if (!result.ok) return result;
+    // ADR-0043 §7: the policy hash the run's first agent started under, only when the VM's rules
+    // matched the policy (a policy that was not enforced has no hash). A failure to record it
+    // never stops the agent.
+    if (typeof result.policySha256 === 'string') {
+      try {
+        store.repos.runs.setPolicySha256(live.state.run.id, result.policySha256);
+      } catch (error) {
+        logger.log('warn', 'run policy hash not recorded', {
+          runId: live.state.run.id,
+          ...errorFields(error),
+        });
+      }
+    }
     // Registered as held before the start's lease on the VM ends: the VM is never unprotected.
     vms.set(agentRunId, { vm: result.vm, projectId, runId: live.state.run.id });
     result.release();

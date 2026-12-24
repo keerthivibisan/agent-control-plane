@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect } from 'vitest';
-import { projectVmName, type SbxSandbox } from '@acp/core';
+import { projectVmName, sbxSandboxScope, type SbxPolicyRule, type SbxSandbox } from '@acp/core';
 import type { ProjectVmInsertInput, ProjectVmRecord, ProjectVmRepository } from '@acp/db';
 import {
   createProjectVmService,
@@ -71,7 +71,16 @@ export function createFakeRepo(known: readonly string[]): FakeRepo {
   return repo;
 }
 
-type Op = 'available' | 'list' | 'create' | 'start' | 'stop' | 'remove';
+type Op =
+  | 'available'
+  | 'list'
+  | 'create'
+  | 'start'
+  | 'stop'
+  | 'remove'
+  | 'policyLs'
+  | 'policyAllow'
+  | 'policyRemove';
 
 export interface FakeSbx extends SbxClient {
   /** Every call, in order: `create acp-p-x`, `stop acp-p-x`, `list`, ... */
@@ -87,13 +96,50 @@ export interface FakeSbx extends SbxClient {
   hold(op: Op): () => void;
   /** Adds a sandbox as if it had been made outside the app, or by another data folder. */
   add(name: string, status: string, workspaces: string[]): void;
+  /** The machine's global rules (default: the "balanced" shape, which is not deny-all). */
+  globalRules: SbxPolicyRule[];
+  /** The rules scoped to each sandbox (the kit's rule is added at read time, never stored). */
+  readonly sandboxRules: Map<string, SbxPolicyRule[]>;
+  /** Hosts for which `policyAllow` fails with this kind. */
+  failAllowHost: Map<string, SbxFailure>;
+  /** Makes the host's rule a `covered` answer (no new rule), as sbx does when another covers it. */
+  coveredHosts: Set<string>;
 }
+
+export const KIT_RULE_ID = 'kit-rule';
+const rule = (over: Partial<SbxPolicyRule>): SbxPolicyRule => ({
+  id: 'r',
+  name: null,
+  scope: 'global',
+  decision: 'allow',
+  resourceType: 'network',
+  status: 'active',
+  editable: true,
+  resources: [],
+  ...over,
+});
+/** What `sbx policy init balanced` leaves: allow rules and the fallback deny. */
+export const BALANCED_RULES: SbxPolicyRule[] = [
+  rule({ id: 'default-ai-services', resources: ['api.anthropic.com:443'] }),
+  rule({ id: 'default-package-managers', resources: ['registry.npmjs.org:443'] }),
+  rule({ id: 'default-deny-all', decision: 'deny', editable: false, resources: ['**'] }),
+];
+/** What `sbx policy init deny-all` is taken to leave (the shape the detector is written against). */
+export const DENY_ALL_RULES: SbxPolicyRule[] = [
+  rule({ id: 'default-fs', resourceType: 'filesystem:read', editable: false, resources: ['**'] }),
+  rule({ id: 'default-deny-all', decision: 'deny', editable: false, resources: ['**'] }),
+];
 
 export function createFakeSbx(): FakeSbx {
   const calls: string[] = [];
   const sandboxes = new Map<string, SbxSandbox>();
   const holds = new Map<Op, Promise<void>>();
+  let ruleCounter = 0;
   const fake: FakeSbx = {
+    globalRules: [...BALANCED_RULES],
+    sandboxRules: new Map(),
+    failAllowHost: new Map(),
+    coveredHosts: new Set(),
     calls,
     sandboxes,
     fail: {},
@@ -170,6 +216,60 @@ export function createFakeSbx(): FakeSbx {
       const failure = fake.fail.remove;
       if (failure !== undefined) return { ok: false, failure };
       sandboxes.delete(name);
+      // A VM's rules go with it.
+      fake.sandboxRules.delete(name);
+      return { ok: true, value: undefined };
+    },
+    async policyRules(name) {
+      calls.push(name === undefined ? 'policy-ls' : `policy-ls ${name}`);
+      await holds.get('policyLs');
+      if (fake.explode.policyLs === true) throw new Error('boom');
+      const failure = fake.fail.policyLs;
+      if (failure !== undefined) return { ok: false, failure };
+      const own =
+        name === undefined
+          ? []
+          : [
+              rule({
+                id: KIT_RULE_ID,
+                name: `kit:${name}`,
+                scope: sbxSandboxScope(name),
+                editable: false,
+                resources: ['api.anthropic.com:443', 'platform.claude.com:443'],
+              }),
+              ...(fake.sandboxRules.get(name) ?? []),
+            ];
+      return { ok: true, value: [...fake.globalRules.map((r) => ({ ...r })), ...own] };
+    },
+    async policyAllow(name, host) {
+      calls.push(`policy-allow ${name} ${host}`);
+      await holds.get('policyAllow');
+      if (fake.explode.policyAllow === true) throw new Error('boom');
+      const failure = fake.failAllowHost.get(host) ?? fake.fail.policyAllow;
+      if (failure !== undefined) return { ok: false, failure };
+      const existing = fake.sandboxRules.get(name) ?? [];
+      if (fake.coveredHosts.has(host) || existing.some((r) => r.resources.includes(host))) {
+        return { ok: true, value: { kind: 'covered' } };
+      }
+      const id = `rule-${String(++ruleCounter)}`;
+      fake.sandboxRules.set(name, [
+        ...existing,
+        rule({ id, scope: sbxSandboxScope(name), resources: [host] }),
+      ]);
+      return { ok: true, value: { kind: 'added', ruleId: id } };
+    },
+    async policyRemove(name, ruleId) {
+      calls.push(`policy-rm ${name} ${ruleId}`);
+      await holds.get('policyRemove');
+      const failure = fake.fail.policyRemove;
+      if (failure !== undefined) return { ok: false, failure };
+      const existing = fake.sandboxRules.get(name) ?? [];
+      // Like sbx: a rule that is not there, or the kit's, cannot be removed.
+      if (!existing.some((r) => r.id === ruleId)) return { ok: false, failure: 'exit' };
+      fake.sandboxRules.set(
+        name,
+        existing.filter((r) => r.id !== ruleId),
+      );
       return { ok: true, value: undefined };
     },
   };

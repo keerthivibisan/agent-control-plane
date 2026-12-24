@@ -15,6 +15,11 @@ export interface FakeVmRuntime extends VmAgentRuntime {
   stops: AgentVmSpec[];
   /** Makes `prepare` fail with this sentence; undefined: it works. */
   failWith: string | undefined;
+  /**
+   * The policy hash a successful `prepare` hands back (ADR-0043 §7): a string when the VM's rules
+   * matched the policy, null when it was not enforced, undefined when the runtime says nothing.
+   */
+  policySha256: string | null | undefined;
   /** Leases of `prepare` that the caller has ended (`release`). */
   leasesReleased: number;
   /** Each `prepare` that succeeded keeps its lease until the caller ends it. */
@@ -45,6 +50,7 @@ export function fakeVmRuntime(): FakeVmRuntime {
     prepares: [],
     stops: [],
     failWith: undefined,
+    policySha256: undefined,
     leasesReleased: 0,
     leasesTaken: 0,
     stopped: true,
@@ -94,6 +100,7 @@ export function fakeVmRuntime(): FakeVmRuntime {
           released = true;
           runtime.leasesReleased++;
         },
+        ...(runtime.policySha256 !== undefined && { policySha256: runtime.policySha256 }),
       });
     },
     spawn: () => {

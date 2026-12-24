@@ -1,4 +1,10 @@
-import type { AgentVmSpec, ProjectVmSettings, SbxSandbox } from '@acp/core';
+import type {
+  AgentVmSpec,
+  ProjectVmSettings,
+  SbxAllowAnswer,
+  SbxPolicyRule,
+  SbxSandbox,
+} from '@acp/core';
 import type { VmSpawner } from '@acp/adapter-claude-code';
 import type { ProjectVmDto } from '@acp/core/api';
 
@@ -40,6 +46,15 @@ export interface SbxClient {
   stop(name: string): Promise<SbxResult<void>>;
   /** `sbx rm --force <name>`. A VM that is already gone is success. */
   remove(name: string): Promise<SbxResult<void>>;
+  /**
+   * `sbx policy ls [<name>] --json` (ADR-0043 §7): the global rules, and with a name the VM's own
+   * as well (told apart by `scope`). Read only.
+   */
+  policyRules(name?: string): Promise<SbxResult<SbxPolicyRule[]>>;
+  /** `sbx policy allow network --sandbox <name> --protocol tcp <host>`: one rule, this VM only. */
+  policyAllow(name: string, host: string): Promise<SbxResult<SbxAllowAnswer>>;
+  /** `sbx policy rm network --force --sandbox <name> --id <ruleId>`. */
+  policyRemove(name: string, ruleId: string): Promise<SbxResult<void>>;
 }
 
 export interface ProjectVmService {
@@ -86,10 +101,28 @@ export interface ProjectVmService {
    * in use and no other project's switch stops its VM (`vm_in_use`). The caller releases it once
    * the agent is registered as running (its own in-use answer takes over). A lease nobody
    * releases expires after two minutes.
+   *
+   * `applyPolicy` (the agent runtime asks for it; the folder operations do not): the project's
+   * policy is applied to the VM under the same lock before the answer. When the machine's global
+   * `sbx` policy is deny-all and that fails, the answer is `ok: false` ("The project's network
+   * policy could not be applied: <reason>."), no lease is taken, and no agent starts. A policy
+   * that is not enforced never refuses. `policySha256` is the hash of the policy the VM's rules
+   * match, or null when it was not applied.
    */
   ensureRunning(
     projectId: string,
-  ): Promise<{ ok: true; name: string; release: () => void } | { ok: false; reason: string }>;
+    options?: { applyPolicy?: boolean },
+  ): Promise<
+    | { ok: true; name: string; release: () => void; policySha256?: string | null }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * ADR-0043 §7: makes the project VM's `sbx` rules match the project's saved policy, under the
+   * machine-wide lock (the owner's PUT of the policy). A project without a VM, or an app without
+   * a policy enforcer, does nothing. Never throws: the outcome is read from the policy's apply
+   * state.
+   */
+  applyPolicy(projectId: string): Promise<void>;
   /**
    * ADR-0043 phase 2b: stops the project's VM because an agent in it did not stop when asked
    * (`sbx stop`, trusted: nothing in the VM is). Waits for an action in flight, ignores whether
@@ -144,12 +177,17 @@ export interface VmAgentRuntime {
    * `<agentRunId>-<turn nonce>`, so every turn has its own process-group file in the VM, while
    * `vm.configDir` stays the agent's own (a resumed session needs its transcripts). `release`
    * ends the lease the service holds for the start (idempotent): call it once the agent is
-   * registered as holding the VM, or at once when it will not start.
+   * registered as holding the VM, or at once when it will not start. The project's policy is
+   * applied first (ADR-0043 §7); `policySha256` is the hash of the policy the VM's rules match,
+   * or null/absent when it was not applied (not enforced, or an older caller).
    */
   prepare(input: {
     projectId: string;
     agentRunId: string;
-  }): Promise<{ ok: true; vm: AgentVmSpec; release: () => void } | { ok: false; reason: string }>;
+  }): Promise<
+    | { ok: true; vm: AgentVmSpec; release: () => void; policySha256?: string | null }
+    | { ok: false; reason: string }
+  >;
   spawn: VmSpawner;
   /**
    * Ends the turn's agent inside the VM and says whether it is gone: TERM, a grace period, KILL,
