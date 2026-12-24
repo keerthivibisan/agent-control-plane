@@ -9,7 +9,11 @@ import {
   ProjectPolicyV1Schema,
   type ProjectPolicy,
 } from '../src/index.js';
-import { ProjectPolicyDtoSchema, PutProjectPolicyRequestSchema } from '../src/api/index.js';
+import {
+  PolicyChangedDtoSchema,
+  ProjectPolicyDtoSchema,
+  PutProjectPolicyRequestSchema,
+} from '../src/api/index.js';
 
 const policy = (allowHosts: string[]): ProjectPolicy => ({ version: 1, egress: { allowHosts } });
 
@@ -107,11 +111,33 @@ describe('the project policy', () => {
         applied: { state: 'no-vm', lastError: null },
       }).success,
     ).toBe(true);
+    const body = { policy: DEFAULT_PROJECT_POLICY, expectedSha256: 'a'.repeat(64) };
+    expect(PutProjectPolicyRequestSchema.safeParse(body).success).toBe(true);
+    expect(PutProjectPolicyRequestSchema.safeParse({ ...body, x: 1 }).success).toBe(false);
+  });
+
+  it('the PUT body needs a well-formed expectedSha256', () => {
+    const policy = DEFAULT_PROJECT_POLICY;
+    for (const expectedSha256 of [undefined, null, '', 'a'.repeat(63), 'A'.repeat(64), 7]) {
+      expect(PutProjectPolicyRequestSchema.safeParse({ policy, expectedSha256 }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it('the policy_changed body carries the error and the stored policy', () => {
+    const current = {
+      projectId: 'p1',
+      policy: DEFAULT_PROJECT_POLICY,
+      sha256: 'a'.repeat(64),
+      updatedAt: null,
+      applied: { state: 'no-vm', lastError: null },
+    };
+    const error = { code: 'policy_changed', message: 'Changed.', requestId: 'r1' };
+    expect(PolicyChangedDtoSchema.safeParse({ error, current }).success).toBe(true);
+    expect(PolicyChangedDtoSchema.safeParse({ error }).success).toBe(false);
     expect(
-      PutProjectPolicyRequestSchema.safeParse({ policy: DEFAULT_PROJECT_POLICY }).success,
-    ).toBe(true);
-    expect(
-      PutProjectPolicyRequestSchema.safeParse({ policy: DEFAULT_PROJECT_POLICY, x: 1 }).success,
+      PolicyChangedDtoSchema.safeParse({ error: { ...error, code: 'other' }, current }).success,
     ).toBe(false);
   });
 

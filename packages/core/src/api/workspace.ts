@@ -321,9 +321,27 @@ export const ProjectPolicyDtoSchema = z.object({
 export type ProjectPolicyDto = z.infer<typeof ProjectPolicyDtoSchema>;
 
 /**
- * `PUT /api/projects/:id/policy` (CSRF). While the project has an active run, a change that
- * widens the egress allowlist is refused with 409 `policy_widening_during_run`; a change that only
- * tightens applies at once.
+ * `PUT /api/projects/:id/policy` (CSRF). `expectedSha256` is the `sha256` of the policy the editor
+ * started from (the `sha256` of the default policy while the project never saved one). When the
+ * stored policy has changed since, nothing is written and the answer is 409 `policy_changed`
+ * with the stored policy (`PolicyChangedDtoSchema`), so two editors cannot overwrite each other.
+ * While the project has an active run, a change that widens the egress allowlist is refused with
+ * 409 `policy_widening_during_run`; a change that only tightens is saved, and it is applied to
+ * the VM at once only when the machine's global `sbx` policy is deny-all (otherwise the answer's
+ * `applied.state` is `unenforced`).
  */
-export const PutProjectPolicyRequestSchema = z.object({ policy: ProjectPolicyV1Schema }).strict();
+export const PutProjectPolicyRequestSchema = z
+  .object({ policy: ProjectPolicyV1Schema, expectedSha256: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
 export type PutProjectPolicyRequest = z.infer<typeof PutProjectPolicyRequestSchema>;
+
+/** The 409 body of a `PUT` whose `expectedSha256` is stale: the error and the stored policy. */
+export const PolicyChangedDtoSchema = z.object({
+  error: z.object({
+    code: z.literal('policy_changed'),
+    message: z.string().min(1),
+    requestId: z.string().min(1),
+  }),
+  current: ProjectPolicyDtoSchema,
+});
+export type PolicyChangedDto = z.infer<typeof PolicyChangedDtoSchema>;

@@ -4,8 +4,10 @@ import { z } from 'zod';
  * The project's versioned policy (ADR-0043 §7, proposed). Version 1 holds only the egress
  * allowlist of the project's VM; the approval ceiling, commands, caps and required checks stay in
  * their current settings until a later version moves them here. The policy lives in host SQLite,
- * never in the project folder. Pure contracts: the server hashes the canonical form, stores it,
- * and applies the egress rules to the VM through `sbx policy`.
+ * never in the project folder. Pure contracts: the server hashes the canonical form and stores it.
+ * It adds the egress rules to the VM through `sbx policy` only while the machine's global `sbx`
+ * network policy is deny-all (which the owner sets); under any other global policy the saved
+ * allowlist is not enforced, and the apply state says `unenforced`.
  */
 
 /**
@@ -86,14 +88,17 @@ export function policyOnlyTightens(current: ProjectPolicy, next: ProjectPolicy):
 
 /** How the stored policy stands against the project's VM. */
 export const PolicyApplyStateSchema = z.enum([
-  /** The VM's `sbx` rules match the stored policy. */
+  /** The VM's `sbx` rules match the stored policy (the global policy is deny-all). */
   'applied',
-  /** Saved; the VM gets it when it is next created or started. */
+  /**
+   * Saved, and not applied yet. With a deny-all global policy the VM gets it when it is created
+   * or started, before an agent starts, and after each save.
+   */
   'pending',
   /**
    * The last attempt to apply it failed, or the machine's `sbx` policy could not be read
-   * (`lastError` says why). Agents are refused only when the global policy is known to be
-   * deny-all and the apply failed.
+   * (`lastError` says why). It blocks an agent start only when the global policy is known to be
+   * deny-all (enforced mode); in any other case agents still start and the owner is warned.
    */
   'failed',
   /** The project has no VM; the policy applies when one is created. */
@@ -101,7 +106,8 @@ export const PolicyApplyStateSchema = z.enum([
   /**
    * The machine's global `sbx` network policy is not deny-all, so a rule for one sandbox cannot
    * restrict the VM to this allowlist (a sandbox rule can only narrow the global policy, never
-   * widen it). The policy is saved and not enforced; agents still start, and the owner is warned.
+   * widen it). The policy is saved and not enforced; this state never blocks an agent start, and
+   * the owner is warned.
    */
   'unenforced',
 ]);
