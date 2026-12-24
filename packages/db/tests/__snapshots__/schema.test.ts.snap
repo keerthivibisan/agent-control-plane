@@ -369,6 +369,7 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "ended_at TEXT NULL",
       "ticket_id TEXT NULL",
       "limits TEXT NULL",
+      "policy_sha256 TEXT NULL",
     ],
     "foreignKeys": [
       "project_id -> projects(id) ON DELETE RESTRICT",
@@ -431,6 +432,35 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "UNIQUE (pk) (project_id)",
     ],
     "table": "project_policy",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "applied_sha256 TEXT NULL",
+      "last_error TEXT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_policy_apply",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "rule_id TEXT NOT NULL PK2",
+      "resource TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id, rule_id)",
+    ],
+    "table": "project_policy_rule",
   },
   {
     "columns": [

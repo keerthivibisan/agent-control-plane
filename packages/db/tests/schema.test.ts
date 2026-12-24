@@ -71,6 +71,9 @@ const PROJECT_VM_TABLES = ['project_vm'];
 /** Added by 0019 (ADR-0043 §7: a project's saved policy). */
 const PROJECT_POLICY_TABLES = ['project_policy'];
 
+/** Added by 0021 (ADR-0043 §6: holding a project's VM to its policy). */
+const POLICY_APPLY_TABLES = ['project_policy_apply', 'project_policy_rule'];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -164,6 +167,7 @@ describe('0001_observability schema (B3)', () => {
         ...EXECUTION_TABLES,
         ...PROJECT_VM_TABLES,
         ...PROJECT_POLICY_TABLES,
+        ...POLICY_APPLY_TABLES,
       ].sort(),
     );
   });

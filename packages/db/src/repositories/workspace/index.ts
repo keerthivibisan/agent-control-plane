@@ -13,6 +13,10 @@ import {
   type ProjectExecutionRepository,
 } from './project-execution.js';
 import { createProjectPolicyRepository, type ProjectPolicyRepository } from './project-policy.js';
+import {
+  createProjectPolicyApplyRepository,
+  type ProjectPolicyApplyRepository,
+} from './project-policy-apply.js';
 import { createProjectVmRepository, type ProjectVmRepository } from './project-vm.js';
 import { createProjectSetupRepository, type ProjectSetupRepository } from './project-setup.js';
 import { createTicketsRepository, type TicketsRepository } from './tickets.js';
@@ -26,6 +30,8 @@ export interface WorkspaceRepositories {
   projectVm: ProjectVmRepository;
   /** ADR-0043 §7 (migration 0019): a project's saved policy; not applied to any VM. */
   projectPolicy: ProjectPolicyRepository;
+  /** ADR-0043 §6 (migration 0021): what applying the policy to the VM left, and the rules ACP added. */
+  projectPolicyApply: ProjectPolicyApplyRepository;
   tickets: TicketsRepository;
   plans: TicketPlansRepository;
   /** ADR-0037 §4 (migration 0016): several planners' plan options. */
@@ -51,6 +57,7 @@ export function createWorkspaceRepositories(
     projectExecution: createProjectExecutionRepository(ctx),
     projectVm: createProjectVmRepository(ctx),
     projectPolicy: createProjectPolicyRepository(ctx),
+    projectPolicyApply: createProjectPolicyApplyRepository(ctx),
     tickets: createTicketsRepository(ctx),
     plans: createTicketPlansRepository(ctx),
     planOptions: createTicketPlanOptionsRepository(ctx),
@@ -63,6 +70,12 @@ export function createWorkspaceRepositories(
 export type { ProjectSetupInput, ProjectSetupRepository } from './project-setup.js';
 export type { ProjectExecutionRepository, StoredExecutionSettings } from './project-execution.js';
 export { policySha256 } from './project-policy.js';
+export { MAX_POLICY_APPLY_ERROR_LENGTH } from './project-policy-apply.js';
+export type {
+  PolicyApplyRecord,
+  PolicyRuleRecord,
+  ProjectPolicyApplyRepository,
+} from './project-policy-apply.js';
 export type { ProjectPolicyRepository, StoredProjectPolicy } from './project-policy.js';
 export { MAX_PROJECT_VM_ERROR_LENGTH } from './project-vm.js';
 export type { ProjectVmInsertInput, ProjectVmRecord, ProjectVmRepository } from './project-vm.js';
