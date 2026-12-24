@@ -4,6 +4,7 @@ import { IsoTimestampSchema } from '../domain/time.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { RunStatusSchema } from '../orchestration/orchestration.js';
 import { TokenCountsSchema } from '../usage/usage.js';
+import { PolicyApplyStateSchema, ProjectPolicyV1Schema } from '../execution/project-policy.js';
 import { ProjectVmSettingsSchema, ProjectVmStatusSchema } from '../execution/project-vm.js';
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
@@ -301,3 +302,28 @@ export type ProjectVmDto = z.infer<typeof ProjectVmDtoSchema>;
 /** `POST /api/projects/:id/vm`: create the project's VM; the memory defaults to 3 GiB. */
 export const CreateProjectVmRequestSchema = ProjectVmSettingsSchema.partial().strict();
 export type CreateProjectVmRequest = z.infer<typeof CreateProjectVmRequestSchema>;
+
+/**
+ * `GET /api/projects/:id/policy` (ADR-0043 §7): the stored policy, its SHA-256 (hex, of
+ * `canonicalPolicyJson`), and how it stands against the project's VM.
+ */
+export const ProjectPolicyDtoSchema = z.object({
+  projectId: z.string().min(1),
+  policy: ProjectPolicyV1Schema,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Null while the project still uses the default policy (never saved). */
+  updatedAt: IsoTimestampSchema.nullable(),
+  applied: z.object({
+    state: PolicyApplyStateSchema,
+    lastError: z.string().max(500).nullable(),
+  }),
+});
+export type ProjectPolicyDto = z.infer<typeof ProjectPolicyDtoSchema>;
+
+/**
+ * `PUT /api/projects/:id/policy` (CSRF). While the project has an active run, a change that
+ * widens the egress allowlist is refused with 409 `policy_widening_during_run`; a change that only
+ * tightens applies at once.
+ */
+export const PutProjectPolicyRequestSchema = z.object({ policy: ProjectPolicyV1Schema }).strict();
+export type PutProjectPolicyRequest = z.infer<typeof PutProjectPolicyRequestSchema>;

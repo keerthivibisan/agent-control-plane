@@ -65,6 +65,11 @@ export const AgentRunDtoSchema = z.object({
    * Absent when none were counted (and from servers before CM-2).
    */
   toolCounts: ToolUseCountsSchema.optional(),
+  /**
+   * ADR-0043: where the agent ran: on the host or in the project's VM. Absent from servers before
+   * it, and for agents that never started.
+   */
+  runsIn: z.enum(['host', 'vm']).optional(),
   createdAt: IsoTimestampSchema,
   endedAt: IsoTimestampSchema.nullable(),
 });
