@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
-import { canonicalPolicyJson, ProjectPolicyV1Schema, type ProjectPolicy } from '@acp/core';
-import { StoredValueError } from '../../errors.js';
+import {
+  canonicalPolicyJson,
+  DEFAULT_PROJECT_POLICY,
+  ProjectPolicyV1Schema,
+  type ProjectPolicy,
+} from '@acp/core';
+import { DbError, StoredValueError } from '../../errors.js';
 import type { RepositoryContext } from '../../internal/context.js';
 import { lazy } from '../../internal/lazy.js';
 import { parseInput, parseStoredJson, storedTimestamp } from '../../internal/validate.js';
@@ -24,6 +29,20 @@ export interface ProjectPolicyRepository {
    * schema refuses, `not_found` for an unknown project.
    */
   put(projectId: string, policy: ProjectPolicy): StoredProjectPolicy;
+  /**
+   * Like `put`, but only when the stored policy's hash is `expectedSha256` (the default policy's
+   * hash counts as the stored one while the project never saved a policy). The comparison and the
+   * write are one transaction, so two editors that started from the same revision cannot both win:
+   * the second gets `{ ok: false, current }` (`current` is undefined while the default stands) and
+   * nothing is written.
+   */
+  putIfCurrent(
+    projectId: string,
+    policy: ProjectPolicy,
+    expectedSha256: string,
+  ):
+    | { ok: true; stored: StoredProjectPolicy }
+    | { ok: false; current: StoredProjectPolicy | undefined };
 }
 
 interface PolicyDbRow {
@@ -70,24 +89,38 @@ export function createProjectPolicyRepository(ctx: RepositoryContext): ProjectPo
     ),
   );
 
+  const write = (projectId: string, policy: ProjectPolicy): StoredProjectPolicy => {
+    const valid = parseInput(ProjectPolicyV1Schema, policy, 'project policy');
+    const at = ctx.now().toISOString();
+    return guardWrite('project policy', () =>
+      toStored(
+        upsert().get(projectId, canonicalPolicyJson(valid), policySha256(valid), at) as PolicyDbRow,
+      ),
+    );
+  };
+  const defaultSha = policySha256(DEFAULT_PROJECT_POLICY);
+  const putIfCurrentTx = c.transaction(
+    (projectId: string, policy: ProjectPolicy, expected: string) => {
+      const row = byProject().get(projectId) as PolicyDbRow | undefined;
+      const current = row ? toStored(row) : undefined;
+      if ((current?.sha256 ?? defaultSha) !== expected) return { ok: false as const, current };
+      return { ok: true as const, stored: write(projectId, policy) };
+    },
+  );
+
   return {
     get(projectId) {
       const row = byProject().get(projectId) as PolicyDbRow | undefined;
       return row ? toStored(row) : undefined;
     },
-    put(projectId, policy) {
-      const valid = parseInput(ProjectPolicyV1Schema, policy, 'project policy');
-      const at = ctx.now().toISOString();
-      return guardWrite('project policy', () =>
-        toStored(
-          upsert().get(
-            projectId,
-            canonicalPolicyJson(valid),
-            policySha256(valid),
-            at,
-          ) as PolicyDbRow,
-        ),
-      );
+    put: write,
+    putIfCurrent(projectId, policy, expectedSha256) {
+      if (typeof expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedSha256)) {
+        throw new DbError('invalid_input', 'invalid expected policy hash');
+      }
+      // `immediate`: the write lock is taken first, so another connection cannot slip in between
+      // the comparison and the write.
+      return putIfCurrentTx.immediate(projectId, policy, expectedSha256);
     },
   };
 }

@@ -18,7 +18,53 @@ const policy = (...hosts: string[]): ProjectPolicy => ({
   egress: { allowHosts: hosts },
 });
 
+const DEFAULT_SHA = policySha256(DEFAULT_PROJECT_POLICY);
+
 describe('project policy repository (ADR-0043 §7)', () => {
+  it('putIfCurrent writes when the expected hash is the stored one, or the default while none was saved', () => {
+    const store = setupWorkspace();
+    const repo = store.ws.projectPolicy;
+    const first = repo.putIfCurrent(store.projectId, policy('a.example.org'), DEFAULT_SHA);
+    expect(first.ok && first.stored.policy).toEqual(policy('a.example.org'));
+    const second = repo.putIfCurrent(
+      store.projectId,
+      policy('b.example.org'),
+      policySha256(policy('a.example.org')),
+    );
+    expect(second.ok && second.stored.policy).toEqual(policy('b.example.org'));
+    expect(repo.get(store.projectId)?.policy).toEqual(policy('b.example.org'));
+  });
+
+  it('putIfCurrent writes nothing for a stale hash and returns what is stored', () => {
+    const store = setupWorkspace();
+    const repo = store.ws.projectPolicy;
+    // Two writers that started from the default: the first wins, the second is stale.
+    expect(repo.putIfCurrent(store.projectId, policy('a.example.org'), DEFAULT_SHA).ok).toBe(true);
+    const late = repo.putIfCurrent(store.projectId, policy('b.example.org'), DEFAULT_SHA);
+    expect(late.ok).toBe(false);
+    expect(!late.ok && late.current?.policy).toEqual(policy('a.example.org'));
+    expect(repo.get(store.projectId)?.policy).toEqual(policy('a.example.org'));
+    // A project that never saved: a wrong hash writes nothing and reports no stored policy.
+    const other = setupWorkspace();
+    const miss = other.ws.projectPolicy.putIfCurrent(other.projectId, policy(), 'f'.repeat(64));
+    expect(miss).toEqual({ ok: false, current: undefined });
+    expect(other.ws.projectPolicy.get(other.projectId)).toBeUndefined();
+  });
+
+  it('putIfCurrent refuses a malformed expected hash and a policy the schema refuses', async () => {
+    const store = setupWorkspace();
+    const repo = store.ws.projectPolicy;
+    for (const bad of ['', 'A'.repeat(64), 'a'.repeat(63)]) {
+      expect(await thrown(() => repo.putIfCurrent(store.projectId, policy(), bad))).toMatchObject({
+        code: 'invalid_input',
+      });
+    }
+    expect(
+      await thrown(() => repo.putIfCurrent(store.projectId, policy('https://x'), DEFAULT_SHA)),
+    ).toMatchObject({ code: 'invalid_input' });
+    expect(repo.get(store.projectId)).toBeUndefined();
+  });
+
   it('has nothing for a project that never saved a policy', () => {
     const store = setupWorkspace();
     expect(store.ws.projectPolicy.get(store.projectId)).toBeUndefined();
