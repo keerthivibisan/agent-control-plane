@@ -7,13 +7,15 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { createSbxClient } from '../../src/vm/sbx-client.js';
 
 /**
- * Runs the real `sbx` CLI on one throwaway VM and pins the facts that decided ADR-0043 §7: why ACP
- * does not apply a project's egress allowlist to its VM. Opt in with ACP_SANDBOX_TESTS=1 on a
- * machine with Docker Sandboxes signed in. It only adds rules scoped to its own `acp-p-policytest-*`
- * VM, never touches the global policy, and removes the VM in `afterAll`.
+ * Runs the real `sbx` CLI on one throwaway VM and pins the facts that decided ADR-0043 §7: why a
+ * project's egress allowlist can be enforced only under the owner's global deny-all. Opt in with
+ * ACP_SANDBOX_TESTS=1 on a machine with Docker Sandboxes signed in. It only adds rules scoped to
+ * its own `acp-p-policytest-*` VM, never touches the global policy, and removes the VM in
+ * `afterAll`.
  *
  * If this test starts to fail, `sbx` changed: a sandbox allow may now beat a sandbox deny, and
- * enforcing the allowlist may have become possible. Re-run the spike in docs/security.md first.
+ * enforcing the allowlist may have become possible under any global policy. Re-run the spike in
+ * docs/security.md first.
  */
 const enabled = process.env.ACP_SANDBOX_TESTS === '1';
 const NAME = `acp-p-policytest-${randomBytes(4).toString('hex')}`;

@@ -691,7 +691,10 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
   async function prepare(input: {
     projectId: string;
     agentRunId: string;
-  }): Promise<{ ok: true; vm: AgentVmSpec; release: () => void } | { ok: false; reason: string }> {
+  }): Promise<
+    | { ok: true; vm: AgentVmSpec; release: () => void; policySha256: string | null }
+    | { ok: false; reason: string }
+  > {
     // The service's lease on the VM: handed to the caller on success, ended here on any failure.
     let release: (() => void) | undefined;
     let handedOver = false;
@@ -706,7 +709,7 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
         retryUnconfirmed();
         return { ok: false, reason: STOP_UNCONFIRMED_REASON };
       }
-      const ready = await service.ensureRunning(input.projectId);
+      const ready = await service.ensureRunning(input.projectId, { applyPolicy: true });
       if (!ready.ok) return { ok: false, reason: ready.reason };
       release = ready.release;
       const record = repo.get(input.projectId);
@@ -742,7 +745,7 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
       };
       generations.set(keyOf(vm), result.generation);
       handedOver = true;
-      return { ok: true, vm, release };
+      return { ok: true, vm, release, policySha256: ready.policySha256 ?? null };
     } catch (error) {
       logger.log('warn', 'vm agent: prepare failed', errorFields(error));
       return { ok: false, reason: REASON.prepare };

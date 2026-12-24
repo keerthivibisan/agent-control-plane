@@ -5,6 +5,7 @@ import { CSRF_HEADER, ErrorDtoSchema, ProjectPolicyDtoSchema } from '@acp/core/a
 import { errorHandler, notFoundHandler, requestId } from '../../src/http/middleware.js';
 import { silentLogger } from '../../src/logger.js';
 import { createProjectPolicyRouter } from '../../src/routes/project-policy.js';
+import { POLICY_UNENFORCED } from '../../src/vm/project-policy-service.js';
 import { policyOf, setupPolicy } from './project-policy.fixture.js';
 
 /* ADR-0043 §7 (proposed): the policy routes over the real service and repository. */
@@ -37,6 +38,24 @@ describe('project policy routes', () => {
       applied: { state: 'no-vm' },
     });
     expectError(await request(s.app).get('/api/projects/nope/policy'), 404, 'not_found');
+  });
+
+  it('GET and PUT say unenforced, with the sentence to run, for a VM under a global policy that is not deny-all', async () => {
+    const s = setup();
+    s.state.hasVm = true;
+    s.state.mode = 'other';
+    const get = await request(s.app).get(s.url);
+    expect(ProjectPolicyDtoSchema.parse(get.body).applied).toEqual({
+      state: 'unenforced',
+      lastError: POLICY_UNENFORCED,
+    });
+    const put = await request(s.app)
+      .put(s.url)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ policy: policyOf('a.example.org') });
+    expect(ProjectPolicyDtoSchema.parse(put.body).applied.state).toBe('unenforced');
+    // The save was applied to the VM (and the VM service decides what that means).
+    expect(s.state.applied).toEqual([s.projectId]);
   });
 
   it('PUT needs the CSRF token and stores nothing without it', async () => {

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { afterEach } from 'vitest';
+import type { GlobalMode } from '../../src/vm/policy-enforcer.js';
 import { createRepositories, createWorkspaceRepositories, openDatabase } from '@acp/db';
 import { tempDir } from '../helpers.js';
 import {
@@ -23,12 +24,26 @@ export function setupPolicy() {
   const repos = createRepositories(db);
   const ws = createWorkspaceRepositories(db);
   const projectId = repos.projects.insert({ name: 'web', rootPath: '/home/user/web' }).id;
-  const state = { hasVm: false, runActive: false };
+  const state = {
+    hasVm: false,
+    runActive: false,
+    mode: 'deny-all' as GlobalMode,
+    /** Projects `applyNow` was asked for, in order. */
+    applied: [] as string[],
+    /** What `applyNow` does: nothing, or throws. */
+    applyThrows: false,
+  };
   const deps: ProjectPolicyServiceDeps = {
     repo: ws.projectPolicy,
+    applyState: ws.projectPolicyApply,
     projectExists: (id) => repos.projects.getById(id) !== undefined,
     hasVm: () => state.hasVm,
     runActive: () => state.runActive,
+    globalMode: () => Promise.resolve(state.mode),
+    applyNow: (id) => {
+      state.applied.push(id);
+      return state.applyThrows ? Promise.reject(new Error('boom')) : Promise.resolve();
+    },
   };
   return { db, ws, projectId, state, service: createProjectPolicyService(deps) };
 }
@@ -38,10 +53,10 @@ export const policyOf = (...hosts: string[]) => ({
   egress: { allowHosts: hosts },
 });
 
-/** What `run` throws; fails the test when it does not throw. */
-export function thrown(run: () => unknown): unknown {
+/** What `run` rejects with or throws; fails the test when it does neither. */
+export async function thrown(run: () => unknown): Promise<unknown> {
   try {
-    run();
+    await run();
   } catch (error) {
     return error;
   }

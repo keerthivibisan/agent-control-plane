@@ -16,13 +16,13 @@ export function createProjectPolicyRouter(
   const csrf = requireCsrf(csrfToken);
   // 100 hosts of at most 260 characters is about 27 KB.
   const json = express.json({ limit: '64kb' });
-  router.get('/projects/:id/policy', (req, res) => {
-    res.json(out(ProjectPolicyDtoSchema, service.get(param(req.params['id']))));
+  router.get('/projects/:id/policy', async (req, res) => {
+    res.json(out(ProjectPolicyDtoSchema, await service.get(param(req.params['id']))));
   });
-  router.put('/projects/:id/policy', csrf, json, (req, res) => {
+  router.put('/projects/:id/policy', csrf, json, async (req, res) => {
     // A ZodError becomes a 400 in the error middleware.
     const body = PutProjectPolicyRequestSchema.parse(req.body);
-    res.json(out(ProjectPolicyDtoSchema, service.put(param(req.params['id']), body.policy)));
+    res.json(out(ProjectPolicyDtoSchema, await service.put(param(req.params['id']), body.policy)));
   });
   return router;
 }
