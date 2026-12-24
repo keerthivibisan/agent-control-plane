@@ -9,12 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **A saved policy per project** (ADR-0043 §7, proposed). `GET` and `PUT /api/projects/:id/policy`
-  store the project's egress allowlist with its SHA-256 (database migration 0019; back up first).
-  While an agent of the project runs, a change can only tighten it. **The policy is not applied to
-  the project's VM**: `sbx` 0.56.0 cannot restrict one sandbox to an allowlist under the global
-  `sbx` policy, so a project with a VM reports the policy as "saved but not applied" and the VM's
-  network stays what the global `sbx` policy allows.
+- **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
+  proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
+  SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
+  change can only tighten it. **Enforcement needs a step only the owner can take**: `sbx policy
+reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is
+  deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
+  after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
+  refuses an agent start with "The project's network policy could not be applied: …" when that
+  fails. Under any other global policy (such as the "balanced" preset) nothing is applied, the
+  state is `unenforced`, the page says what to run, and agents still start. A run records
+  `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
+  decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network".
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
