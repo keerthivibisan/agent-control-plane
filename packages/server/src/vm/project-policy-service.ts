@@ -53,11 +53,14 @@ export interface ProjectPolicyService {
   get(projectId: string): Promise<ProjectPolicyDto>;
   /**
    * Saves the policy (already validated by core's schema) and applies it to the project's VM.
-   * 404 for an unknown project; 409 `policy_widening_during_run` when an agent of the project is
-   * active and the new policy allows a host the current one does not. A failed apply does not
-   * undo the save: the answer's `applied` says so.
+   * `expectedSha256` is the hash the editor started from (the default policy's while none was
+   * saved): when the stored policy has another, nothing is written and the answer is 409
+   * `policy_changed` with the stored policy in the body. 404 for an unknown project; 409
+   * `policy_widening_during_run` when an agent of the project is active and the new policy allows
+   * a host the current one does not. A failed apply does not undo the save: the answer's
+   * `applied` says so.
    */
-  put(projectId: string, policy: ProjectPolicy): Promise<ProjectPolicyDto>;
+  put(projectId: string, policy: ProjectPolicy, expectedSha256: string): Promise<ProjectPolicyDto>;
 }
 
 export function createProjectPolicyService(deps: ProjectPolicyServiceDeps): ProjectPolicyService {
@@ -96,14 +99,32 @@ export function createProjectPolicyService(deps: ProjectPolicyServiceDeps): Proj
     };
   }
 
+  /** The 409 of a stale `expectedSha256`, carrying the stored policy the editor must start over from. */
+  async function changed(
+    projectId: string,
+    stored: StoredProjectPolicy | undefined,
+  ): Promise<HttpError> {
+    return new HttpError(
+      409,
+      'policy_changed',
+      'The policy was changed by someone else. Review the current policy and save again.',
+      { current: await dto(projectId, stored) },
+    );
+  }
+
   return {
     async get(projectId) {
       known(projectId);
       return dto(projectId, deps.repo.get(projectId));
     },
-    async put(projectId, policy) {
+    async put(projectId, policy, expectedSha256) {
       known(projectId);
-      const current = deps.repo.get(projectId)?.policy ?? DEFAULT_PROJECT_POLICY;
+      const stored = deps.repo.get(projectId);
+      const current = stored?.policy ?? DEFAULT_PROJECT_POLICY;
+      // A stale editor is told first, so it does not also learn about a run it cannot act on.
+      if ((stored?.sha256 ?? policySha256(current)) !== expectedSha256) {
+        throw await changed(projectId, stored);
+      }
       if (deps.runActive(projectId) && !policyOnlyTightens(current, policy)) {
         throw new HttpError(
           409,
@@ -111,7 +132,10 @@ export function createProjectPolicyService(deps: ProjectPolicyServiceDeps): Proj
           'An agent of this project is running: the policy can only be made stricter until it ends.',
         );
       }
-      const saved = deps.repo.put(projectId, policy);
+      // Compared again with the write, in one transaction: another save may have come in since.
+      const written = deps.repo.putIfCurrent(projectId, policy, expectedSha256);
+      if (!written.ok) throw await changed(projectId, written.current);
+      const saved = written.stored;
       if (deps.hasVm(projectId) && deps.applyNow !== undefined) {
         try {
           await deps.applyNow(projectId);

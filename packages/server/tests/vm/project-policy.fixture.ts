@@ -62,3 +62,12 @@ export async function thrown(run: () => unknown): Promise<unknown> {
   }
   throw new Error('expected the call to throw');
 }
+
+/** A save by an editor that has just read the stored policy: the usual, non-stale `PUT`. */
+export async function edit(
+  s: { service: ReturnType<typeof setupPolicy>['service']; projectId: string },
+  policy: ReturnType<typeof policyOf>,
+) {
+  const current = await s.service.get(s.projectId);
+  return s.service.put(s.projectId, policy, current.sha256);
+}

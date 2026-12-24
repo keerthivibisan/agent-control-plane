@@ -53,14 +53,23 @@ function curlCode(name: string, url: string): string {
   return run.status === 0 ? run.stdout.trim() : `failed:${String(run.status)}`;
 }
 
-function verdict(name: string, host: string): 'Allowed' | 'Denied' | 'unknown' {
+/** The verdict of `sbx policy check` for a host, and whether a deny is the default one. */
+function check(
+  name: string,
+  host: string,
+): { verdict: 'Allowed' | 'Denied' | 'unknown'; byDefault: boolean } {
   const run = spawnSync('sbx', ['policy', 'check', 'network', '--sandbox', name, host], {
     encoding: 'utf8',
   });
   const out = `${run.stdout}${run.stderr}`;
-  if (/^\s*Allowed:/m.test(out)) return 'Allowed';
-  if (/^\s*Denied:/m.test(out)) return 'Denied';
-  return 'unknown';
+  const byDefault = /default deny/i.test(out);
+  if (/^\s*Allowed:/m.test(out)) return { verdict: 'Allowed', byDefault };
+  if (/^\s*Denied:/m.test(out)) return { verdict: 'Denied', byDefault };
+  return { verdict: 'unknown', byDefault };
+}
+
+function verdict(name: string, host: string): 'Allowed' | 'Denied' | 'unknown' {
+  return check(name, host).verdict;
 }
 
 describe.skipIf(!enabled)(
@@ -171,6 +180,16 @@ describe.skipIf(!enabled)(
         logger: { log: () => undefined },
       });
       expect(await enforcer.mode()).toBe('deny-all');
+
+      // Baseline, before any rule of this app: the two probe hosts are closed by the default deny
+      // (no allow rule matches, and no deny rule is involved), and the kit's model host is open.
+      // Without it a later "Denied" could be a rule left on the machine, and a later "Allowed"
+      // could be a global allow, neither of them this app's doing.
+      for (const host of ['example.com:443', 'example.org:443']) {
+        expect(check(name, host), host).toEqual({ verdict: 'Denied', byDefault: true });
+      }
+      expect(verdict(name, 'api.anthropic.com:443')).toBe('Allowed');
+      expect(curlCode(name, 'https://example.com')).not.toBe('200');
 
       ws.projectPolicy.put(projectId, { version: 1, egress: { allowHosts: ['example.com:443'] } });
       const first = await enforcer.apply(projectId, ops());

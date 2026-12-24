@@ -22,7 +22,12 @@ export function createProjectPolicyRouter(
   router.put('/projects/:id/policy', csrf, json, async (req, res) => {
     // A ZodError becomes a 400 in the error middleware.
     const body = PutProjectPolicyRequestSchema.parse(req.body);
-    res.json(out(ProjectPolicyDtoSchema, await service.put(param(req.params['id']), body.policy)));
+    res.json(
+      out(
+        ProjectPolicyDtoSchema,
+        await service.put(param(req.params['id']), body.policy, body.expectedSha256),
+      ),
+    );
   });
   return router;
 }

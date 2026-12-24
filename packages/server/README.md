@@ -129,6 +129,9 @@ only a global deny-all lets a sandbox be held to an allowlist.
   project's network policy could not be applied: …"). A failure after create, start or `PUT` does
   not fail that action. `unenforced` never refuses.
 - **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
+- A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
+  A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check
+  and the write are one transaction (`putIfCurrent`).
 - A `PUT` that adds a host while an agent of the project runs or starts (`controlService.vmInUse`
   or the assistant's) is refused with `409 policy_widening_during_run`.
 

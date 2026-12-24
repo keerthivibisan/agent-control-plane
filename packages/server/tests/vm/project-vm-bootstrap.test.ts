@@ -75,7 +75,10 @@ describe('startServer in demo mode and the project VM', () => {
       const put = await fetch(url, {
         method: 'PUT',
         headers: { 'x-acp-csrf': token, 'content-type': 'application/json' },
-        body: JSON.stringify({ policy: { version: 1, egress: { allowHosts: ['a.example.org'] } } }),
+        body: JSON.stringify({
+          policy: { version: 1, egress: { allowHosts: ['a.example.org'] } },
+          expectedSha256: first.sha256,
+        }),
       });
       expect(put.status).toBe(200);
       const second = (await (await fetch(url)).json()) as ProjectPolicyDto;
