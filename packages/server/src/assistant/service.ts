@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import {
   ASSISTANT_TOOL_NAMES,
   LeadToolInputs,
+  type AgentVmSpec,
   type LeadToolName,
   type ManagedAgentEvent,
   type ManagedAgentHandle,
@@ -27,6 +28,7 @@ import {
 } from '@acp/core/api';
 import { agentBudgetUsage, EMPTY_LEDGER, isOverBudget, recordUsage } from '@acp/orchestrator';
 import type { UsageLedger } from '@acp/orchestrator';
+import { vmProviderLine } from '../control/capabilities.js';
 import { codeMapToolReply, repoMapText, type RunCodeMapSource } from '../control/code-map.js';
 import {
   managedSessionEvents,
@@ -36,6 +38,7 @@ import {
 import { HttpError, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import type { ProjectRef } from '../skills/index.js';
+import { STOP_UNCONFIRMED_REASON, VM_CHANGED_REASON, type VmAgentRuntime } from '../vm/types.js';
 import {
   checkProposal,
   problemOf,
@@ -64,6 +67,24 @@ export interface AssistantCodeMapSource extends RunCodeMapSource {
   summary(projectId: string): { manifest: { commit: string } | null };
 }
 
+/**
+ * ADR-0043: what the assistant needs to chat inside a project's VM. Omitted (demo mode): every
+ * chat runs on the host as before.
+ */
+export interface AssistantVm {
+  runtime: Pick<
+    VmAgentRuntime,
+    'usesVm' | 'prepare' | 'stop' | 'stopUnconfirmed' | 'retryUnconfirmed'
+  >;
+  /**
+   * A read checkout of the project's HEAD in its VM folder (the VM cannot see the owner's
+   * checkout); resolves to the folder the chat works in. A refresh replaces the earlier one.
+   */
+  checkout(project: ProjectRef): Promise<{ cwd: string }>;
+  /** Removes that checkout. Idempotent. */
+  dropCheckout(project: ProjectRef): Promise<void>;
+}
+
 export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills' | 'agents'> {
   /** The ADR-0018 writers, also listed by `project_info`. */
   skills: ProposalWriters['skills'];
@@ -76,6 +97,8 @@ export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills
   codeMap?: AssistantCodeMapSource;
   /** The deny-read list (CX-3b) for an adapter that enforces it. */
   denyRead: () => Promise<readonly string[]>;
+  /** ADR-0043: chats of a project with a VM run inside it. */
+  vm?: AssistantVm;
   /** ADR-0032 §5: usage of a provider ACP does not observe from files (Codex). */
   ingestManaged?: (events: readonly NormalizedEvent[]) => void;
   now: () => Date;
@@ -109,10 +132,17 @@ export interface AssistantService {
     listener: AssistantListener,
     lastEventId?: number,
   ): { replay: { event: AssistantStreamEvent; id: number }[]; unsubscribe: () => void };
+  /**
+   * ADR-0043: whether the project's chat has its agent in the project's VM (starting or running).
+   * Another project's VM start refuses while this is true.
+   */
+  vmInUse(projectId: string): boolean;
   /** Ends idle sessions (the timer calls it; tests too). */
   sweep(): void;
   /** Ends every session (server stop). */
   close(): void;
+  /** Resolves when the VM steps of ended chats (stopping the agent, removing its checkout) are done. */
+  idle(): Promise<void>;
 }
 
 /** The deny message for every permission request: the role only reads (ADR-0035 §6). */
@@ -134,7 +164,21 @@ const END_MESSAGES: Readonly<Record<AssistantEndReason, string>> = {
   'server-stop': 'The app stopped.',
 };
 
+/** ADR-0043: the chat could not be placed in its project's VM; `reason` is the app's sentence. */
+class VmUnavailableError extends Error {}
+
+/** A chat's VM hold that is kept because its agent was not confirmed stopped (ADR-0043). */
+interface UnconfirmedStop {
+  project: ProjectRef;
+  /** The agent's place in the VM; undefined when only the checkout is left. */
+  spec: AgentVmSpec | undefined;
+  checkedOut: boolean;
+  /** A stop attempt is queued or running. */
+  retrying: boolean;
+}
+
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
+  'vm-unavailable': "The project's VM could not run the assistant.",
   'provider-unavailable': 'The provider could not start.',
   'unsafe-git-location': 'The project folder is in a place the provider cannot protect.',
   'sandbox-unavailable': 'The provider sandbox could not start.',
@@ -167,6 +211,10 @@ interface Session {
   /** The repository map's commit, for `code_map` (the latest ready map when the chat started). */
   mapCommit: string | null;
   providerSessionId: string | null;
+  /** ADR-0043: the chat's place in its project's VM, from the first message until it ends. */
+  vm?: AgentVmSpec | undefined;
+  /** ADR-0043: set once the chat made its read checkout, which `finish` then removes. */
+  checkedOut?: boolean | undefined;
 }
 
 interface Channel {
@@ -182,6 +230,17 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
   const idleMs = deps.idleMs ?? ASSISTANT_IDLE_MS;
   const budgetLimit = deps.budgetTokens ?? ASSISTANT_BUDGET_TOKENS;
   const sessions = new Map<string, Session>();
+  /**
+   * ADR-0043: the VM steps of a project's chats (checkout, stop, drop) run one after another, so a
+   * replaced chat's removal of the checkout can never undo the new chat's.
+   */
+  const vmChain = new Map<string, Promise<unknown>>();
+  const vmPending = new Set<Promise<unknown>>();
+  /**
+   * ADR-0043: chats whose agent was not confirmed stopped, by chat id. Each keeps its hold on the VM
+   * (`vmInUse`) and its checkout, and is stopped again on every sweep until it is confirmed.
+   */
+  const unconfirmed = new Map<string, UnconfirmedStop>();
   const channels = new Map<string, Channel>();
   let seq = 0;
   let closed = false;
@@ -265,6 +324,8 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     } catch (error) {
       logger.log('warn', 'assistant abort failed', errorFields(error));
     }
+    // ADR-0043: the chat's agent in the VM is stopped and its checkout removed, once.
+    releaseVm(s);
     s.failure = failure;
     setStatus(s, failure !== null ? 'failed' : 'ended');
     emit(s.project.id, { type: 'ended', reason, message: failure ?? END_MESSAGES[reason] });
@@ -281,6 +342,151 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       reason,
       budgetTokens: s.used,
     });
+  }
+
+  /** A VM step of the project's chats, run after the earlier ones (see `vmChain`). */
+  function inVmChain<T>(projectId: string, step: () => Promise<T>): Promise<T> {
+    const before = vmChain.get(projectId) ?? Promise.resolve();
+    const run = before.then(step);
+    // The chain carries on whether this step worked or not.
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    vmChain.set(projectId, settled);
+    vmPending.add(settled);
+    void settled.finally(() => {
+      vmPending.delete(settled);
+      if (vmChain.get(projectId) === settled) vmChain.delete(projectId);
+    });
+    return run;
+  }
+
+  /** A VM step nobody waits for: a failure is logged. */
+  function vmStep(projectId: string, step: () => Promise<void>): void {
+    inVmChain(projectId, step).catch((error: unknown) => {
+      logger.log('warn', 'assistant vm step failed', { projectId, ...errorFields(error) });
+    });
+  }
+
+  /**
+   * ADR-0043: stops the chat's agent in its VM, then removes its checkout. Once per chat. When the
+   * agent is not confirmed stopped, the chat keeps its hold and its checkout, no agent of the
+   * project starts, and every sweep asks again (`retryUnconfirmed`).
+   */
+  function releaseVm(s: Session): void {
+    const vm = deps.vm;
+    if (vm === undefined) return;
+    const spec = s.vm;
+    const checkedOut = s.checkedOut === true;
+    s.vm = undefined;
+    s.checkedOut = false;
+    if (spec === undefined && !checkedOut) return;
+    const hold: UnconfirmedStop = { project: s.project, spec, checkedOut, retrying: true };
+    // Counted as held from now: a stop that is under way is not yet a confirmed one.
+    unconfirmed.set(s.id, hold);
+    stopHold(s.id, hold);
+  }
+
+  /** One attempt to stop a chat's agent and, once it is confirmed gone, drop its checkout. */
+  function stopHold(chatId: string, hold: UnconfirmedStop): void {
+    const vm = deps.vm;
+    if (vm === undefined) return;
+    hold.retrying = true;
+    vmStep(hold.project.id, async () => {
+      let stopped = true;
+      try {
+        if (hold.spec !== undefined) stopped = (await vm.runtime.stop(hold.spec)).stopped;
+      } catch (error) {
+        stopped = false;
+        logger.log('warn', 'assistant vm stop failed', {
+          projectId: hold.project.id,
+          ...errorFields(error),
+        });
+      } finally {
+        hold.retrying = false;
+      }
+      if (!stopped) {
+        logger.log('error', 'assistant agent in its vm not confirmed stopped', {
+          projectId: hold.project.id,
+        });
+        return;
+      }
+      // Files under an agent that may still run stay until it is confirmed gone.
+      unconfirmed.delete(chatId);
+      if (hold.checkedOut) await vm.dropCheckout(hold.project);
+    });
+  }
+
+  /** Asks again for every chat whose agent was not confirmed stopped and is not being stopped now. */
+  function retryUnconfirmed(): void {
+    // The retry is the VM runtime's (one registry for runs and chats); a hold here learns its answer.
+    deps.vm?.runtime.retryUnconfirmed();
+    for (const [chatId, hold] of unconfirmed) {
+      if (!hold.retrying) stopHold(chatId, hold);
+    }
+  }
+
+  /** A chat's agent, or any turn of the project the VM runtime knows of, not confirmed stopped. */
+  function stopUnconfirmed(projectId: string): boolean {
+    for (const hold of unconfirmed.values()) if (hold.project.id === projectId) return true;
+    return deps.vm?.runtime.stopUnconfirmed(projectId) === true;
+  }
+
+  /**
+   * ADR-0043: where the chat works when its project has a VM: a read checkout of the project's
+   * HEAD in the VM folder, with the VM running and the chat's own config folder made. Throws
+   * `VmUnavailableError` (the app's own sentence) when any step fails: the chat never runs on the
+   * host instead.
+   */
+  async function placeInVm(s: Session, vm: AssistantVm): Promise<string> {
+    if (s.adapter.capabilities.projectVm !== true) {
+      throw new VmUnavailableError(vmProviderLine(s.provider));
+    }
+    let cwd: string;
+    try {
+      cwd = (
+        await inVmChain(s.project.id, () => {
+          // After the earlier chats' stops (the chain): an agent not confirmed gone blocks this one.
+          if (stopUnconfirmed(s.project.id)) {
+            retryUnconfirmed();
+            throw new VmUnavailableError(STOP_UNCONFIRMED_REASON);
+          }
+          return vm.checkout(s.project);
+        })
+      ).cwd;
+    } catch (error) {
+      if (error instanceof VmUnavailableError) throw error;
+      logger.log('warn', 'assistant checkout failed', {
+        projectId: s.project.id,
+        ...errorFields(error),
+      });
+      throw new VmUnavailableError("The project's files could not be prepared in its VM folder.");
+    }
+    s.checkedOut = true;
+    if (s.ending) {
+      releaseVm(s);
+      throw new VmUnavailableError('This chat has ended.');
+    }
+    let prepared: Awaited<ReturnType<AssistantVm['runtime']['prepare']>>;
+    try {
+      prepared = await vm.runtime.prepare({ projectId: s.project.id, agentRunId: s.id });
+    } catch (error) {
+      logger.log('warn', 'assistant vm prepare failed', {
+        projectId: s.project.id,
+        ...errorFields(error),
+      });
+      throw new VmUnavailableError("The project's VM could not be prepared.");
+    }
+    if (!prepared.ok) throw new VmUnavailableError(prepared.reason);
+    s.vm = prepared.vm;
+    // Held by the chat now (`vmInUse`): the start's lease on the VM ends.
+    prepared.release();
+    if (s.ending) {
+      releaseVm(s);
+      throw new VmUnavailableError('This chat has ended.');
+    }
+    return cwd;
   }
 
   function touch(s: Session): void {
@@ -454,10 +660,15 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
   }
 
-  /** ADR-0032 §5: Codex's usage enters the database through the pipeline; Claude's from files. */
+  /**
+   * ADR-0032 §5: Codex's usage enters the database through the pipeline; Claude's from files on
+   * the host. ADR-0043 §6: a chat in the project's VM has its usage from the stream too (the host
+   * reads no file of its config folder).
+   */
   function usageRecorder(s: Session): (event: ManagedAgentEvent) => void {
     const ingest = deps.ingestManaged;
-    if (ingest === undefined || !SELF_RECORDED_USAGE.has(s.provider)) return () => undefined;
+    const fromStream = SELF_RECORDED_USAGE.has(s.provider) || s.vm !== undefined;
+    if (ingest === undefined || !fromStream) return () => undefined;
     return (event) => {
       if (event.type !== 'started' && event.type !== 'usage') return;
       const observedAt = deps.now().toISOString();
@@ -506,18 +717,37 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     if (!s.ending) finish(s, 'finished');
   }
 
+  /** An answer that cannot be read counts as "has a VM": the chat is then refused, not run on the host. */
+  function vmPlacementChanged(projectId: string, placedInVm: boolean): boolean {
+    let uses: boolean;
+    try {
+      uses = deps.vm?.runtime.usesVm(projectId) === true;
+    } catch (error) {
+      logger.log('warn', 'assistant vm placement unreadable', { projectId, ...errorFields(error) });
+      uses = true;
+    }
+    return uses !== placedInVm;
+  }
+
   async function launch(s: Session, prompt: string): Promise<void> {
     const adapter = s.adapter;
+    // ADR-0043: a project with a VM chats in it, in a checkout inside its VM folder.
+    const vm = deps.vm;
+    const cwd =
+      vm !== undefined && vm.runtime.usesVm(s.project.id)
+        ? await placeInVm(s, vm)
+        : s.project.rootPath;
     const spec: ManagedAgentSpec = {
       agentRunId: s.id,
       kind: 'assistant',
-      cwd: s.project.rootPath,
+      cwd,
       prompt,
       model: s.model,
       effort: s.effort,
       title: ASSISTANT_SESSION_TITLE,
       leadTools: (name, input) => tool(s, name, input),
     };
+    if (s.vm !== undefined) spec.vm = s.vm;
     const source = deps.codeMap;
     if (source !== undefined) {
       s.mapCommit = source.summary(s.project.id).manifest?.commit ?? null;
@@ -525,7 +755,16 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       if (repoMap !== undefined) spec.repoMap = repoMap;
     }
     if (adapter.capabilities.denyRead) spec.denyRead = [...(await deps.denyRead())];
-    if (s.ending) return;
+    if (s.ending) {
+      releaseVm(s);
+      return;
+    }
+    // ADR-0043: the placement was decided before several awaits. A VM that appeared or went
+    // meanwhile must not leave the chat on the host: the start is refused instead.
+    if (vmPlacementChanged(s.project.id, s.vm !== undefined)) {
+      releaseVm(s);
+      throw new VmUnavailableError(VM_CHANGED_REASON);
+    }
     const handle = adapter.start(spec, {
       requestPermission: () => {
         logger.log('info', 'assistant tool use denied', {
@@ -542,6 +781,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
   // ---------------------------------------------------------------- API
 
   function sweep(): void {
+    retryUnconfirmed();
     const now = deps.now().getTime();
     for (const s of [...sessions.values()]) {
       if (now - s.lastActivity >= idleMs) finish(s, 'idle');
@@ -562,6 +802,15 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
           409,
           'provider_unavailable',
           "This provider cannot offer the assistant's tools",
+        );
+      }
+      // ADR-0043: a project with a VM chats in it; a provider that cannot run there is refused
+      // here, never run on the host.
+      if (deps.vm?.runtime.usesVm(projectId) === true && adapter.capabilities.projectVm !== true) {
+        throw new HttpError(
+          409,
+          'provider_unavailable',
+          "This provider cannot run inside the project's VM yet",
         );
       }
       // A project whose folder was moved or deleted: the provider cannot start there, and the SDK's
@@ -629,6 +878,11 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
           await launch(s, text);
         } catch (error) {
           logger.log('warn', 'assistant start failed', { projectId, ...errorFields(error) });
+          if (error instanceof VmUnavailableError) {
+            // The app's own sentence (a VM step failed): the chat says why, and never ran.
+            finish(s, 'failed', error.message);
+            throw new HttpError(409, 'vm_unavailable', error.message);
+          }
           finish(s, 'failed', 'The assistant could not start.');
           throw new HttpError(409, 'assistant_failed', 'The assistant could not start');
         }
@@ -723,12 +977,25 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       return { replay, unsubscribe: () => c.listeners.delete(listener) };
     },
 
+    vmInUse(projectId) {
+      // A chat whose agent was not confirmed stopped keeps its hold on the VM until it is.
+      if (stopUnconfirmed(projectId)) return true;
+      const s = sessions.get(projectId);
+      if (s === undefined || s.ending) return false;
+      // From the first message (the agent is being placed) until the chat ends.
+      return s.vm !== undefined || s.checkedOut === true || s.status === 'starting';
+    },
+
     sweep,
 
     close() {
       closed = true;
       if (timer !== undefined) clearInterval(timer);
       for (const s of [...sessions.values()]) finish(s, 'server-stop');
+    },
+
+    async idle() {
+      while (vmPending.size > 0) await Promise.allSettled([...vmPending]);
     },
   };
 

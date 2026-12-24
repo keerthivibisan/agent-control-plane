@@ -83,9 +83,10 @@ logic lives in the services (`board/`, `control/`, `workflow/`, ...), never in a
 
 ## Project VMs (ADR-0043, proposed)
 
-`vm/` holds one Docker Sandboxes VM per project; no agent runs in it yet. `vm/sbx-client.ts` runs
-`sbx` (argument arrays, `shell: false`, own process group, filtered environment, time limit) and
-`vm/project-vm-service.ts` decides when. Mounted with the control panel.
+`vm/` holds one Docker Sandboxes VM per project. `vm/sbx-client.ts` runs `sbx` (argument arrays,
+`shell: false`, own process group, filtered environment, time limit) and `vm/project-vm-service.ts`
+decides when. Mounted with the control panel. `vm/agent-runtime.ts` is what agents use: it makes
+sure the VM runs, hands out a per-agent VM spec and stops an agent's process.
 
 - Create, start, stop and remove are the owner's actions. One action per project at a time
   (`409 vm_busy`); `GET` is never blocked and shows `busy`. A create or start also refuses while
@@ -100,6 +101,59 @@ logic lives in the services (`board/`, `control/`, `workflow/`, ...), never in a
   reconcile after start removes `acp-p-*` VMs of this data folder that have no record. Not in demo
   mode.
 - `sbx` output is never logged or stored: logs carry project ids, failure kinds and counts.
+- A create or start is refused with `409 vm_in_use` while another project's running VM has agents
+  (`inUse`, wired in `bootstrap.ts` to the control service and the assistant); nothing is stopped.
+
+### Agents in the VM
+
+For a project with a VM record (`vmRuntime.usesVm`), `control/service.ts` starts every agent in
+the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rework turns) and
+`assistant/service.ts` does the same for the chat. One helper, `vmFor`, does it for all roles:
+
+- a provider without `capabilities.projectVm` is refused before anything is prepared;
+- `vmRuntime.prepare` makes the VM ready and returns the `AgentVmSpec` for `spec.vm`; a failure
+  refuses the start (`vm-unavailable`, a diagnostic, the lead told, an app comment on the ticket)
+  and the agent never runs on the host;
+- every turn has its own identity in the VM (`<agent run id>-<16 hex>`, made by `prepare`); the
+  next turn of the same agent (rework, follow-up) starts only after the previous turn's release
+  has ended (`releases` in `control/service.ts`), and `prepare` hands back a lease on the VM that
+  `vmFor` ends once the agent is registered as holding it;
+- just before the adapter starts (control service and assistant), `vmPlacementChanged` reads `vmRuntime.usesVm` again: a VM that
+  appeared or went meanwhile refuses the start (`vm-unavailable`), never a launch on the host;
+- the VM is stopped (`vmRuntime.stop`) exactly once when the agent's turn ends: on a refusal, a
+  stop while starting, an adapter that throws, a finished turn, a forced cancellation and at
+  shutdown. `stop` answers `{ stopped }` after TERM to the agent's process group and cgroup, a grace
+  period and KILL (also after a clean exit of the client: the stop script says when nothing is
+  alive, and then no grace is waited; a turn that never ran gets no command), true only when the
+  client has exited or the VM is stopped (a client that outlives TERM and KILL gets the whole VM
+  stopped). The agent has `sudo` in its VM, so this is advisory. An agent not confirmed stopped
+  (`stopped: false`) keeps its hold and its checkout, no agent of the project is prepared
+  (`vm-unavailable`), and each sweep asks again; the assistant does the same for a chat. The
+  sweep's forced cancellation waits for it, so a run whose agent is not confirmed stopped keeps
+  cancelling.
+  Read checkouts (`workspace/manager.ts`: `readCheckout`, `assistantCheckout`) and run
+  folders (`vmRunFolder`) are removed with it, and the start-up cleanup removes leftovers;
+- helpers, testers and reviewers use the VM-folder layout from `workspace/vm-layout.ts`; the lead,
+  planner, researcher, follow-up turns and the assistant read their own checkout under
+  `<vm folder>/read/`; attachment copies and the skills plugin are under
+  `<vm folder>/runs/<run id>/`, in a new folder per agent start;
+- nothing in the VM folder is trusted, and while its VM may run the host follows no path into it
+  (ADR-0043 §6): every `sbx exec` goes through one gateway (`createVmGateway` in `vm/vm-exec.ts`:
+  the lock of VM switching, the VM running and its generation checked under it); writes and
+  removals run inside the VM over `sbx exec` (`vm/vm-exec.ts`, argv from
+  core's `sbxVm…Argv`; `VmLayout.place`, `remove` and `overwrite` in `workspace/vm-layout.ts`, a
+  tar packed by `workspace/vm-tar.ts`); host git on a VM tree works on a host-only snapshot the
+  VM streams out (`withTree` in `workspace/manager.ts`, `VmLayout.snapshot`, the strict
+  `extractTar`), with the trusted `--git-dir` from the owner's repository (the git runner's
+  `confinedRoots` refuses any path in the VM folder); with the VM held stopped (`useVm` in
+  `vm/project-vm-service.ts`) the host may act itself. Setup and checks run in host-only
+  checkouts (`board/checks.ts`), start-up cleanup stops each VM first (`vmSweep` in
+  `bootstrap.ts`), and a VM agent's usage is recorded from the managed stream
+  (`control/managed-usage.ts`), never from its transcripts;
+- the adapter side (`applyVm`, the spawner) is in `@acp/adapter-claude-code`; this package only
+  supplies the runtime (`bootstrap.ts`).
+
+A project without a VM is untouched: no `prepare`, no `spec.vm`, the same folders as before.
 
 ## Managed runs in short
 

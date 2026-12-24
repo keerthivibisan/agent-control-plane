@@ -162,6 +162,8 @@ export interface FakeAdapterOptions {
   /** Default `claude-code`; `codex` also defaults the capabilities to Codex's. */
   provider?: ManagedProviderId;
   capabilities?: ManagedCapabilities;
+  /** ADR-0043: the default Claude capabilities also hold `projectVm` (the adapter runs in a VM). */
+  projectVm?: boolean;
   /** Gives the adapter a `checkAvailable` (CX-4); absent, it has none (always available). */
   checkAvailable?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
 }
@@ -201,6 +203,7 @@ export function createFakeManagedAdapter(options: FakeAdapterOptions = {}): Fake
               denyRead: false,
               leadTools: true,
               followUp: true,
+              ...(options.projectVm === true && { projectVm: true }),
             }),
       start(spec, callbacks) {
         const agent = new FakeAgent(spec, callbacks);

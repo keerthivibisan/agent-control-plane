@@ -38,5 +38,7 @@ export async function workspaceFromRow(
     branch: row.branch,
     baseBranch: row.baseBranch,
     baseCommit: row.baseCommit ?? '',
+    // ADR-0043: a worktree in a project's VM folder is only accepted for the project it names.
+    projectId: row.projectId,
   };
 }

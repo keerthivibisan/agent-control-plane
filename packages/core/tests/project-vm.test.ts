@@ -7,9 +7,17 @@ import {
   ProjectVmArgvError,
   ProjectVmSettingsSchema,
   ProjectVmStatusSchema,
+  VM_AGENT_PREPARE_SCRIPT,
+  VM_AGENT_RUN_ID,
+  VM_AGENT_START_SCRIPT,
+  VM_AGENT_STOP_SCRIPT,
   parseSbxList,
   projectVmName,
   projectVmStatusOf,
+  sbxAgentExecArgv,
+  sbxAgentPrepareArgv,
+  sbxAgentStopArgv,
+  sbxClaudeVersionArgv,
   sbxCreateArgv,
   sbxListArgv,
   sbxRemoveArgv,
@@ -306,5 +314,201 @@ describe('projectVmStatusOf', () => {
 
   it('reads no entry as absent', () => {
     expect(projectVmStatusOf(undefined)).toBe('absent');
+  });
+});
+
+describe('agent argument arrays (inside the VM)', () => {
+  const exec = (over: Partial<Parameters<typeof sbxAgentExecArgv>[0]> = {}) =>
+    sbxAgentExecArgv({
+      name: NAME,
+      cwd: `${FOLDER}/repo`,
+      agentRunId: 'run-1',
+      envNames: ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT'],
+      args: ['--output-format', 'stream-json'],
+      ...over,
+    });
+
+  it('builds exec exactly: the fixed start script, the run id, claude and its arguments', () => {
+    expect(exec()).toEqual([
+      '--no-input',
+      'exec',
+      '-i',
+      '-w',
+      `${FOLDER}/repo`,
+      '-e',
+      'CLAUDE_CONFIG_DIR',
+      '-e',
+      'CLAUDE_CODE_ENTRYPOINT',
+      NAME,
+      'setsid',
+      '--wait',
+      'bash',
+      '-c',
+      VM_AGENT_START_SCRIPT,
+      'acp-agent',
+      'run-1',
+      'claude',
+      '--output-format',
+      'stream-json',
+    ]);
+  });
+
+  it('builds exec without environment names or arguments', () => {
+    const argv = exec({ envNames: [], args: [] });
+    expect(argv).not.toContain('-e');
+    expect(argv.slice(-3)).toEqual(['acp-agent', 'run-1', 'claude']);
+  });
+
+  it('passes each environment name once, and never a value', () => {
+    const argv = exec({ envNames: ['A_B', 'A_B', 'C'] });
+    expect(argv.filter((a) => a === '-e')).toHaveLength(2);
+    expect(argv.join(' ')).not.toContain('=');
+  });
+
+  it('keeps arguments that look like options or shell text as plain arguments after claude', () => {
+    const args = ['--', '-e', 'X=1', '$(id)', '; rm -rf /', '`x`', '', '--name', NAME];
+    const argv = exec({ args });
+    const at = argv.indexOf('claude');
+    expect(argv.slice(at + 1)).toEqual(args);
+    // The script is the one fixed string; nothing else is script text.
+    expect(argv.filter((a) => a === VM_AGENT_START_SCRIPT)).toHaveLength(1);
+    expect(argv[argv.indexOf('-c') + 1]).toBe(VM_AGENT_START_SCRIPT);
+  });
+
+  it('refuses a hostile VM name in every agent builder', () => {
+    const hostile = ['ACP-P-X', 'acp-p-a b', '--force', 'acp-check-x', '', 'acp-p-x\n--force'];
+    for (const name of hostile) {
+      const label = JSON.stringify(name);
+      expect(
+        codeOf(() => exec({ name })),
+        label,
+      ).toBe('invalid-name');
+      expect(
+        codeOf(() => sbxAgentStopArgv({ name, agentRunId: 'run-1', signal: 'TERM' })),
+        label,
+      ).toBe('invalid-name');
+      expect(
+        codeOf(() => sbxAgentPrepareArgv({ name, configDir: `${FOLDER}/claude/run-1` })),
+        label,
+      ).toBe('invalid-name');
+      expect(
+        codeOf(() => sbxClaudeVersionArgv(name)),
+        label,
+      ).toBe('invalid-name');
+    }
+  });
+
+  it('refuses a hostile agent run id in exec and stop', () => {
+    const hostile = [
+      '',
+      'a/b',
+      '../x',
+      'a b',
+      'a;b',
+      'a\nb',
+      'a\0b',
+      '$(id)',
+      'a.b',
+      'a_b',
+      'a'.repeat(101),
+    ];
+    for (const agentRunId of hostile) {
+      const label = JSON.stringify(agentRunId);
+      expect(VM_AGENT_RUN_ID.test(agentRunId), label).toBe(false);
+      expect(
+        codeOf(() => exec({ agentRunId })),
+        label,
+      ).toBe('invalid-argv');
+      expect(
+        codeOf(() => sbxAgentStopArgv({ name: NAME, agentRunId, signal: 'KILL' })),
+        label,
+      ).toBe('invalid-argv');
+    }
+  });
+
+  it('accepts a run id of letters, digits and hyphens up to 100 characters', () => {
+    // After `acp-agent` every word is a positional parameter of the script, even one with a dash.
+    for (const agentRunId of [UUID, 'A', '-x', 'a'.repeat(100)]) {
+      expect(exec({ agentRunId })).toContain(agentRunId);
+    }
+  });
+
+  it('refuses a working folder that is not absolute, normalized and plain', () => {
+    for (const cwd of ['', 'repo', '/', '/a/../b', '/a//b', '/a:b', '/a\nb', '/-x', '/a/-b']) {
+      expect(
+        codeOf(() => exec({ cwd })),
+        JSON.stringify(cwd),
+      ).toBe('invalid-path');
+    }
+  });
+
+  it('refuses an environment name that is not an upper-case variable name', () => {
+    for (const n of ['', 'a', 'A-B', 'A B', 'A=B', '1A', 'A\n', '-e', 'A'.repeat(65), '$X']) {
+      expect(
+        codeOf(() => exec({ envNames: [n] })),
+        JSON.stringify(n),
+      ).toBe('invalid-argv');
+    }
+    expect(exec({ envNames: ['A'.repeat(64), '_X1'] })).toContain('_X1');
+  });
+
+  it('refuses arguments with a NUL, an argument that is too long, and too many arguments', () => {
+    expect(codeOf(() => exec({ args: ['ok', 'a\0b'] }))).toBe('invalid-argv');
+    expect(codeOf(() => exec({ args: ['x'.repeat(256 * 1024 + 1)] }))).toBe('invalid-argv');
+    expect(exec({ args: ['x'.repeat(256 * 1024)] })).toBeDefined();
+    expect(codeOf(() => exec({ args: Array.from({ length: 513 }, () => 'x') }))).toBe(
+      'invalid-argv',
+    );
+    expect(exec({ args: Array.from({ length: 512 }, () => 'x') })).toBeDefined();
+  });
+
+  it('builds stop exactly, with TERM or KILL and nothing else as the signal', () => {
+    for (const signal of ['TERM', 'KILL'] as const) {
+      expect(sbxAgentStopArgv({ name: NAME, agentRunId: 'run-1', signal })).toEqual([
+        '--no-input',
+        'exec',
+        NAME,
+        'bash',
+        '-c',
+        VM_AGENT_STOP_SCRIPT,
+        'acp-stop',
+        'run-1',
+        signal,
+      ]);
+    }
+    // A value outside the type (a cast, a bad caller) becomes TERM, never script text.
+    expect(
+      sbxAgentStopArgv({ name: NAME, agentRunId: 'run-1', signal: '9; reboot' as never }).at(-1),
+    ).toBe('TERM');
+  });
+
+  it('builds prepare exactly, and refuses a folder sbx or the script would misread', () => {
+    expect(sbxAgentPrepareArgv({ name: NAME, configDir: `${FOLDER}/claude/run-1` })).toEqual([
+      '--no-input',
+      'exec',
+      NAME,
+      'bash',
+      '-c',
+      VM_AGENT_PREPARE_SCRIPT,
+      'acp-prepare',
+      `${FOLDER}/claude/run-1`,
+    ]);
+    for (const configDir of ['', 'claude/run-1', '/a/../b', '/a:b', '/a\nb', '/-x', '/a/-b', '/']) {
+      expect(
+        codeOf(() => sbxAgentPrepareArgv({ name: NAME, configDir })),
+        JSON.stringify(configDir),
+      ).toBe('invalid-path');
+    }
+  });
+
+  it('builds the claude version probe exactly', () => {
+    expect(sbxClaudeVersionArgv(NAME)).toEqual(['--no-input', 'exec', NAME, 'claude', '--version']);
+  });
+
+  it('keeps the scripts free of anything a caller supplies', () => {
+    for (const script of [VM_AGENT_START_SCRIPT, VM_AGENT_STOP_SCRIPT, VM_AGENT_PREPARE_SCRIPT]) {
+      expect(script).not.toContain(NAME);
+      expect(script).not.toContain(FOLDER);
+    }
   });
 });
