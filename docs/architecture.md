@@ -145,6 +145,20 @@ SQLite through `better-sqlite3` (synchronous, in-process; ADR-0003):
 through REST, so the UI never shows data that is not persisted. `Last-Event-ID` resumes from the
 event row id, and a heartbeat comment is sent every 15 s.
 
+## 6a. Renaming and re-pointing a project (`PATCH /api/projects/:id`) [implemented]
+
+`PATCH /api/projects/:id` takes `{ name?, rootPath? }` (at least one; `UpdateProjectInput` in
+`@acp/core/api`) and returns the `ProjectDto`. It renames the project and/or re-points its root
+path. Only the database changes: nothing is moved, created or deleted on disk. A new root is
+normalized like on registration; a root already used by another project answers 409, an unknown
+project 404, an invalid body 400. After a re-point, sessions that were unassigned are matched
+against the new root, and a `projects-changed` notice is published.
+
+In project **Settings**, the Folder fact is an editor (a new absolute path and Save). When the
+registered folder no longer exists on disk, the setup, harness and context views show a
+missing-folder notice instead of failing, and the folder editor stays available so the path can
+be fixed.
+
 ## 7. Network posture [implemented]
 
 - The server binds `127.0.0.1` only.
@@ -253,6 +267,11 @@ flowchart LR
 - A version 1 workflow is migrated on read; a run snapshots its graph and compile context, so a
   restart compiles the same program.
 - Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop".
+- Patterns guide (web only, no contract change): the Workflow page's "Patterns…" dialog explains seven
+  orchestration patterns and applies five of them (1, 2, 5, 6, 7) as a `custom` graph built on these
+  templates (`packages/web/src/features/workflow/patterns/`). Patterns 3 and 4 are guidance only.
+  Pattern 6 uses a single named helper and direct reviewer rework. Its description asks the
+  lead to preserve the ticket text and separate context. ACP does not verify the lead’s wording.
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps
   onto the nearest block that accepts it, or is made by clicking a connector and then a block, or
   with "Link to…" in the block's panel or menu. Every one of these, and moving a link's end, asks

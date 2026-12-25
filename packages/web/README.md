@@ -52,7 +52,7 @@ final step) are in `features/review-loop`; pull request, merge and branch parts 
 `features/branching`.
 
 **Workflow editor.** `features/workflow/editor/GraphEditor.tsx` draws the project's graph with React
-Flow (`@xyflow/react`): a palette of blocks, node and link panels, an issues list and templates.
+Flow (`@xyflow/react`): a palette of blocks, node and link panels, an issues list and templates. `features/workflow/patterns/` holds the Patterns guide: data for seven orchestration patterns, the graphs the runnable ones apply, and its dialog.
 Linking blocks: a connector on every side of a block (`nodes.tsx`); a dropped link snaps onto a
 valid block within `SNAP_RADIUS` (`linking.ts`); click a connector, then a block; the "Link to…"
 menu (`LinkMenu.tsx`); drag a link's end to reconnect it; Undo and Redo (`history.ts`, at most
