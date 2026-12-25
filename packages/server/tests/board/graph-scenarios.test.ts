@@ -177,7 +177,8 @@ describe('review scenarios end to end (ADR-0023 §4)', () => {
     await planned(s, lead, ticket.id);
     // The first change misses fixed.txt (its check fails); the reviewer sends it back itself.
     const worker = await helperDone(s, lead, runId, { 'src/theme.ts': 'export {};\n' });
-    const first = await review(s, 'rework', 'Add the dark theme. Synthetic finding.');
+    const findings = 'Add the dark theme.\nKeep  both spaces and “quotes”.';
+    const first = await review(s, 'rework', findings);
     expect(first.reply).toContain('went back to the helper for rework');
     // The lead is told about the round, with no decision to take.
     expect(
@@ -188,7 +189,7 @@ describe('review scenarios end to end (ADR-0023 §4)', () => {
     const again = s.fake.byId(worker.id);
     expect(again).not.toBe(worker);
     expect(again.spec.rework).toEqual({ resumeSessionId: `sess-${worker.id}` });
-    expect(again.spec.prompt).toContain('Add the dark theme.');
+    expect(again.spec.prompt).toContain(findings);
     again.started(`sess-${worker.id}`);
     for (const [path, content] of Object.entries(DONE_FILES)) {
       writeFileSync(join(s.worktree(runId, worker.id), path), content);

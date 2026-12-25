@@ -1,3 +1,4 @@
+import { WorkflowGraphSchema } from '@acp/core';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { PatternsDialog } from '../../src/features/workflow/patterns/PatternsDialog';
@@ -32,6 +33,17 @@ describe('PatternsDialog', () => {
     fireEvent.click(screen.getByTestId('pattern-use'));
     expect(onApply).toHaveBeenCalledOnce();
     expect(onApply.mock.calls[0]?.[0]).toMatchObject({ version: 2, template: 'custom' });
+  });
+
+  it('applies Verbatim with a direct reviewer-to-helper rework route', () => {
+    const { onApply } = open();
+    fireEvent.click(screen.getByTestId('pattern-6'));
+    fireEvent.click(screen.getByTestId('pattern-use'));
+    const graph = WorkflowGraphSchema.parse(onApply.mock.calls[0]?.[0]);
+    expect(graph.template).toBe('custom');
+    expect(graph.edges).toContainEqual(
+      expect.objectContaining({ type: 'rework', from: 'review', to: 'helpers' }),
+    );
   });
 
   it('asks before replacing unsaved changes', () => {

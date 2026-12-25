@@ -27,6 +27,15 @@ export function patternGraph(
   opts: { projectMode: ApprovalMode; legacyV1?: LegacyWorkflowV1 | undefined },
 ): WorkflowGraph {
   const base = templateGraph(setup.base, { planner: setup.planner, ...opts });
+  // Keep the pool id so the lead assignment and both review links stay connected.
+  const helper = setup.namedHelper;
+  if (helper !== undefined) {
+    base.nodes = base.nodes.map((node) =>
+      node.type === 'helper-pool'
+        ? { ...node, type: 'helper', ...helper, maxInstances: 1, canStartHelpers: false }
+        : node,
+    );
+  }
   const finals: WorkflowNode[] = [];
   const edges: WorkflowEdge[] = [...base.edges];
 

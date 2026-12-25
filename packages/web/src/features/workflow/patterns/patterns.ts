@@ -22,6 +22,8 @@ export interface PatternSetup {
   finalReviewers?: readonly { id: string; label: string; agent: string }[];
   /** Add the tester after the ticket merge, its change reviewed like a helper's. */
   tester?: boolean;
+  /** Replace the generic pool with one named helper described in the lead brief. */
+  namedHelper?: { label: string; description: string };
 }
 
 export interface OrchestrationPattern {
@@ -127,11 +129,20 @@ export const ORCHESTRATION_PATTERNS: readonly OrchestrationPattern[] = [
     idea: 'A coordinator that paraphrases the task loses detail. Hand the original text on unchanged.',
     whenToUse: 'The plan or a helper’s result does not match what you asked for.',
     inAcp:
-      'Not enforced by the engine. The lead writes each helper’s task itself, so it may rephrase yours. You can ask for it in the ticket text or the lead chat.',
-    caveat: 'Whether ACP’s helper briefs keep the ticket text unchanged is not yet checked.',
+      'The lead gets instructions to copy the ticket exactly and add context separately. A reviewer sends rework findings directly to the Verbatim helper.',
+    caveat:
+      'ACP asks the lead to copy the ticket but cannot verify the wording. Review findings still go through redaction and length limits.',
     kickoff:
       'When you start a helper, paste my task text exactly as written, then add a separate “Context” section if needed. Never rewrite or summarize the task itself. When you send work back, quote the reviewer’s findings word for word.',
-    setup: null,
+    setup: {
+      base: 'reviewer-helper-loop',
+      planner: false,
+      namedHelper: {
+        label: 'Verbatim helper',
+        description:
+          'Copy the ticket title and description word for word into the helper task. Preserve line breaks. Put the assigned step and extra context in a separate Context section.',
+      },
+    },
   },
   {
     id: 'team-loop',

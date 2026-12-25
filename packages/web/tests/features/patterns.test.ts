@@ -21,8 +21,8 @@ describe('orchestration patterns (data)', () => {
     }
   });
 
-  it('applies a setup only to patterns the engine can run (1, 2, 5, 7)', () => {
-    expect(runnable.map((p) => p.number)).toEqual([1, 2, 5, 7]);
+  it('applies a setup only to patterns the engine can run (1, 2, 5, 6, 7)', () => {
+    expect(runnable.map((p) => p.number)).toEqual([1, 2, 5, 6, 7]);
     for (const p of ORCHESTRATION_PATTERNS.filter((x) => x.setup === null)) {
       expect(p.inAcp).toMatch(/^Not (available|enforced)/);
     }
@@ -58,6 +58,18 @@ describe('pattern graph contents', () => {
       'reviewer-tests',
     ]);
     expect(g.edges.some((e) => e.from === 'ticket-merge' && e.to === 'owner-merge')).toBe(false);
+  });
+
+  it('pattern 6 gives the lead explicit handoff instructions and no generic fallback', () => {
+    const graph = WorkflowGraphSchema.parse(byNumber(6));
+    expect(graph.nodes.find((n) => n.type === 'helper')?.description).toContain('word for word');
+    expect(graph.nodes.filter((n) => n.type === 'helper' || n.type === 'helper-pool')).toEqual([
+      expect.objectContaining({
+        type: 'helper',
+        label: 'Verbatim helper',
+        canStartHelpers: false,
+      }),
+    ]);
   });
 
   it('pattern 7 has a planner, a change reviewer and a tester', () => {

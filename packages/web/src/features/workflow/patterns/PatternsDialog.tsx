@@ -25,7 +25,7 @@ function Section({ title, children }: { title: string; children: string }) {
 
 /**
  * The seven orchestration patterns: what each is for, how it maps to ACP, and a prompt to copy.
- * The runnable ones (1, 2, 5, 7) replace the editor's graph, like a template, after the same
+ * The runnable ones (1, 2, 5, 6, 7) replace the editor's graph, like a template, after the same
  * confirm when there are unsaved changes; the others are guidance only. Nothing is stored until Save.
  */
 export function PatternsDialog({
