@@ -12,7 +12,7 @@ import {
 import type { ProjectVmRepository } from '@acp/db';
 import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
-import { WorkspaceError } from '../workspace/errors.js';
+import { VmRefusedError, WorkspaceError } from '../workspace/errors.js';
 import type { VmArgv, VmExec } from '../workspace/vm-layout.js';
 import type { ProjectVmService, VmExecLock, VmFolderAccess } from './types.js';
 
@@ -349,11 +349,13 @@ export function createVmExec(deps: VmExecDeps): VmExec {
       const result = await deps.gateway.run(projectId, args, io);
       if (result.kind === 'refused') {
         logger.log('warn', 'vm exec: command refused', { why: result.why });
-        throw new WorkspaceError(
-          'invalid-workspace',
+        throw new VmRefusedError(
+          result.why,
           result.why === 'not-running'
             ? "The project's VM is not running, so the command was not started"
-            : "A command in the project's VM did not succeed",
+            : result.why === 'stale'
+              ? "The project's VM changed, so the command was not started"
+              : "A command in the project's VM did not succeed",
         );
       }
       if (result.code !== 0) {

@@ -17,9 +17,11 @@ import { GitBranchNameSchema, HARNESS_MANIFEST_PATH } from '@acp/core';
 import { z } from 'zod';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
 import { changedFiles, parseNumstat, type ChangedFile } from './diff.js';
-import { GitCommandError, WorkspaceError } from './errors.js';
+import { GitCommandError, TreeInspectRefusal, VmRefusedError, WorkspaceError } from './errors.js';
 import { AGENT_ATTACHMENTS_DIR } from '../attachments/agent-copies.js';
 import {
+  READ_ONLY_GIT_CONFIG,
+  READ_ONLY_GIT_ENV,
   VM_TREE_GIT_ENV,
   createGitRunner,
   isInsideRoot,
@@ -27,7 +29,7 @@ import {
   type GitRunner,
 } from './git.js';
 import { assertSafeId, branchFor, isSafeId } from './ids.js';
-import { createVmLayout, type VmFolderReach } from './vm-layout.js';
+import { createVmLayout, type SnapshotExcludes, type VmFolderReach } from './vm-layout.js';
 import { addVmWorktree, commonDirOf, registeredAdminDir } from './vm-worktree.js';
 import { outputPathspecs, readSmallFile, setupOutputsOf } from './setup-outputs.js';
 import {
@@ -273,6 +275,26 @@ export interface ReadCheckoutInput {
   commit: string;
 }
 
+/** What `WorkspaceManager.inspect` hands to its callback. Valid only until the callback returns. */
+export interface InspectedTree {
+  /** The tree's git folder: trusted, from the owner's repository (never the tree's own `.git`). */
+  gitDir: string;
+  /** The files to compare: a host-only copy for a VM tree, the worktree itself otherwise. */
+  workTree: string;
+  /** The branch head the tree was read at, resolved once. */
+  head: string;
+  /** Names and paths the copy leaves out (empty outside a VM). */
+  exclusions: readonly string[];
+  /**
+   * The same, as structure: `names` at any level, `paths` from the top of the repository. A
+   * comparison keeps the tracked entries under them as they are at `head`, since the copy cannot
+   * show them.
+   */
+  excluded: SnapshotExcludes;
+  /** True when `workTree` is a copy made by the VM. */
+  copied: boolean;
+}
+
 export interface WorkspaceManager {
   create(
     projectRoot: string,
@@ -332,6 +354,21 @@ export interface WorkspaceManager {
    * null: checks recorded for a commit must have run on exactly that commit.
    */
   sealedHead(ws: Workspace): Promise<string | null>;
+  /**
+   * ADR-0043, the git broker: runs `fn` with the files of the tree `ws` available to read-only
+   * host git, and nothing else changed. A VM tree is copied (a strict tar from inside the VM, no
+   * `.git`, the same exclusions as a seal) into a host-only folder that is removed afterwards;
+   * the git folder is the one the owner's repository registered. The tree's own index, branch and
+   * objects are not touched, no merge is written back and no tree is repaired: a tree marked
+   * behind its branch refuses (`TreeInspectRefusal`, `tree-behind`), a VM that is not running
+   * refuses (`vm-not-running`; inspection never starts one) and so does a VM that is no longer
+   * `options.generation` (`vm-changed`). One operation at a time per tree, with seals and merges.
+   */
+  inspect<T>(
+    ws: Workspace,
+    options: { generation?: number },
+    fn: (tree: InspectedTree) => Promise<T>,
+  ): Promise<T>;
   /** Commits the helper's pending edits (one commit, attributed to the app) and reports the change. */
   seal(ws: Workspace, options?: { role?: string }): Promise<SealResult>;
   /**
@@ -680,7 +717,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   const worktreeKey = (path: string) => `worktree:${path}`;
   const repoKey = (repoRoot: string) => `repo:${repoRoot}`;
 
-  async function run(args: readonly string[], cwd: string, maxOutputBytes?: number) {
+  async function run(
+    args: readonly string[],
+    cwd: string,
+    maxOutputBytes?: number,
+    /** The broker's reads: no lazy fetch and no transport (`READ_ONLY_GIT_ENV`). */
+    readOnly = false,
+  ) {
     // ADR-0043: inside a VM folder git would trust a `.git` an agent can rewrite; such a tree is
     // only reached through `treeGit`, with its git folder from the owner's repository.
     if (inConfined(cwd)) {
@@ -689,8 +732,9 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
         'Host git does not run in a VM folder without its trusted git folder',
       );
     }
-    return git([...SAFE_GIT_CONFIG, ...args], {
+    return git([...SAFE_GIT_CONFIG, ...(readOnly ? READ_ONLY_GIT_CONFIG : []), ...args], {
       cwd,
+      ...(readOnly ? { env: READ_ONLY_GIT_ENV } : {}),
       ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
     });
   }
@@ -817,7 +861,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * must name exactly `<path>/.git`. The tree's own `.git` is never read, so a forged one (a file
    * or a whole folder with its own config, hooks or filters) has no effect.
    */
-  async function adminDirOf(repoRoot: string, path: string): Promise<string> {
+  async function adminDirOf(repoRoot: string, path: string, readOnly = false): Promise<string> {
     const want = join(path, '.git');
     const recordedIs = async (dir: string) =>
       (await readFile(join(dir, 'gitdir'), 'utf8').catch(() => null))?.trim() === want;
@@ -827,7 +871,10 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     if (!isAbsolute(repoRoot) || inConfined(repoRoot)) {
       throw new WorkspaceError('invalid-workspace', "The tree's repository is not the owner's");
     }
-    const common = await commonDirOf(trustedGit, repoRoot);
+    const common = await commonDirOf(
+      readOnly ? (args, cwd) => run(args, cwd, undefined, true) : trustedGit,
+      repoRoot,
+    );
     if (inConfined(common)) {
       throw new WorkspaceError('invalid-workspace', "The tree's repository is not the owner's");
     }
@@ -880,6 +927,22 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   const SNAPSHOT_SKIPPED_NAMES = ['node_modules', '.venv', '__pycache__'] as const;
 
   /**
+   * What a snapshot of the VM tree `w` leaves out (`withTree`, `inspect`): the attachment copies,
+   * the declared setup outputs and the heavy folders the tree's HEAD does not track.
+   */
+  async function snapshotExcludes(
+    w: Workspace,
+    g: BoundGit,
+    strict = false,
+  ): Promise<SnapshotExcludes> {
+    const outputs = await setupOutputs(w, strict);
+    const tracked = await g.out(['ls-tree', '-r', '-z', '--name-only', 'HEAD']);
+    const parts = new Set(tracked.split('\0').flatMap((p) => p.split('/')));
+    const names = [AGENT_ATTACHMENTS_DIR, ...SNAPSHOT_SKIPPED_NAMES.filter((n) => !parts.has(n))];
+    return { names, paths: outputs };
+  }
+
+  /**
    * Runs `fn` with git for the tree `w`. Outside a VM folder: git in the tree. Inside one (ADR-0043
    * §6): the git folder is the one the owner's repository registered (`adminDirOf`), and the work
    * tree is a host-only folder: an empty one, or with `snapshot`, a copy of the agent's tree made
@@ -892,11 +955,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     w: Workspace,
     snapshot: boolean,
     fn: (g: BoundGit, copy: string | null) => Promise<T>,
+    /** The broker's reads (`inspect`): git may fetch nothing and start no transport. */
+    readOnly = false,
   ): Promise<T> {
     if (!inConfined(w.path)) return fn(await treeGit(w), null);
     const nested = vmSessions.get(w.path);
     if (nested !== undefined) return fn(nested, null);
-    const gitDir = await adminDirOf(w.repoRoot, w.path);
+    const gitDir = await adminDirOf(w.repoRoot, w.path, readOnly);
     const empty = await vm.stage();
     let workTree = empty;
     const g = bind((args, maxOutputBytes, input) =>
@@ -906,11 +971,12 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           `--work-tree=${workTree}`,
           ...SAFE_GIT_CONFIG,
           ...VM_TREE_GIT_CONFIG,
+          ...(readOnly ? READ_ONLY_GIT_CONFIG : []),
           ...args,
         ],
         {
           cwd: workTree,
-          env: VM_TREE_GIT_ENV,
+          env: readOnly ? READ_ONLY_GIT_ENV : VM_TREE_GIT_ENV,
           ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
           ...(input === undefined ? {} : { input }),
         },
@@ -920,21 +986,15 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     let copy: string | null = null;
     try {
       if (snapshot) {
-        const outputs = await setupOutputs(w);
-        const tracked = await g.out(['ls-tree', '-r', '-z', '--name-only', 'HEAD']);
-        const parts = new Set(tracked.split('\0').flatMap((p) => p.split('/')));
-        const names = [
-          AGENT_ATTACHMENTS_DIR,
-          ...SNAPSHOT_SKIPPED_NAMES.filter((n) => !parts.has(n)),
-        ];
-        copy = await vm.snapshot(w.path, { names, paths: outputs });
+        const excludes = await snapshotExcludes(w, g);
+        copy = await vm.snapshot(w.path, excludes);
         workTree = copy;
         // A tree left behind its branch (a write-back that failed, or never ended) is brought up
         // to it first, and then copied again: the first copy is what the VM had before.
         if (await resyncIfBehind(w, g, gitDir)) {
           await vm.dropSnapshot(copy);
           copy = null;
-          copy = await vm.snapshot(w.path, { names, paths: outputs });
+          copy = await vm.snapshot(w.path, excludes);
           workTree = copy;
         }
       }
@@ -1207,16 +1267,23 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * top of the repository: those the harness file at the worktree's base commit declares, and
    * those of the owner's checkout (whose setup steps are the ones that ran). Never staged.
    */
-  async function setupOutputs(w: Workspace): Promise<string[]> {
+  async function setupOutputs(w: Workspace, strict = false): Promise<string[]> {
     const g = await treeGit(w);
     const subdir = relative(w.path, w.cwd).split(sep).join('/');
     const prefix = subdir === '' ? '' : `${subdir}/`;
     const key = `${w.repoRoot}\0${w.baseCommit}\0${prefix}`;
+    const manifest = `${prefix}${HARNESS_MANIFEST_PATH}`;
     let fromBase = baseOutputs.get(key);
-    if (fromBase === undefined) {
+    if (strict) {
+      // The broker's read (git fetches nothing): a harness file that is in the commit's tree and
+      // cannot be read (a partial clone's missing blob) is an error, not an empty list, or the
+      // outputs would be left in the copy and counted as changes. `ls-tree` reads trees only.
+      const listed = await g.out(['ls-tree', '-z', w.baseCommit, '--', manifest]);
       fromBase = setupOutputsOf(
-        await g.probe(['show', `${w.baseCommit}:${prefix}${HARNESS_MANIFEST_PATH}`]),
+        listed === '' ? null : await g.out(['show', `${w.baseCommit}:${manifest}`]),
       );
+    } else if (fromBase === undefined) {
+      fromBase = setupOutputsOf(await g.probe(['show', `${w.baseCommit}:${manifest}`]));
       baseOutputs.set(key, fromBase);
     }
     const owner = setupOutputsOf(
@@ -1800,6 +1867,71 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       assertBranchName(ref.branch, reservedOf(ref));
       const { repoRoot } = await repoOf(ref.projectRoot);
       return refTip(repoRoot, ref.branch);
+    },
+
+    async inspect(ws, options, fn) {
+      const w = await validate(ws);
+      return serial(worktreeKey(w.path), async () => {
+        if (!inConfined(w.path)) {
+          // A legacy project (no VM): the worktree is the owner's own folder, read as it is (and,
+          // like every broker read, fetching nothing).
+          const g = bind((args, maxOutputBytes, input) =>
+            git([...SAFE_GIT_CONFIG, ...READ_ONLY_GIT_CONFIG, ...args], {
+              cwd: w.path,
+              env: READ_ONLY_GIT_ENV,
+              ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+              ...(input === undefined ? {} : { input }),
+            }),
+          );
+          await requireWorktree(w);
+          return fn({
+            gitDir: (await g.out(['rev-parse', '--absolute-git-dir'])).trim(),
+            workTree: w.path,
+            head: (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim(),
+            exclusions: [],
+            excluded: { names: [], paths: [] },
+            copied: false,
+          });
+        }
+        if ((await behindTrees()).has(w.path)) throw new TreeInspectRefusal('tree-behind');
+        return withTree(
+          w,
+          false,
+          async (g) => {
+            await requireWorktree(w);
+            const head = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+            // Strict: a harness file that cannot be read is a refusal, never "no outputs".
+            const excludes = await snapshotExcludes(w, g, true);
+            let copy: string;
+            try {
+              copy = await vm.snapshot(w.path, excludes, {
+                ...(options.generation === undefined ? {} : { generation: options.generation }),
+              });
+            } catch (error) {
+              if (error instanceof VmRefusedError && error.why === 'not-running') {
+                throw new TreeInspectRefusal('vm-not-running');
+              }
+              if (error instanceof VmRefusedError && error.why === 'stale') {
+                throw new TreeInspectRefusal('vm-changed');
+              }
+              throw error;
+            }
+            try {
+              return await fn({
+                gitDir: await adminDirOf(w.repoRoot, w.path),
+                workTree: copy,
+                head,
+                exclusions: [...excludes.names, ...excludes.paths],
+                excluded: excludes,
+                copied: true,
+              });
+            } finally {
+              await vm.dropSnapshot(copy);
+            }
+          },
+          true,
+        );
+      });
     },
 
     async sealedHead(ws) {
