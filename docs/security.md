@@ -561,8 +561,12 @@ runs as before.
       empties every configured driver's `clean`, `smudge` and `process` command. Signature
       checks are off on every read (`log.showSignature=false`, `--no-show-signature`), so a
       configured verifier never runs. A partial clone's missing object is never fetched
-      (`GIT_NO_LAZY_FETCH=1`, and `protocol.allow=never` for git before 2.44, which has no such
-      variable): the answer is `unavailable`. A forged `.git` is never in the copy, and a link is
+      (one read-only environment for every git call the broker makes, and for the manager calls it
+      reaches in `WorkspaceManager.inspect`: `GIT_NO_LAZY_FETCH=1`, an empty `GIT_ALLOW_PROTOCOL`
+      and `protocol.allow=never`; git before 2.44 has no `GIT_NO_LAZY_FETCH`, and the empty
+      allow list is what stops it, since a `protocol.<name>.allow` setting would beat the `-c`).
+      A harness file that the base commit lists and that cannot be read is an error, not "no
+      setup outputs": the answer is `unavailable`. A forged `.git` is never in the copy, and a link is
       stored as a link, so what a link points to on the host is never read.
     - _What the copy leaves out is not a deletion._ A tracked file under a setup output or
       another folder the copy leaves out stays in the temporary index as it is at the pinned

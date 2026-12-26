@@ -31,7 +31,7 @@ import { HttpError } from '../errors.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
 import { GitCommandError, TreeInspectRefusal } from './errors.js';
 import { LOG_FORMAT, fileChanges, parseLog } from './git-broker-parse.js';
-import { VM_TREE_GIT_ENV, type GitRunner } from './git.js';
+import { READ_ONLY_GIT_CONFIG, READ_ONLY_GIT_ENV, type GitRunner } from './git.js';
 import type { SnapshotExcludes } from './vm-layout.js';
 import {
   SAFE_GIT_CONFIG,
@@ -149,14 +149,12 @@ const READ_CONFIG: readonly string[] = [
   // No signature check on any read: `log.showSignature` of the repository would run its verifier.
   '-c',
   'log.showSignature=false',
-  // A partial clone's missing object is never fetched: no transport may start (git before 2.44
-  // has no `GIT_NO_LAZY_FETCH`, and this covers it).
-  '-c',
-  'protocol.allow=never',
+  // A partial clone's missing object is never fetched (see `READ_ONLY_GIT_ENV`).
+  ...READ_ONLY_GIT_CONFIG,
 ];
 
 /** The environment of every broker git call: no system config or attributes, no lazy fetch. */
-const READ_ENV: Readonly<Record<string, string>> = { ...VM_TREE_GIT_ENV, GIT_NO_LAZY_FETCH: '1' };
+const READ_ENV = READ_ONLY_GIT_ENV;
 
 const DIFF_OPTIONS = [
   '-M',
@@ -240,10 +238,14 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     if (known !== undefined) return known;
     const found = (
       await deps.git(
-        [...SAFE_GIT_CONFIG, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-        {
-          cwd: repoRoot,
-        },
+        [
+          ...SAFE_GIT_CONFIG,
+          ...READ_ONLY_GIT_CONFIG,
+          'rev-parse',
+          '--path-format=absolute',
+          '--git-common-dir',
+        ],
+        { cwd: repoRoot, env: READ_ENV },
       )
     ).stdout.trim();
     if (found === '') throw refuse('unavailable');
@@ -328,6 +330,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
         await deps.git(
           [
             ...SAFE_GIT_CONFIG,
+            ...READ_ONLY_GIT_CONFIG,
             `--git-dir=${tree.gitDir}`,
             'rev-parse',
             '--path-format=absolute',

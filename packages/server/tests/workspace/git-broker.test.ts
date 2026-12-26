@@ -1270,6 +1270,8 @@ describe(
       git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
       const clone = tempDir('acp-clone-');
       git(clone, 'clone', '--quiet', '--filter=blob:none', `file://${origin}`, '.');
+      // A per-protocol setting beats `protocol.allow=never`: only the environment stops it.
+      git(clone, 'config', 'protocol.file.allow', 'always');
       const ws = await t.manager.create(clone, RUN, AGENT, { projectId: A });
       // A later commit of the origin: its blob is not in the clone, which only knows where to ask.
       write(origin, 'late.txt', 'only in the origin\n');
@@ -1326,6 +1328,60 @@ describe(
           expect.arrayContaining(['protocol.allow=never', 'log.showSignature=false']),
         );
       }
+    });
+
+    it('runs every git call of every tool with no lazy fetch and no transport allowed', async () => {
+      const t = setup();
+      const { ws } = await vmTree(t);
+      write(ws.path, 'a.txt', 'a\n');
+      t.calls.length = 0;
+
+      await t.broker.status(t.access(), { viewId: VIEW });
+      await t.broker.diff(t.access(), { viewId: VIEW, comparison: 'workspace-vs-head' });
+      await t.broker.log(t.access(), { viewId: VIEW, anchor: 'workspace-head' });
+      await t.broker.show(t.access(), { viewId: VIEW, commit: head(ws.path) });
+
+      expect(t.calls.length).toBeGreaterThan(10);
+      for (const call of t.calls) {
+        const env = (call.options as { env?: Record<string, string> }).env;
+        expect(env?.GIT_NO_LAZY_FETCH, (call.args as string[]).join(' ')).toBe('1');
+        expect(env?.GIT_ALLOW_PROTOCOL, (call.args as string[]).join(' ')).toBe('');
+        expect(call.args, (call.args as string[]).join(' ')).toContain('protocol.allow=never');
+      }
+    });
+
+    it('refuses as unavailable, and fetches nothing, when the harness file of the base commit is a missing blob', async () => {
+      const t = setup();
+      const origin = makeRepo({ 'README.md': 'hello\n' });
+      git(origin, 'config', 'uploadpack.allowFilter', 'true');
+      git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+      const clone = tempDir('acp-clone-');
+      git(clone, 'clone', '--quiet', '--filter=blob:none', `file://${origin}`, '.');
+      git(clone, 'config', 'protocol.file.allow', 'always');
+      const ws = await t.manager.create(clone, RUN, AGENT, { projectId: A });
+      // A later commit declares setup outputs; its harness blob is not in the clone.
+      write(
+        origin,
+        '.acp/harness.json',
+        JSON.stringify({
+          version: 1,
+          setup: [{ id: 'i', name: 'I', argv: ['true'], timeoutSec: 5, outputs: ['deps'] }],
+          checks: [{ id: 'c', name: 'C', argv: ['true'], timeoutSec: 5, required: true }],
+        }),
+      );
+      git(origin, 'add', '--all');
+      git(origin, 'commit', '--quiet', '-m', 'harness');
+      git(clone, 'fetch', '--quiet', 'origin');
+      const late = head(clone, 'origin/main');
+      t.record(clone, { ...ws, baseCommit: late });
+      const before = repoDigest(clone);
+
+      expect(await codeOf(t.broker.status(t.access(), { viewId: VIEW }))).toBe('unavailable');
+      expect(
+        await codeOf(t.broker.diff(t.access(), { viewId: VIEW, comparison: 'workspace-vs-head' })),
+      ).toBe('unavailable');
+
+      expect(repoDigest(clone)).toBe(before);
     });
 
     it('puts --no-show-signature on both metadata reads', async () => {
