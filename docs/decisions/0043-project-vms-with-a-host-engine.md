@@ -190,9 +190,11 @@ measured `sbx` v0.56.0. It found the following:
      the VM's rules and adopts an untracked sandbox rule only when it matches exactly one pending
      host and was not on the VM before the call (the row stores the ids that were; a rule the owner
      added by hand is never adopted). With no new rule, or several, nothing is adopted or removed,
-     the apply fails and agents are refused until the owner saves the policy again. A host whose
-     rule is "already covered" is read again and adopts only a new exact-match rule that was not in
-     the first listing. A row left unresolved keeps the state off `applied` and refuses the agent.
+     the apply fails and agents are refused until the owner saves the policy again. A host that
+     `sbx` answers is "already covered" is recorded as covered, not owned: ACP never adopts a rule
+     from that answer and never removes the rule. The rules are read again only to catch a rule
+     for the host that appeared meanwhile; one that did makes ownership unprovable (nothing is
+     adopted or removed, the apply fails until the owner saves again). A row left unresolved keeps the state off `applied` and refuses the agent.
      A removal removes every tracked or adopted rule that is not in the policy.
    - **Enforcement history.** `project_policy_apply.enforced_since` (migration 0022) is set when the
      global policy is first seen deny-all and is never cleared by a failure, only by a positive
@@ -205,7 +207,10 @@ measured `sbx` v0.56.0. It found the following:
      global policy is still not deny-all) and, after that wait, that no stop came. A `PUT`, a failed
      apply or a switched global policy invalidates a prepared launch (`vm-unavailable`; the agent
      is prepared again on its next turn); an unreadable or unrecognised rule list refuses with a
-     separate retryable reason.
+     separate retryable reason. The hash is checked again after the `sbx` read, and a policy save
+     runs under the same machine-wide lock that launch authorization holds from its check to the
+     spawn, so a save waits for an authorization in flight (or refuses it) and a stale launch is
+     never admitted.
    - **Not implemented:** the SHA-256 on approvals, checks and merges, `evaluatePolicy`, and the
      other policy fields. Whether `sbx policy init deny-all` leaves exactly the rules the
      detector expects (a global network deny of `**`, no global network allow) was written

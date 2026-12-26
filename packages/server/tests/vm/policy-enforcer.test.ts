@@ -11,6 +11,8 @@ import {
 import { BALANCED_RULES, DENY_ALL_RULES, KIT_RULE_ID } from './fakes.js';
 import { policyOf, setupEnforcer } from './policy-fixture.js';
 
+const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+
 /*
  * ADR-0043 §6 and §7 (proposed): holding a project VM to its allowlist. The scripted sbx behaves
  * like the real one measured on 0.56.0: a rule per host, ids on add, a refusal to remove an
@@ -418,7 +420,6 @@ describe('policy enforcer: the rule journal', () => {
     editable: true,
     resources: [host],
   });
-  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
   const tracked = (s: ReturnType<typeof setupEnforcer>) =>
     s.ws.projectPolicyApply.listRules(s.projectId).map((r) => r.resource);
 
@@ -561,10 +562,38 @@ describe('policy enforcer: the rule journal', () => {
     expect(s.changes()).toEqual([]);
   });
 
-  it('an answer "covered" that hides a rule made by an unanswered attempt adopts it, and only it', async () => {
+  it('an answer "covered" never adopts: two rules that appear for the host are neither adopted nor deleted', async () => {
     const s = setupEnforcer();
     s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
-    // sbx makes the rule but the app only learns "covered" (the retry of a lost answer).
+    // Codex's case: sbx answers "covered" while two matching rules show up behind it.
+    const ops = {
+      ...s.ops,
+      allow: () => {
+        s.sbx.sandboxRules.set(s.name, [
+          sandboxRule(s.name, 'new-1', 'a.example.org'),
+          sandboxRule(s.name, 'new-2', 'a.example.org'),
+        ]);
+        return Promise.resolve({ ok: true as const, value: { kind: 'covered' as const } });
+      },
+    };
+    expect(await s.enforcer.apply(s.projectId, ops)).toEqual({
+      kind: 'failed',
+      sentence: POLICY_AMBIGUOUS,
+    });
+    expect(tracked(s)).toEqual([]);
+    expect(journal(s)).toEqual(['a.example.org']);
+    // Later applies delete nothing either, also after the owner's save releases the row.
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('failed');
+    await later();
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('applied');
+    expect(s.changes()).toEqual([]);
+    expect(s.allowed()).toEqual(['a.example.org', 'a.example.org']);
+  });
+
+  it('an answer "covered" with a single rule that appeared behind it is not adopted either', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
     const ops = {
       ...s.ops,
       allow: async (name: string, host: string) => {
@@ -572,12 +601,24 @@ describe('policy enforcer: the rule journal', () => {
         return { ok: true as const, value: { kind: 'covered' as const } };
       },
     };
-    expect((await s.enforcer.apply(s.projectId, ops)).kind).toBe('applied');
-    expect(tracked(s)).toEqual(['a.example.org']);
+    expect((await s.enforcer.apply(s.projectId, ops)).kind).toBe('failed');
+    expect(tracked(s)).toEqual([]);
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    await s.enforcer.apply(s.projectId, s.ops);
+    expect(s.changes().filter((c) => c.startsWith('policy-rm'))).toEqual([]);
+  });
+
+  it('a host covered by a rule that was already there is covered, not owned: applied, never deleted', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    s.sbx.sandboxRules.set(s.name, [sandboxRule(s.name, 'owner-rule', 'a.example.org')]);
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('applied');
+    expect(tracked(s)).toEqual([]);
     expect(journal(s)).toEqual([]);
     s.ws.projectPolicy.put(s.projectId, policyOf());
     await s.enforcer.apply(s.projectId, s.ops);
-    expect(s.allowed()).toEqual([]);
+    expect(s.changes().filter((c) => c.startsWith('policy-rm'))).toEqual([]);
+    expect(s.allowed()).toEqual(['a.example.org']);
   });
 
   it('never adopts the owner’s own rule for a host: it was there before the apply and is not in the journal', async () => {
@@ -770,6 +811,30 @@ describe('policy enforcer: whether a prepared launch may still start', () => {
     expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
     s.sbx.sandboxRules.set(s.name, rules);
     expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
+  });
+
+  it('a policy saved while sbx is being read refuses the launch, for both bindings', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    const outcome = await s.enforcer.apply(s.projectId, s.ops);
+    if (outcome.kind !== 'applied') throw new Error('not applied');
+    const applied = { kind: 'applied' as const, sha256: outcome.sha256 };
+    const release = s.sbx.hold('policyLs');
+    const pending = s.enforcer.verify(s.projectId, applied);
+    await later();
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    release();
+    expect(await pending).toBe('changed');
+
+    const s2 = setupEnforcer();
+    s2.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
+    const bound = unenforcedBinding(s2);
+    const release2 = s2.sbx.hold('policyLs');
+    const pending2 = s2.enforcer.verify(s2.projectId, bound);
+    await later();
+    s2.ws.projectPolicy.put(s2.projectId, policyOf('b.example.org'));
+    release2();
+    expect(await pending2).toBe('changed');
   });
 
   it('is false, and does not throw, when it cannot tell', async () => {

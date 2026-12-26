@@ -25,6 +25,11 @@ import { POLICY_UNREADABLE, type GlobalMode } from './policy-enforcer.js';
 export const POLICY_UNENFORCED =
   "The machine's sbx network policy is not deny-all, so this allowlist cannot be enforced. Run `sbx policy reset` and `sbx policy init deny-all`.";
 
+type PutStep =
+  | { kind: 'stale'; stored: StoredProjectPolicy | undefined }
+  | { kind: 'widening' }
+  | { kind: 'saved'; stored: StoredProjectPolicy };
+
 export interface ProjectPolicyServiceDeps {
   repo: ProjectPolicyRepository;
   /** What the last apply left (hash, failure). Absent: nothing is ever applied (no `sbx`). */
@@ -45,6 +50,12 @@ export interface ProjectPolicyServiceDeps {
    * Absent: nothing to apply to.
    */
   applyNow?: (projectId: string) => Promise<void>;
+  /**
+   * Runs `run` under the machine-wide lock that launch authorization holds from its policy check
+   * to the spawn, so a save cannot land between them. `run` must be quick and not call back into
+   * the lock. Absent: the save is not serialised (no VMs).
+   */
+  serialize?: <T>(projectId: string, run: () => T) => Promise<T>;
   logger?: Logger;
 }
 
@@ -119,23 +130,37 @@ export function createProjectPolicyService(deps: ProjectPolicyServiceDeps): Proj
     },
     async put(projectId, policy, expectedSha256) {
       known(projectId);
-      const stored = deps.repo.get(projectId);
-      const current = stored?.policy ?? DEFAULT_PROJECT_POLICY;
-      // A stale editor is told first, so it does not also learn about a run it cannot act on.
-      if ((stored?.sha256 ?? policySha256(current)) !== expectedSha256) {
-        throw await changed(projectId, stored);
-      }
-      if (deps.runActive(projectId) && !policyOnlyTightens(current, policy)) {
+      // The check and the write are one step under the launch lock (when the project has a VM): a
+      // launch that is being authorised either sees the new policy or has already started.
+      const step = (): PutStep => {
+        const stored = deps.repo.get(projectId);
+        const current = stored?.policy ?? DEFAULT_PROJECT_POLICY;
+        // A stale editor is told first, so it does not also learn about a run it cannot act on.
+        if ((stored?.sha256 ?? policySha256(current)) !== expectedSha256) {
+          return { kind: 'stale', stored };
+        }
+        if (deps.runActive(projectId) && !policyOnlyTightens(current, policy)) {
+          return { kind: 'widening' };
+        }
+        // Compared again with the write, in one transaction: another save may have come in since.
+        const written = deps.repo.putIfCurrent(projectId, policy, expectedSha256);
+        return written.ok
+          ? { kind: 'saved', stored: written.stored }
+          : { kind: 'stale', stored: written.current };
+      };
+      const result =
+        deps.hasVm(projectId) && deps.serialize !== undefined
+          ? await deps.serialize(projectId, step)
+          : step();
+      if (result.kind === 'stale') throw await changed(projectId, result.stored);
+      if (result.kind === 'widening') {
         throw new HttpError(
           409,
           'policy_widening_during_run',
           'An agent of this project is running: the policy can only be made stricter until it ends.',
         );
       }
-      // Compared again with the write, in one transaction: another save may have come in since.
-      const written = deps.repo.putIfCurrent(projectId, policy, expectedSha256);
-      if (!written.ok) throw await changed(projectId, written.current);
-      const saved = written.stored;
+      const saved = result.stored;
       if (deps.hasVm(projectId) && deps.applyNow !== undefined) {
         try {
           await deps.applyNow(projectId);

@@ -266,10 +266,12 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
         if (answer.kind === 'added') {
           applyState.addRule(projectId, { ruleId: answer.ruleId, resource: host });
         } else {
-          // "Covered": a rule already allows it. It may be one this call's earlier, unanswered
-          // attempt made, so the VM's rules are read again: a new rule for exactly this host that
-          // was not there before this apply is ours. Anything else (the kit's rule, the owner's
-          // own, a wildcard) is not touched.
+          // "Covered": a rule that ACP did not create (the kit's, the owner's, a wildcard) already
+          // allows the host. It is recorded as covered, not owned: never tracked, never removed.
+          // ACP never adopts a rule from this answer. The VM's rules are read again only to catch
+          // a rule for the host that appeared during this call (a lost earlier answer, a race): if
+          // one did, ownership cannot be proven, so nothing is adopted or removed, the row stays
+          // marked ambiguous and the apply fails until the owner saves the policy again.
           const again = await ops.rules(name);
           if (!again.ok) {
             logger.log('warn', 'project policy: rules not read', {
@@ -278,12 +280,15 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
             });
             return failed(projectId, POLICY_UNREADABLE);
           }
-          const known = new Set(applyState.listRules(projectId).map((r) => r.ruleId));
-          const fresh = untrackedFor(sandboxAllows(again.value, name), host, known).filter(
-            (r) => !present.has(r.id),
+          const appeared = sandboxAllows(again.value, name).filter(
+            (r) => !present.has(r.id) && r.resources.includes(host),
           );
-          for (const found of fresh) {
-            applyState.addRule(projectId, { ruleId: found.id, resource: host });
+          if (appeared.length > 0) {
+            applyState.markPendingAmbiguous(projectId, host);
+            logger.log('warn', 'project policy: rule appeared behind a covered answer', {
+              projectId,
+            });
+            return failed(projectId, POLICY_AMBIGUOUS);
           }
         }
         applyState.removePending(projectId, host);
@@ -329,6 +334,19 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
       }
       // Read again now, under the lock: the stored hashes cannot see the owner's `sbx` changes.
       const listed = await deps.sbx.policyRules(record.name);
+      // The await let a policy save in: the hash is checked again, and the answer is for the
+      // policy that is saved now, not the one the launch was prepared under.
+      const savedNow = deps.policies.get(projectId)?.sha256 ?? policySha256(DEFAULT_PROJECT_POLICY);
+      if (savedNow !== binding.sha256) return 'changed';
+      if (
+        binding.kind === 'applied' &&
+        applyState.get(projectId)?.appliedSha256 !== binding.sha256
+      ) {
+        return 'changed';
+      }
+      if (binding.kind === 'applied' && applyState.listPending(projectId).length > 0) {
+        return 'changed';
+      }
       if (!listed.ok) return 'unverified';
       const now = sbxGlobalMode(listed.value);
       if (now === 'unknown') return 'unverified';

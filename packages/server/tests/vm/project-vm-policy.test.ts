@@ -11,6 +11,8 @@ import {
 } from '../../src/vm/policy-enforcer.js';
 import { BALANCED_RULES, OTHER, PROJECT, setupVm, type VmHarness } from './fakes.js';
 import { policyOf, setupVmWithPolicy } from './policy-fixture.js';
+import type { ProjectPolicyRepository } from '@acp/db';
+import { createProjectPolicyService } from '../../src/vm/project-policy-service.js';
 
 /*
  * ADR-0043 §6 and §7 (proposed): when the VM service applies the project's policy, what it
@@ -438,5 +440,60 @@ describe('the launch lock asks whether the policy still holds', () => {
         vm.policyHolds({ kind: 'applied', sha256: DEFAULT_SHA }),
       ),
     ).toBe('changed');
+  });
+});
+
+describe('a policy save and a launch authorization are serialised (ADR-0043 §7)', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  async function prepared() {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const ready = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    if (!ready.ok || ready.policyBinding === undefined) throw new Error('not prepared');
+    ready.release();
+    const repo = {
+      get: (id: string) => h.store.policies.get(id),
+      putIfCurrent: (id: string, policy: ReturnType<typeof policyOf>, expected: string) => {
+        const current = h.store.policies.get(id);
+        if ((current?.sha256 ?? DEFAULT_SHA) !== expected) return { ok: false as const, current };
+        return { ok: true as const, stored: h.store.save(id, policy) };
+      },
+    };
+    return { h, binding: ready.policyBinding, repo };
+  }
+
+  it('a PUT during the sbx check waits for the launch, which is then admitted for the policy it holds', async () => {
+    const { h, binding, repo } = await prepared();
+    const service = createProjectPolicyService({
+      repo: repo as unknown as ProjectPolicyRepository,
+      projectExists: () => true,
+      hasVm: () => true,
+      runActive: () => false,
+      serialize: (_id, run) => h.service.underLock(run),
+    });
+    const release = h.sbx.hold('policyLs');
+    const verdict = h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    await settle();
+    const put = service.put(PROJECT, policyOf('other.example.org'), DEFAULT_SHA);
+    await settle();
+    // The save has not happened: it waits behind the authorization.
+    expect(h.store.policies.get(PROJECT)).toBeUndefined();
+    release();
+    expect(await verdict).toBe('holds');
+    await put;
+    expect(h.store.policies.get(PROJECT)).toBeDefined();
+    // A launch authorised after the save is refused.
+    expect(await h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding))).toBe('changed');
+  });
+
+  it('a save that lands during the check anyway refuses the launch', async () => {
+    const { h, binding } = await prepared();
+    const release = h.sbx.hold('policyLs');
+    const verdict = h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    await settle();
+    h.store.save(PROJECT, policyOf('other.example.org'));
+    release();
+    expect(await verdict).toBe('changed');
   });
 });

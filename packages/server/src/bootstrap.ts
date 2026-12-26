@@ -555,7 +555,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     hasVm: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
     runActive: (projectId) => controlService.vmInUse(projectId) || assistant.vmInUse(projectId),
     ...(policyEnforcer !== undefined && { globalMode: () => policyEnforcer.mode() }),
-    ...(projectVm !== undefined && { applyNow: (projectId) => projectVm.applyPolicy(projectId) }),
+    ...(projectVm !== undefined && {
+      applyNow: (projectId) => projectVm.applyPolicy(projectId),
+      serialize: (_projectId, run) => projectVm.underLock(run),
+    }),
     logger,
   });
 

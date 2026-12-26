@@ -141,7 +141,9 @@ only a global deny-all lets a sandbox be held to an allowlist.
   saved policy's hash); the exec gateway calls `policyHolds` (the enforcer's `verify`) under its
   launch lock right before the spawn. It compares the hash and reads the global policy and the VM's
   rules again; a change refuses (`policy`), a rule list that cannot be read or recognised refuses
-  with `policy-unverified` (retryable). The stop signal is checked again after that wait.
+  with `policy-unverified` (retryable). The saved hash is compared again after the `sbx` read, a policy `PUT` writes under the same
+  machine-wide lock (`underLock`), and the stop signal is checked again after that wait. A host
+  `sbx` answers "covered" for is never adopted or removed.
 - **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
 - A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
   A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check

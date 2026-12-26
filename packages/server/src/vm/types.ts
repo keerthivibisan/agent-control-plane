@@ -134,6 +134,11 @@ export interface ProjectVmService {
    */
   applyPolicy(projectId: string): Promise<void>;
   /**
+   * Runs `run` under the machine-wide lock that launch authorization holds from its policy check
+   * to the spawn, so a policy save made through it cannot land in the middle of an authorization.
+   */
+  underLock<T>(run: () => T): Promise<T>;
+  /**
    * ADR-0043 phase 2b: stops the project's VM because an agent in it did not stop when asked
    * (`sbx stop`, trusted: nothing in the VM is). Waits for an action in flight, ignores whether
    * agents run (that is the point), keeps the reason in the VM's `lastError`. True when the VM is

@@ -906,6 +906,14 @@ export function createProjectVmService(
     }
   }
 
+  /**
+   * Runs `run` under the machine-wide lock, the one launch authorization holds from its policy check
+   * to the spawn. A policy save made through it cannot land in the middle of an authorization.
+   */
+  function underLock<T>(run: () => T): Promise<T> {
+    return exclusive(() => Promise.resolve(run()));
+  }
+
   async function applyPolicy(projectId: string): Promise<void> {
     if (deps.policy === undefined) return;
     try {
@@ -1175,6 +1183,7 @@ export function createProjectVmService(
     reconcile,
     ensureRunning,
     applyPolicy,
+    underLock,
     forceStop,
     creating,
     useVm,

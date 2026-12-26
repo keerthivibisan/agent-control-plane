@@ -644,7 +644,10 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
     by hand refuses the launch ("…changed, or could not be confirmed, before the agent
     started…"; the agent is prepared again on its next turn). When the rules cannot be read or
     have a shape the code does not know, the refusal is a separate, retryable one ("…could not be
-    checked just before the agent started… Try again."). After the check the stop signal is
+    checked just before the agent started… Try again."). A policy `PUT` writes under the same
+    machine-wide lock that this check holds until the spawn, and the saved hash is compared again
+    after the `sbx` read, so a save cannot slip in between. A host `sbx` reports as already
+    covered is never adopted or removed by the app (covered, not owned). After the check the stop signal is
     looked at once more, so a stop that came while `sbx` was read never starts an agent.
   - **Runs record the policy.** `orchestration_runs.policy_sha256` (migration 0021) holds the
     SHA-256 of the saved policy the run's first agent started under in its VM, written once, and

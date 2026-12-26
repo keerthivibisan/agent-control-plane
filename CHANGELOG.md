@@ -27,7 +27,9 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
   agent's launch is checked again under the gateway's launch lock against the policy it was
   prepared under (the saved hash, in both modes), with the global policy and the VM's rules read
   again, so a `PUT`, a failed apply or a switched global policy in between refuses it, and a
-  stop that came during the check starts nothing. A run records
+  stop that came during the check starts nothing. A policy save is serialised with launch
+  authorization, and a host that `sbx` reports as already covered by another rule is never
+  adopted or deleted. A run records
   `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
   decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
   `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the
