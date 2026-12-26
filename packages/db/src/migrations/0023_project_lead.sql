@@ -1,7 +1,7 @@
--- 0022_project_lead: the standing project lead's stored state (ADR-0044, proposed).
+-- 0023_project_lead: the standing project lead's stored state (ADR-0044, proposed).
 --
--- Numbering: 0019 to 0021 are used on another branch; the runner allows gaps, so this migration
--- takes the next free number after them.
+-- Numbering: 0019 to 0022 are used on other branches (vm-policy, vm-ui); the runner allows gaps, so
+-- this migration takes the next free number after them.
 --
 -- Conventions (as in 0001-0018):
 --   * Additive only: new tables, nothing existing changes.
@@ -207,4 +207,187 @@ WHEN EXISTS (
 )
 BEGIN
   SELECT RAISE(ABORT, 'a start request must name a ticket of its own project');
+END;
+
+-- Updates are held to the same rules as inserts. A row never moves to another lead, and a changed
+-- run, ticket or agent run must still belong to the lead's own project and to each other.
+
+CREATE TRIGGER project_lead_notes_lead_fixed BEFORE UPDATE OF lead_id ON project_lead_notes
+WHEN NEW.lead_id <> OLD.lead_id
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead row cannot move to another lead');
+END;
+
+CREATE TRIGGER project_lead_events_lead_fixed BEFORE UPDATE OF lead_id ON project_lead_events
+WHEN NEW.lead_id <> OLD.lead_id
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead row cannot move to another lead');
+END;
+
+CREATE TRIGGER project_lead_turns_lead_fixed BEFORE UPDATE OF lead_id ON project_lead_turns
+WHEN NEW.lead_id <> OLD.lead_id
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead row cannot move to another lead');
+END;
+
+CREATE TRIGGER project_lead_questions_lead_fixed BEFORE UPDATE OF lead_id ON project_lead_questions
+WHEN NEW.lead_id <> OLD.lead_id
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead row cannot move to another lead');
+END;
+
+CREATE TRIGGER project_lead_start_requests_lead_fixed BEFORE UPDATE OF lead_id ON project_lead_start_requests
+WHEN NEW.lead_id <> OLD.lead_id
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead row cannot move to another lead');
+END;
+
+-- A run, a ticket and an agent run named by a row agree with each other and with the lead's project.
+-- The `EXISTS` form fires only for a real mismatch; a missing row still fails as a foreign key.
+CREATE TRIGGER project_lead_turns_same_project_update BEFORE UPDATE OF run_id, agent_run_id ON project_lead_turns
+WHEN EXISTS (
+  SELECT 1 FROM orchestration_runs r JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE r.id = NEW.run_id AND r.project_id <> l.project_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead turn must serve a run of its own project');
+END;
+
+CREATE TRIGGER project_lead_turns_agent_run_insert BEFORE INSERT ON project_lead_turns
+WHEN NEW.agent_run_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM agent_runs a WHERE a.id = NEW.agent_run_id AND a.run_id IS NOT NEW.run_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead turn must use an agent run of the run it serves');
+END;
+
+CREATE TRIGGER project_lead_turns_agent_run_update BEFORE UPDATE OF run_id, agent_run_id ON project_lead_turns
+WHEN NEW.agent_run_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM agent_runs a WHERE a.id = NEW.agent_run_id AND a.run_id IS NOT NEW.run_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead turn must use an agent run of the run it serves');
+END;
+
+CREATE TRIGGER project_lead_events_same_project_update BEFORE UPDATE OF run_id, ticket_id ON project_lead_events
+WHEN EXISTS (
+  SELECT 1 FROM orchestration_runs r JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE r.id = NEW.run_id AND r.project_id <> l.project_id
+) OR EXISTS (
+  SELECT 1 FROM tickets t JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE t.id = NEW.ticket_id AND t.project_id <> l.project_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead event must belong to a run and a ticket of its own project');
+END;
+
+CREATE TRIGGER project_lead_events_run_ticket_insert BEFORE INSERT ON project_lead_events
+WHEN EXISTS (SELECT 1 FROM orchestration_runs r WHERE r.id = NEW.run_id AND r.ticket_id IS NOT NEW.ticket_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead event names a run that belongs to its ticket');
+END;
+
+CREATE TRIGGER project_lead_events_run_ticket_update BEFORE UPDATE OF run_id, ticket_id ON project_lead_events
+WHEN EXISTS (SELECT 1 FROM orchestration_runs r WHERE r.id = NEW.run_id AND r.ticket_id IS NOT NEW.ticket_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead event names a run that belongs to its ticket');
+END;
+
+CREATE TRIGGER project_lead_questions_same_project_update BEFORE UPDATE OF run_id, ticket_id ON project_lead_questions
+WHEN EXISTS (
+  SELECT 1 FROM orchestration_runs r JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE r.id = NEW.run_id AND r.project_id <> l.project_id
+) OR EXISTS (
+  SELECT 1 FROM tickets t JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE t.id = NEW.ticket_id AND t.project_id <> l.project_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead question must belong to a run and a ticket of its own project');
+END;
+
+-- A question that names both a run and a ticket names a run of that ticket, and its asker is an
+-- agent run of the project (of that run when one is named).
+CREATE TRIGGER project_lead_questions_links_insert BEFORE INSERT ON project_lead_questions
+WHEN EXISTS (
+  SELECT 1 FROM orchestration_runs r
+  WHERE r.id = NEW.run_id AND NEW.ticket_id IS NOT NULL AND r.ticket_id IS NOT NEW.ticket_id
+) OR EXISTS (
+  SELECT 1 FROM agent_runs a JOIN orchestration_runs r ON r.id = a.run_id
+    JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE a.id = NEW.asked_by_agent_run_id
+    AND (r.project_id <> l.project_id OR (NEW.run_id IS NOT NULL AND a.run_id <> NEW.run_id))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead question must name a run of its ticket and an agent of that run');
+END;
+
+CREATE TRIGGER project_lead_questions_links_update BEFORE UPDATE OF run_id, ticket_id, asked_by_agent_run_id ON project_lead_questions
+WHEN EXISTS (
+  SELECT 1 FROM orchestration_runs r
+  WHERE r.id = NEW.run_id AND NEW.ticket_id IS NOT NULL AND r.ticket_id IS NOT NEW.ticket_id
+) OR EXISTS (
+  SELECT 1 FROM agent_runs a JOIN orchestration_runs r ON r.id = a.run_id
+    JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE a.id = NEW.asked_by_agent_run_id
+    AND (r.project_id <> l.project_id OR (NEW.run_id IS NOT NULL AND a.run_id <> NEW.run_id))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a lead question must name a run of its ticket and an agent of that run');
+END;
+
+CREATE TRIGGER project_lead_start_requests_same_project_update BEFORE UPDATE OF ticket_id, run_id ON project_lead_start_requests
+WHEN EXISTS (
+  SELECT 1 FROM tickets t JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE t.id = NEW.ticket_id AND t.project_id <> l.project_id
+) OR EXISTS (
+  SELECT 1 FROM orchestration_runs r JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE r.id = NEW.run_id AND (r.project_id <> l.project_id OR r.ticket_id IS NOT NEW.ticket_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a start request must name a ticket of its own project and a run of that ticket');
+END;
+
+CREATE TRIGGER project_lead_start_requests_run_insert BEFORE INSERT ON project_lead_start_requests
+WHEN NEW.run_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM orchestration_runs r JOIN project_leads l ON l.id = NEW.lead_id
+  WHERE r.id = NEW.run_id AND (r.project_id <> l.project_id OR r.ticket_id IS NOT NEW.ticket_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a start request must name a run of its own ticket');
+END;
+
+-- Question counts. At most 20 are open at once (a new or reopened one over that is refused), and
+-- only the newest 50 closed ones stay: closing a question removes the oldest closed beyond that.
+CREATE TRIGGER project_lead_questions_open_cap_insert BEFORE INSERT ON project_lead_questions
+WHEN NEW.state = 'open'
+  AND (SELECT COUNT(*) FROM project_lead_questions WHERE lead_id = NEW.lead_id AND state = 'open') >= 20
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead keeps at most 20 open questions');
+END;
+
+CREATE TRIGGER project_lead_questions_open_cap_update BEFORE UPDATE OF state, lead_id ON project_lead_questions
+WHEN NEW.state = 'open' AND OLD.state <> 'open'
+  AND (SELECT COUNT(*) FROM project_lead_questions WHERE lead_id = NEW.lead_id AND state = 'open') >= 20
+BEGIN
+  SELECT RAISE(ABORT, 'a project lead keeps at most 20 open questions');
+END;
+
+CREATE TRIGGER project_lead_questions_keep_closed_insert AFTER INSERT ON project_lead_questions
+WHEN NEW.state <> 'open'
+BEGIN
+  DELETE FROM project_lead_questions
+  WHERE lead_id = NEW.lead_id AND state <> 'open' AND id NOT IN (
+    SELECT id FROM project_lead_questions WHERE lead_id = NEW.lead_id AND state <> 'open'
+    ORDER BY created_at DESC, rowid DESC LIMIT 50
+  );
+END;
+
+CREATE TRIGGER project_lead_questions_keep_closed_update AFTER UPDATE OF state ON project_lead_questions
+WHEN NEW.state <> 'open'
+BEGIN
+  DELETE FROM project_lead_questions
+  WHERE lead_id = NEW.lead_id AND state <> 'open' AND id NOT IN (
+    SELECT id FROM project_lead_questions WHERE lead_id = NEW.lead_id AND state <> 'open'
+    ORDER BY created_at DESC, rowid DESC LIMIT 50
+  );
 END;

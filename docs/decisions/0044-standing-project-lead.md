@@ -52,7 +52,10 @@ steps (§8). The first step stores and shows state. **Nothing in it starts a lea
      (for example `agent-run:<id>:finished`); the lead reads the facts from the authoritative
      records when its turn starts.
    - The caps are checked in core (Zod), in the repositories and in the database (CHECK and
-     triggers), so no write path can pass them. A note longer than the cap is two notes.
+     triggers on insert and on update; a row cannot move to another lead; the open-question limit
+     and the closed-question retention are database rules), so no write path can pass them.
+     Links between rows are held too: a run belongs to its ticket and project, and the agent that
+     asked a question or serves a turn belongs to that run. A note longer than the cap is two notes.
    - Control characters other than a line break and a tab are refused in all of this text.
    - Logs carry ids, counts and flags only (docs/security.md §2.5), never this text.
    - Removing a project removes all of it with the project (ADR-0036). Deleting a run or a ticket
@@ -185,8 +188,8 @@ steps (§8). The first step stores and shows state. **Nothing in it starts a lea
   answers above. docs/security.md and docs/domain-model.md say so, with the caps. Nothing else
   about conversation content changes: the owner and lead chat (ADR-0015), plans and comments keep
   their own rules.
-- Migration 0022 adds six tables. Migrations 0019 to 0021 are used on another branch; the runner
-  allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
+- Migration 0023 adds six tables. Migrations 0019 to 0022 are used on other branches (vm-policy
+  and vm-ui); the runner allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
   both are shared contracts and change only in their own pull request.
 - The API gains `GET /api/projects/:id/lead`, `PUT .../lead/settings`, `PUT` and `DELETE
 .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`. The `dispatch` field of

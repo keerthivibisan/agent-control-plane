@@ -139,6 +139,11 @@ export function createProjectLeadStartRequestsRepository(
     ),
   );
 
+  const runRow = lazy(() =>
+    c.prepare('SELECT project_id, ticket_id FROM orchestration_runs WHERE id = ?'),
+  );
+  const leadProject = lazy(() => c.prepare('SELECT project_id FROM project_leads WHERE id = ?'));
+
   const get = (leadId: string, requestId: string): ProjectLeadStartRequestRecord | undefined => {
     const row = one().get(leadId, requestId) as RequestDbRow | undefined;
     return row ? toRecord(row) : undefined;
@@ -195,6 +200,15 @@ export function createProjectLeadStartRequestsRepository(
       return transition(leadId, next.id, 'queued', 'admitted', undefined);
     }),
     attachRun: c.transaction((leadId: string, requestId: string, runId: string) => {
+      const request = get(leadId, requestId);
+      if (request === undefined) return undefined;
+      const run = runRow().get(runId) as
+        { project_id: string; ticket_id: string | null } | undefined;
+      if (run === undefined) throw new DbError('not_found', 'start request: no such run');
+      const project = (leadProject().get(leadId) as { project_id: string } | undefined)?.project_id;
+      if (run.project_id !== project || run.ticket_id !== request.ticketId) {
+        throw new DbError('invalid_input', "the run is not a run of the request's own ticket");
+      }
       guardWrite('start request', () =>
         setRun().run(runId, ctx.now().toISOString(), leadId, requestId),
       );

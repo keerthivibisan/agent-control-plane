@@ -70,10 +70,10 @@ function recordEvents(
 let rawIds = 0;
 const code = (fn: () => unknown) => (thrown(fn) as { code?: string }).code;
 
-describe('migration 0022 (ADR-0044)', () => {
-  it('ships as 0022_project_lead', () => {
+describe('migration 0023 (ADR-0044)', () => {
+  it('ships as 0023_project_lead', () => {
     const shipped = loadMigrations(DEFAULT_MIGRATIONS_DIR);
-    expect(shipped.find((m) => m.version === 22)).toMatchObject({ name: 'project_lead' });
+    expect(shipped.find((m) => m.version === 23)).toMatchObject({ name: 'project_lead' });
   });
 
   it('upgrades a 0018 database in place; its projects have a lead only once asked for', () => {
@@ -1119,5 +1119,232 @@ describe('what is removed with a run or a ticket', () => {
     expect(repos.turns.get(claim.turn.id)).toMatchObject({ runId: null });
     store.db.connection.prepare('DELETE FROM tickets WHERE id = ?').run(work.ticket.id);
     expect(count(store.db, 'project_lead_start_requests')).toBe(0);
+  });
+});
+
+describe('round 2: updates are held to the rules of inserts', () => {
+  function two() {
+    const s = started();
+    const other = anotherProject(s.store);
+    const theirs = ticketWithRun({ ...s.store, projectId: other }, 'Elsewhere');
+    const sibling = ticketWithRun(s.store, 'Second ticket');
+    return { ...s, theirs, sibling, otherLead: s.repos.leads.ensure(other).id };
+  }
+
+  describe('a start request and its run', () => {
+    it('takes only a run of its own ticket, in the repository and in the database', () => {
+      const { store, repos, leadId, work, theirs, sibling } = two();
+      const request = repos.startRequests.enqueue(leadId, work.ticket.id);
+      repos.startRequests.admitNext(leadId);
+      expect(code(() => repos.startRequests.attachRun(leadId, request.id, theirs.run.id))).toBe(
+        'invalid_input',
+      );
+      expect(code(() => repos.startRequests.attachRun(leadId, request.id, sibling.run.id))).toBe(
+        'invalid_input',
+      );
+      expect(code(() => repos.startRequests.attachRun(leadId, request.id, 'no-such-run'))).toBe(
+        'not_found',
+      );
+      expect(repos.startRequests.get(leadId, request.id)?.runId).toBeNull();
+      const raw = (run: string) => () =>
+        store.db.connection
+          .prepare('UPDATE project_lead_start_requests SET run_id = ? WHERE id = ?')
+          .run(run, request.id);
+      expect(raw(theirs.run.id)).toThrow(/own ticket|own project/);
+      expect(raw(sibling.run.id)).toThrow(/own ticket|own project/);
+      expect(repos.startRequests.attachRun(leadId, request.id, work.run.id)?.runId).toBe(
+        work.run.id,
+      );
+    });
+
+    it('cannot be given another ticket or another run by a raw update or insert', () => {
+      const { store, repos, leadId, work, theirs, sibling } = two();
+      const request = repos.startRequests.enqueue(leadId, work.ticket.id);
+      const update = (column: string, value: string) => () =>
+        store.db.connection
+          .prepare(`UPDATE project_lead_start_requests SET ${column} = ? WHERE id = ?`)
+          .run(value, request.id);
+      expect(update('ticket_id', theirs.ticket.id)).toThrow(/own project/);
+      const insert = () =>
+        store.db.connection
+          .prepare(
+            `INSERT INTO project_lead_start_requests (id, lead_id, ticket_id, run_id, created_at, updated_at)
+             VALUES ('raw', ?, ?, ?, 'x', 'x')`,
+          )
+          .run(leadId, sibling.ticket.id, work.run.id);
+      expect(insert).toThrow(/own ticket/);
+    });
+  });
+
+  describe('the agent that asked, and the agent of a turn', () => {
+    it('is an agent of the same project, and of the run the question names', () => {
+      const { store, repos, leadId, work, theirs, sibling } = two();
+      const ask =
+        (agent: string, runId = work.run.id) =>
+        () =>
+          repos.questions.add(leadId, {
+            runId,
+            askedByAgentRunId: agent,
+            recipient: 'owner',
+            question: 'Who?',
+          });
+      expect(code(ask(theirs.helper.id))).toBe('invalid_input');
+      expect(code(ask(sibling.helper.id))).toBe('invalid_input');
+      expect(code(ask('no-such-agent'))).toBe('not_found');
+      expect(
+        code(() =>
+          repos.questions.add(leadId, {
+            ticketId: sibling.ticket.id,
+            runId: work.run.id,
+            recipient: 'owner',
+            question: 'Mismatch?',
+          }),
+        ),
+      ).toBe('invalid_input');
+      expect(ask(work.helper.id)()).toMatchObject({ askedByAgentRunId: work.helper.id });
+
+      const q = repos.questions.list(leadId)[0]!;
+      const raw = (agent: string) => () =>
+        store.db.connection
+          .prepare('UPDATE project_lead_questions SET asked_by_agent_run_id = ? WHERE id = ?')
+          .run(agent, q.id);
+      expect(raw(theirs.helper.id)).toThrow(/agent of that run/);
+      expect(raw(sibling.helper.id)).toThrow(/agent of that run/);
+      expect(() =>
+        store.db.connection
+          .prepare(
+            `INSERT INTO project_lead_questions (id, lead_id, run_id, asked_by_agent_run_id, recipient, question, created_at)
+               VALUES ('raw', ?, ?, ?, 'owner', 'q', 'x')`,
+          )
+          .run(leadId, work.run.id, theirs.helper.id),
+      ).toThrow(/agent of that run/);
+    });
+
+    it('takes a turn only an agent of the run it serves', () => {
+      const { store, repos, leadId, work, theirs, sibling } = two();
+      recordEvents(repos, leadId, work, 1);
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error('no claim');
+      expect(code(() => repos.turns.markRunning(claim.turn.id, theirs.lead.id))).toBe(
+        'invalid_input',
+      );
+      expect(code(() => repos.turns.markRunning(claim.turn.id, sibling.lead.id))).toBe(
+        'invalid_input',
+      );
+      expect(code(() => repos.turns.markRunning(claim.turn.id, 'no-such-agent'))).toBe('not_found');
+      expect(repos.turns.get(claim.turn.id)?.state).toBe('ready');
+      const raw = (agent: string) => () =>
+        store.db.connection
+          .prepare('UPDATE project_lead_turns SET agent_run_id = ? WHERE id = ?')
+          .run(agent, claim.turn.id);
+      expect(raw(theirs.lead.id)).toThrow(/agent run of the run/);
+      expect(raw(sibling.lead.id)).toThrow(/agent run of the run/);
+      expect(() =>
+        store.db.connection
+          .prepare(
+            `INSERT INTO project_lead_turns (id, lead_id, run_id, agent_run_id, state, generation, started_at, updated_at)
+               VALUES ('raw', ?, ?, ?, 'ready', 99, 'x', 'x')`,
+          )
+          .run(leadId, work.run.id, theirs.lead.id),
+      ).toThrow(/agent run of the run/);
+      expect(repos.turns.markRunning(claim.turn.id, work.lead.id).agentRunId).toBe(work.lead.id);
+    });
+  });
+
+  describe('question counts in the database', () => {
+    const insertQuestion = (s: ReturnType<typeof two>, n: number, state = 'open') =>
+      s.store.db.connection
+        .prepare(
+          `INSERT INTO project_lead_questions (id, lead_id, recipient, question, state, answer, answered_at, created_at)
+           VALUES (?, ?, 'owner', 'q', ?, ?, ?, ?)`,
+        )
+        .run(
+          `rq-${n}-${state}`,
+          s.leadId,
+          state,
+          state === 'open' ? null : 'a',
+          state === 'open' ? null : 'x',
+          `2026-12-24T10:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}.000Z`,
+        );
+
+    it('allow 20 open ones and refuse a 21st, however it is written', () => {
+      const s = two();
+      for (let i = 0; i < PROJECT_LEAD_MAX_OPEN_QUESTIONS; i += 1) insertQuestion(s, i);
+      expect(() => insertQuestion(s, 99)).toThrow(/at most 20 open/);
+      expect(s.repos.questions.list(s.leadId, { state: 'open' })).toHaveLength(20);
+    });
+
+    it('refuse to reopen a closed question when 20 are open', () => {
+      const s = two();
+      insertQuestion(s, 0, 'resolved');
+      for (let i = 1; i <= PROJECT_LEAD_MAX_OPEN_QUESTIONS; i += 1) insertQuestion(s, i);
+      expect(() =>
+        s.store.db.connection
+          .prepare("UPDATE project_lead_questions SET state = 'open' WHERE id = 'rq-0-resolved'")
+          .run(),
+      ).toThrow(/at most 20 open/);
+    });
+
+    it('keep the newest 50 closed ones, on insert and on closing, and never an open one', () => {
+      const s = two();
+      for (let i = 0; i < 60; i += 1) insertQuestion(s, i + 1, 'resolved');
+      const closed = () =>
+        s.store.db.connection
+          .prepare(
+            "SELECT id FROM project_lead_questions WHERE state <> 'open' ORDER BY created_at",
+          )
+          .pluck()
+          .all() as string[];
+      expect(closed()).toHaveLength(PROJECT_LEAD_MAX_CLOSED_QUESTIONS);
+      expect(closed()[0]).toBe('rq-11-resolved');
+      // Closing by a raw update prunes too.
+      for (let i = 0; i < 5; i += 1) insertQuestion(s, 100 + i);
+      s.store.db.connection
+        .prepare(
+          "UPDATE project_lead_questions SET state = 'cancelled' WHERE id LIKE 'rq-10_-open'",
+        )
+        .run();
+      expect(closed()).toHaveLength(PROJECT_LEAD_MAX_CLOSED_QUESTIONS);
+      expect(s.repos.questions.list(s.leadId, { state: 'open' })).toHaveLength(0);
+    });
+  });
+
+  describe('rows never move to another lead', () => {
+    it('refuses moving a note, so the caps of the destination cannot be skipped', () => {
+      const { store, repos, leadId, otherLead } = two();
+      for (let i = 0; i < PROJECT_LEAD_MAX_NOTES; i += 1) {
+        repos.notes.add(otherLead, { text: 'x'.repeat(200), author: 'lead' });
+      }
+      const note = repos.notes.add(leadId, { text: 'moving', author: 'lead' });
+      expect(() =>
+        store.db.connection
+          .prepare('UPDATE project_lead_notes SET lead_id = ? WHERE id = ?')
+          .run(otherLead, note.id),
+      ).toThrow(/cannot move/);
+      expect(repos.notes.get(leadId, note.id)?.text).toBe('moving');
+      expect(repos.notes.list(otherLead)).toHaveLength(PROJECT_LEAD_MAX_NOTES);
+    });
+
+    it('refuses moving an event, a turn, a question or a start request', () => {
+      const { store, repos, leadId, otherLead, work } = two();
+      const [event] = recordEvents(repos, leadId, work, 1);
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error('no claim');
+      const question = repos.questions.add(leadId, { recipient: 'owner', question: 'Move?' });
+      const request = repos.startRequests.enqueue(leadId, work.ticket.id);
+      const moves: [string, string][] = [
+        ['project_lead_events', event!.id],
+        ['project_lead_turns', claim.turn.id],
+        ['project_lead_questions', question.id],
+        ['project_lead_start_requests', request.id],
+      ];
+      for (const [table, id] of moves) {
+        expect(() =>
+          store.db.connection
+            .prepare(`UPDATE ${table} SET lead_id = ? WHERE id = ?`)
+            .run(otherLead, id),
+        ).toThrow(/cannot move/);
+      }
+    });
   });
 });

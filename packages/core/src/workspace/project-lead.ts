@@ -15,7 +15,7 @@ import { TicketRunOptionsSchema } from './workspace.js';
  * read, edit and delete. Never a transcript, a reasoning step or a raw tool result.
  */
 
-// --- Caps. The database enforces the same numbers (migration 0022); a test keeps them in step. ---
+// --- Caps. The database enforces the same numbers (migration 0023); a test keeps them in step. ---
 
 /** All notes of a project together, in UTF-8 bytes. The owner decision of 2026-12-24. */
 export const PROJECT_LEAD_MAX_NOTES_BYTES = 8 * 1024;

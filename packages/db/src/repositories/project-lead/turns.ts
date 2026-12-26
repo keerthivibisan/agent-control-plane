@@ -194,6 +194,7 @@ export function createProjectLeadTurnsRepository(
        WHERE turn_id = ? AND state = 'claimed'`,
     ),
   );
+  const agentRunRow = lazy(() => c.prepare('SELECT run_id FROM agent_runs WHERE id = ?'));
   const setRunning = lazy(() =>
     c.prepare(
       `UPDATE ${T} SET state = 'running', agent_run_id = ?, updated_at = ?
@@ -337,6 +338,13 @@ export function createProjectLeadTurnsRepository(
     claim: (leadId, runId, options = {}) => claim(leadId, runId, options),
     markRunning: c.transaction((turnId: string, agentRunId?: string | null) => {
       const turn = need(turnId);
+      if (agentRunId !== undefined && agentRunId !== null) {
+        const agent = agentRunRow().get(agentRunId) as { run_id: string } | undefined;
+        if (agent === undefined) throw new DbError('not_found', 'project lead turn: no such agent');
+        if (agent.run_id !== turn.runId) {
+          throw new DbError('invalid_input', 'the agent does not belong to the run of this turn');
+        }
+      }
       const changed = guardWrite('project lead turn', () =>
         setRunning().run(agentRunId ?? null, ctx.now().toISOString(), turnId),
       ).changes;

@@ -14,7 +14,7 @@ import {
 import { createProjectLeadTurnsRepository, type ProjectLeadTurnsRepository } from './turns.js';
 
 /**
- * The standing project lead's stored state (migration 0022, ADR-0044 proposed). Every method keys
+ * The standing project lead's stored state (migration 0023, ADR-0044 proposed). Every method keys
  * on the lead's id; `leads.ensure(projectId)` gives it. Nothing here schedules or launches a
  * session: these are the rows and the transactions a later scheduler will use.
  */

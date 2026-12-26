@@ -3,7 +3,7 @@ import { lazy } from '../../internal/lazy.js';
 import { storedTimestamp } from '../../internal/validate.js';
 import { guardWrite } from '../orchestration/shared.js';
 
-/** A project's standing lead (ADR-0044, migration 0022): its switch and its counters. */
+/** A project's standing lead (ADR-0044, migration 0023): its switch and its counters. */
 export interface ProjectLeadRecord {
   id: string;
   projectId: string;

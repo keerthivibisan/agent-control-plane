@@ -1,5 +1,4 @@
 import {
-  PROJECT_LEAD_MAX_CLOSED_QUESTIONS,
   PROJECT_LEAD_MAX_OPEN_QUESTIONS,
   ProjectLeadAnswerTextSchema,
   ProjectLeadQuestionDeliverySchema,
@@ -129,15 +128,52 @@ export function createProjectLeadQuestionsRepository(
     c.prepare(`UPDATE ${T} SET delivery = ? WHERE lead_id = ? AND id = ?`),
   );
   const remove = lazy(() => c.prepare(`DELETE FROM ${T} WHERE lead_id = ? AND id = ?`));
-  // The oldest closed questions beyond the kept number go; open ones never do.
-  const prune = lazy(() =>
+  // The agent run that asked, with the project and run it belongs to.
+  const askerRow = lazy(() =>
     c.prepare(
-      `DELETE FROM ${T} WHERE lead_id = ? AND state <> 'open' AND id NOT IN (
-         SELECT id FROM ${T} WHERE lead_id = ? AND state <> 'open'
-         ORDER BY created_at DESC, rowid DESC LIMIT ${PROJECT_LEAD_MAX_CLOSED_QUESTIONS}
-       )`,
+      `SELECT a.run_id AS run_id, r.project_id AS project_id FROM agent_runs a
+       JOIN orchestration_runs r ON r.id = a.run_id WHERE a.id = ?`,
     ),
   );
+  const leadProject = lazy(() => c.prepare('SELECT project_id FROM project_leads WHERE id = ?'));
+  const runRow = lazy(() =>
+    c.prepare('SELECT project_id, ticket_id FROM orchestration_runs WHERE id = ?'),
+  );
+
+  /** The asker must be an agent run of the lead's project, and of the run when one is named. */
+  function assertLinks(leadId: string, input: ProjectLeadQuestionInput): void {
+    const project = (leadProject().get(leadId) as { project_id: string } | undefined)?.project_id;
+    if (project === undefined) throw new DbError('not_found', 'project lead: no such lead');
+    if (input.runId !== undefined && input.runId !== null) {
+      const run = runRow().get(input.runId) as
+        { project_id: string; ticket_id: string | null } | undefined;
+      if (run !== undefined) {
+        if (run.project_id !== project) {
+          throw new DbError('invalid_input', 'the question names a run of another project');
+        }
+        if (
+          input.ticketId !== undefined &&
+          input.ticketId !== null &&
+          run.ticket_id !== input.ticketId
+        ) {
+          throw new DbError('invalid_input', 'the question names a run of another ticket');
+        }
+      }
+    }
+    if (input.askedByAgentRunId !== undefined && input.askedByAgentRunId !== null) {
+      const asker = askerRow().get(input.askedByAgentRunId) as
+        { run_id: string; project_id: string } | undefined;
+      if (asker === undefined) {
+        throw new DbError('not_found', 'project lead question: the asking agent does not exist');
+      }
+      if (
+        asker.project_id !== project ||
+        (input.runId !== undefined && input.runId !== null && asker.run_id !== input.runId)
+      ) {
+        throw new DbError('invalid_input', 'the asking agent belongs to another project or run');
+      }
+    }
+  }
 
   const get = (leadId: string, questionId: string): ProjectLeadQuestion | undefined => {
     const row = one().get(leadId, questionId) as QuestionDbRow | undefined;
@@ -155,8 +191,8 @@ export function createProjectLeadQuestionsRepository(
     if (current.state !== 'open') {
       throw new DbError('conflict', `project lead question is ${current.state}, not open`);
     }
+    // The database removes the oldest closed questions beyond the newest 50 (migration 0023).
     close();
-    prune().run(leadId, leadId);
     return get(leadId, questionId);
   }
 
@@ -182,6 +218,7 @@ export function createProjectLeadQuestionsRepository(
           `a project lead keeps at most ${PROJECT_LEAD_MAX_OPEN_QUESTIONS} open questions`,
         );
       }
+      assertLinks(leadId, input);
       const id = ctx.newId();
       guardWrite('project lead question', () =>
         insert().run(

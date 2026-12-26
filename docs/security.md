@@ -600,8 +600,11 @@ changes no run (`dispatch` is `disabled` in every answer).
   control characters other than a line break and a tab), the repositories (a refused write throws
   `invalid_input` and changes nothing), and the database (CHECK constraints and triggers on the
   note total and count, unique and partial unique indexes, and triggers that keep a run, a ticket
-  or a question inside its lead's own project). A write path that skips the first two still meets
-  the third.
+  or a question inside its lead's own project and keep them consistent with each other: a run
+  belongs to its ticket, an asking or serving agent belongs to the run). The triggers cover
+  `UPDATE` as well as `INSERT`: a row never moves to another lead, the open-question limit (20) and
+  the closed-question retention (newest 50) are database rules, and a start request's run must be a
+  run of its own ticket. A write path that skips the first two still meets the third.
 - **`yield_lead` is strict.** The one tool a lead turn ends with takes a run id, the event ids it
   handled and at most 10 note changes. An unknown field is refused, so nothing else can ride along
   with it. The turn is applied in one transaction or not at all.

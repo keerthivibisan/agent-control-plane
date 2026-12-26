@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it. New API: `GET /api/projects/:id/lead`, `PUT .../lead/settings` (needs a project VM and the
   simple planner, helper, review workflow), note edit and delete, and question delete.
   **Nothing starts a lead session yet**: switching it on only stores the setting, and every answer
-  says dispatch is disabled. Adds database migration 0022; back up first.
+  says dispatch is disabled. Adds database migration 0023; back up first.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
