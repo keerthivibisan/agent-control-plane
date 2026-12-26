@@ -617,8 +617,15 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
   - **Rule journal.** A rule addition is written to `project_policy_pending` (migration 0022)
     before `sbx` is called. If the answer is lost (a timeout, a server stop), the next apply
     lists the VM's rules and adopts an untracked rule only when it matches a journal row for the
-    same project and host, so a created rule is never forgotten, and one the owner added by hand
-    is never taken over. Until every journal row is resolved the policy is not `applied`.
+    same project and host **and was not on the VM before the app asked**: the row holds the ids of
+    the VM's rules for that host from before the call, and those (the owner's) are never adopted.
+    Adoption needs exactly one new rule. With none, or more than one, nothing proves which rule
+    the app made, so nothing is adopted or removed, the apply fails ("An earlier attempt to add a
+    network rule has an unknown outcome… Save the project's policy again to clear it") and agents
+    are refused until the owner saves the policy again after that failure was seen. The rule that
+    may then remain on the VM is not tracked, so the app never removes it; the owner can. A rule
+    is only ever removed when the app can prove it created it. Until every journal row is
+    resolved the policy is not `applied`.
     `project_policy_apply.enforced_since` keeps the history that the project was enforced; a
     failure never clears it.
   - **Not enforced** (the rules positively show a global network allow, so the global policy is
@@ -628,12 +635,17 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
     The VM's network is then whatever the global policy allows. This is the only case in which an
     agent starts without the policy applied.
   - **A prepared launch is checked again.** `prepare` binds the agent to the policy hash that was
-    applied (or to the positive `unenforced`). The exec gateway asks, under its launch lock and
-    right before it spawns the agent, whether the saved policy still has that hash, the apply
-    record still names it with no failure since (for `unenforced`: the global policy, read again,
-    is still not deny-all). A `PUT`, a failed apply or a switched global policy refuses the launch
-    ("…changed, or could not be confirmed, before the agent started…"); the agent is prepared
-    again on its next turn.
+    applied (or to the positive `unenforced`) **and to the saved policy's hash** for both. The exec
+    gateway asks, under its launch lock and right before it spawns the agent, whether the saved
+    policy still has that hash (a mismatch refuses), reads the global policy and the VM's rules
+    again from `sbx`, and for `applied` also checks that the apply record names the hash, the
+    journal is empty, the global policy is still deny-all and every rule the app added is still
+    on the VM for its host. A `PUT`, a failed apply, a switched global policy or a rule removed
+    by hand refuses the launch ("…changed, or could not be confirmed, before the agent
+    started…"; the agent is prepared again on its next turn). When the rules cannot be read or
+    have a shape the code does not know, the refusal is a separate, retryable one ("…could not be
+    checked just before the agent started… Try again."). After the check the stop signal is
+    looked at once more, so a stop that came while `sbx` was read never starts an agent.
   - **Runs record the policy.** `orchestration_runs.policy_sha256` (migration 0021) holds the
     SHA-256 of the saved policy the run's first agent started under in its VM, written once, and
     only when the policy was applied (the VM's rules matched it). It is empty for a run on the

@@ -188,7 +188,9 @@ measured `sbx` v0.56.0. It found the following:
      `project_policy_pending` (migration 0022). An answer that never came (a timeout, a server
      that stopped) therefore cannot leave a rule ACP does not know it owns: the next apply lists
      the VM's rules and adopts an untracked sandbox rule only when it matches exactly one pending
-     host (a rule the owner added by hand, with no journal row, is never adopted). A host whose
+     host and was not on the VM before the call (the row stores the ids that were; a rule the owner
+     added by hand is never adopted). With no new rule, or several, nothing is adopted or removed,
+     the apply fails and agents are refused until the owner saves the policy again. A host whose
      rule is "already covered" is read again and adopts only a new exact-match rule that was not in
      the first listing. A row left unresolved keeps the state off `applied` and refuses the agent.
      A removal removes every tracked or adopted rule that is not in the policy.
@@ -197,10 +199,13 @@ measured `sbx` v0.56.0. It found the following:
      "not deny-all", a VM that is gone or a removed project.
    - **A launch is bound to the policy it was prepared under.** `prepare` returns the applied hash
      (or the positive `unenforced`); the gateway asks again under its launch lock, right before it
-     spawns, whether the saved policy still has that hash, the apply record still names it and no
-     failure has been recorded since (for `unenforced`: the global policy is read again and still
-     is not deny-all). A `PUT`, a failed apply or a switched global policy invalidates a prepared
-     launch (`vm-unavailable`; the agent is prepared again on its next turn).
+     spawns, whether the saved policy still has that hash (both modes are bound to it), the global
+     policy and the VM's rules read again still match (`applied`: deny-all, the record names the
+     hash with no failure, an empty journal, every tracked rule still on the VM; `unenforced`: the
+     global policy is still not deny-all) and, after that wait, that no stop came. A `PUT`, a failed
+     apply or a switched global policy invalidates a prepared launch (`vm-unavailable`; the agent
+     is prepared again on its next turn); an unreadable or unrecognised rule list refuses with a
+     separate retryable reason.
    - **Not implemented:** the SHA-256 on approvals, checks and merges, `evaluatePolicy`, and the
      other policy fields. Whether `sbx policy init deny-all` leaves exactly the rules the
      detector expects (a global network deny of `**`, no global network allow) was written

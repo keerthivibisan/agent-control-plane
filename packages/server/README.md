@@ -132,11 +132,16 @@ only a global deny-all lets a sandbox be held to an allowlist.
   or timeout, an unreadable or unknown rule list, an unresolved journal row, an exception. A
   failure after create, start or `PUT` does not fail that action.
 - **Journal.** `project_policy_pending` holds a host from before `sbx policy allow` is called until
-  its answer is known; the next apply adopts an untracked sandbox rule only when it matches a row
+  its answer is known, with the ids of the VM's rules for the host from before the call. The next
+  apply adopts an untracked sandbox rule only when it matches a row and its id is not in that list,
+  and only when exactly one is new; with none or several it adopts and removes nothing, fails
+  (`POLICY_AMBIGUOUS`) and refuses agents until the owner saves the policy again
   (`enforced_since` on `project_policy_apply` keeps that the project was enforced).
-- **Launch binding.** `prepare` returns a `PolicyBinding` (the applied hash, or `unenforced`); the
-  exec gateway calls `policyHolds` under its launch lock right before the spawn and refuses
-  (`policy`) when a `PUT`, a failed apply or a switched global policy has changed it.
+- **Launch binding.** `prepare` returns a `PolicyBinding` (`applied` or `unenforced`, both with the
+  saved policy's hash); the exec gateway calls `policyHolds` (the enforcer's `verify`) under its
+  launch lock right before the spawn. It compares the hash and reads the global policy and the VM's
+  rules again; a change refuses (`policy`), a rule list that cannot be read or recognised refuses
+  with `policy-unverified` (retryable). The stop signal is checked again after that wait.
 - **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
 - A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
   A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check

@@ -6,6 +6,7 @@ import {
   createWorkspaceRepositories,
   openDatabase,
   policySha256,
+  type PendingRuleRecord,
   type PolicyApplyRecord,
   type PolicyRuleRecord,
   type ProjectPolicyApplyRepository,
@@ -77,7 +78,7 @@ export interface MemoryPolicyStore {
   apply: ProjectPolicyApplyRepository & {
     records: Map<string, PolicyApplyRecord>;
     rules: Map<string, PolicyRuleRecord[]>;
-    pending: Map<string, string[]>;
+    pending: Map<string, PendingRuleRecord[]>;
   };
   save(projectId: string, policy: ProjectPolicy): StoredProjectPolicy;
 }
@@ -86,7 +87,7 @@ export function memoryPolicyStore(): MemoryPolicyStore {
   const policies = new Map<string, StoredProjectPolicy>();
   const records = new Map<string, PolicyApplyRecord>();
   const rules = new Map<string, PolicyRuleRecord[]>();
-  const pending = new Map<string, string[]>();
+  const pending = new Map<string, PendingRuleRecord[]>();
   const at = '2026-12-24T10:00:00.000Z';
   const write = (projectId: string, sha: string | null, error: string | null) => {
     const record = {
@@ -121,18 +122,29 @@ export function memoryPolicyStore(): MemoryPolicyStore {
           enforcedSince: old?.enforcedSince ?? at,
         });
       },
-      addPending(id, resource) {
+      addPending(id, resource, existingRuleIds) {
         const now = pending.get(id) ?? [];
-        if (!now.includes(resource)) pending.set(id, [...now, resource]);
+        if (!now.some((r) => r.resource === resource)) {
+          pending.set(id, [
+            ...now,
+            { resource, existingRuleIds: [...existingRuleIds], ambiguousAt: null },
+          ]);
+        }
+      },
+      markPendingAmbiguous(id, resource) {
+        const row = (pending.get(id) ?? []).find((r) => r.resource === resource);
+        if (row === undefined || row.ambiguousAt !== null) return false;
+        row.ambiguousAt = at;
+        return true;
       },
       listPending: (id) => [...(pending.get(id) ?? [])],
       removePending(id, resource) {
         const now = pending.get(id) ?? [];
         pending.set(
           id,
-          now.filter((r) => r !== resource),
+          now.filter((r) => r.resource !== resource),
         );
-        return now.includes(resource);
+        return now.some((r) => r.resource === resource);
       },
       setApplied: (id, sha) => write(id, sha, null),
       setFailed: (id, error) => write(id, null, error),

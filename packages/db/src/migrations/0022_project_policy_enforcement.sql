@@ -14,7 +14,11 @@
 --     id is tracked in `project_policy_rule`, or no rule stands for it). A row that is left means
 --     the outcome is not known (the answer timed out, or the server stopped): the next apply
 --     reconciles it against the VM's own rule list, and until it is resolved the policy is not
---     applied. A rule that exists but is not tracked is adopted only when it matches a row here.
+--     applied. A rule that exists but is not tracked is adopted only when it matches a row here
+--     and its id is not in `existing_rule_ids`: the ids of the VM's rules for that host that were
+--     there before the app asked, which are the owner's and are never adopted. `ambiguous_at` is
+--     when recovery could not tell which rule (none, or several, are new): nothing is adopted or
+--     removed, and the policy stays failed until the owner saves it again (after that time).
 --   * Rows go with the project (ON DELETE CASCADE) and with the VM (the server clears them).
 --   * Never edit this file after it ships: add a new migration instead.
 
@@ -26,5 +30,10 @@ CREATE TABLE project_policy_pending (
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   resource TEXT NOT NULL CHECK (length(resource) BETWEEN 1 AND 260),
   created_at TEXT NOT NULL,
+  existing_rule_ids TEXT NOT NULL DEFAULT '[]' CHECK (
+    json_valid(existing_rule_ids) AND json_type(existing_rule_ids) = 'array'
+    AND length(existing_rule_ids) <= 20000
+  ),
+  ambiguous_at TEXT CHECK (ambiguous_at IS NULL OR length(ambiguous_at) BETWEEN 20 AND 40),
   PRIMARY KEY (project_id, resource)
 ) STRICT;

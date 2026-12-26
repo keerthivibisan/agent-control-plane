@@ -19,6 +19,7 @@ import {
   POLICY_FAILED_PREFIX,
   POLICY_INTERNAL,
   type PolicyBinding,
+  type PolicyVerdict,
   type PolicyEnforcer,
   type PolicyOps,
   type PolicyOutcome,
@@ -755,7 +756,8 @@ export function createProjectVmService(
     if (outcome.kind === 'applied') {
       return { sha256: outcome.sha256, binding: { kind: 'applied', sha256: outcome.sha256 } };
     }
-    if (outcome.kind === 'unenforced') return { sha256: null, binding: { kind: 'unenforced' } };
+    if (outcome.kind === 'unenforced')
+      return { sha256: null, binding: { kind: 'unenforced', sha256: outcome.sha256 } };
     // Fail closed: a failed apply, and a project the enforcer finds no VM for, refuse the agent.
     return {
       refusal:
@@ -931,7 +933,7 @@ export function createProjectVmService(
       name: string;
       state: 'running' | 'down' | 'unknown';
       generation: number;
-      policyHolds: (binding: PolicyBinding) => Promise<boolean>;
+      policyHolds: (binding: PolicyBinding) => Promise<PolicyVerdict>;
     }) => Promise<T>,
   ): Promise<T> {
     const name = nameOf(projectId);
@@ -953,7 +955,8 @@ export function createProjectVmService(
         state,
         generation: generations.get(name) ?? 0,
         // False on any doubt, and for a binding in an app with no enforcer (it never has one).
-        policyHolds: (binding) => deps.policy?.holds(projectId, binding) ?? Promise.resolve(false),
+        policyHolds: (binding) =>
+          deps.policy?.verify(projectId, binding) ?? Promise.resolve('changed' as const),
       });
     });
   }

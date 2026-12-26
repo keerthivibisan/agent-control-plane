@@ -7,7 +7,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { VM_PLACE_SCRIPT, projectVmName } from '@acp/core';
 import { createVmExec, createVmGateway, type VmGateway } from '../../src/vm/vm-exec.js';
-import type { PolicyBinding } from '../../src/vm/policy-enforcer.js';
+import type { PolicyBinding, PolicyVerdict } from '../../src/vm/policy-enforcer.js';
 import type { VmExecLock } from '../../src/vm/types.js';
 import type { VmSpawnFn } from '../../src/vm/agent-runtime.js';
 import { WorkspaceError } from '../../src/workspace/index.js';
@@ -146,7 +146,7 @@ function fakeSpawn(behave: { code?: number; stdout?: Buffer; hang?: boolean }) {
 function fakeLock(
   vm: { state: 'running' | 'down' | 'unknown'; generation: number },
   /** What the policy check answers; each call is recorded in `held`. */
-  holds: boolean | (() => Promise<boolean>) = true,
+  holds: PolicyVerdict | (() => Promise<PolicyVerdict>) = 'holds',
 ) {
   const uses: string[] = [];
   const held: PolicyBinding[] = [];
@@ -205,7 +205,7 @@ describe('createVmGateway (ADR-0043 §6)', () => {
   it('launch checks the policy binding under the lock before it spawns (ADR-0043 §6)', async () => {
     const binding: PolicyBinding = { kind: 'applied', sha256: 'a'.repeat(64) };
     const ok = fakeSpawn({});
-    const held = fakeLock({ state: 'running', generation: 1 }, true);
+    const held = fakeLock({ state: 'running', generation: 1 }, 'holds');
     const launched = await createVmGateway({ lock: held.lock, spawn: ok.spawn }).launch(
       'p1',
       ARGS,
@@ -216,7 +216,7 @@ describe('createVmGateway (ADR-0043 §6)', () => {
     expect(ok.spawned).toHaveLength(1);
 
     const refused = fakeSpawn({});
-    const changed = fakeLock({ state: 'running', generation: 1 }, false);
+    const changed = fakeLock({ state: 'running', generation: 1 }, 'changed');
     expect(
       await createVmGateway({ lock: changed.lock, spawn: refused.spawn }).launch('p1', ARGS, {
         env: {},
@@ -228,7 +228,7 @@ describe('createVmGateway (ADR-0043 §6)', () => {
     expect(refused.spawned).toEqual([]);
 
     const none = fakeSpawn({});
-    const unbound = fakeLock({ state: 'running', generation: 1 }, false);
+    const unbound = fakeLock({ state: 'running', generation: 1 }, 'changed');
     const plain = await createVmGateway({ lock: unbound.lock, spawn: none.spawn }).launch(
       'p1',
       ARGS,
@@ -236,6 +236,41 @@ describe('createVmGateway (ADR-0043 §6)', () => {
     );
     expect(plain.ok).toBe(true);
     expect(unbound.held).toEqual([]);
+  });
+
+  it('launch refuses with a retryable code when the policy could not be verified (ADR-0043 §7)', async () => {
+    const binding: PolicyBinding = { kind: 'unenforced', sha256: 'a'.repeat(64) };
+    const { spawn, spawned } = fakeSpawn({});
+    const lock = fakeLock({ state: 'running', generation: 1 }, 'unverified');
+    expect(
+      await createVmGateway({ lock: lock.lock, spawn }).launch('p1', ARGS, {
+        env: {},
+        generation: 1,
+        policy: binding,
+      }),
+    ).toEqual({ ok: false, why: 'policy-unverified' });
+    expect(spawned).toEqual([]);
+  });
+
+  it('launch does not spawn when the stop came while the policy was being checked', async () => {
+    const binding: PolicyBinding = { kind: 'applied', sha256: 'a'.repeat(64) };
+    const { spawn, spawned } = fakeSpawn({});
+    const stop = new AbortController();
+    // The check awaits sbx; the stop arrives during that wait and the answer is still "holds".
+    const lock = fakeLock({ state: 'running', generation: 1 }, () => {
+      stop.abort();
+      return Promise.resolve('holds' as const);
+    });
+    expect(
+      await createVmGateway({ lock: lock.lock, spawn }).launch('p1', ARGS, {
+        env: {},
+        generation: 1,
+        policy: binding,
+        signal: stop.signal,
+      }),
+    ).toEqual({ ok: false, why: 'cancelled' });
+    expect(lock.held).toEqual([binding]);
+    expect(spawned).toEqual([]);
   });
 
   it('starts nothing for another generation, another VM, or a command that is not an exec', async () => {

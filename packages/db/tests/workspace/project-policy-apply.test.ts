@@ -287,28 +287,51 @@ describe('enforcement history and the rule journal (ADR-0043 §7, migration 0022
     expect(apply.get(s.projectId)).toBeUndefined();
   });
 
-  it('journals pending rule additions, one row per resource, oldest first', () => {
+  it('journals pending rule additions, one row per resource, oldest first, with the ids that existed', () => {
     const s = setupWorkspace();
     const apply = s.ws.projectPolicyApply;
     expect(apply.listPending(s.projectId)).toEqual([]);
-    apply.addPending(s.projectId, 'b.example.org:443');
-    apply.addPending(s.projectId, 'c.example.org');
-    apply.addPending(s.projectId, 'a.example.org');
-    apply.addPending(s.projectId, 'a.example.org');
+    apply.addPending(s.projectId, 'b.example.org:443', []);
+    apply.addPending(s.projectId, 'c.example.org', ['owner-1', 'owner-2']);
+    apply.addPending(s.projectId, 'a.example.org', []);
+    apply.addPending(s.projectId, 'a.example.org', ['ignored']);
+    const row = (resource: string, existingRuleIds: string[] = []) => ({
+      resource,
+      existingRuleIds,
+      ambiguousAt: null,
+    });
     expect(apply.listPending(s.projectId)).toEqual([
-      'b.example.org:443',
-      'c.example.org',
-      'a.example.org',
+      row('b.example.org:443'),
+      row('c.example.org', ['owner-1', 'owner-2']),
+      row('a.example.org'),
     ]);
     expect(apply.removePending(s.projectId, 'a.example.org')).toBe(true);
     expect(apply.removePending(s.projectId, 'a.example.org')).toBe(false);
-    expect(apply.listPending(s.projectId)).toEqual(['b.example.org:443', 'c.example.org']);
-    expect(thrown(() => apply.addPending(s.projectId, ''))).toMatchObject({
+    expect(apply.listPending(s.projectId).map((r) => r.resource)).toEqual([
+      'b.example.org:443',
+      'c.example.org',
+    ]);
+    expect(thrown(() => apply.addPending(s.projectId, '', []))).toMatchObject({
       code: 'invalid_input',
     });
-    expect(thrown(() => apply.addPending('no-such-project', 'a.example.org'))).toMatchObject({
+    expect(thrown(() => apply.addPending(s.projectId, 'd.example.org', ['bad id!']))).toMatchObject(
+      { code: 'invalid_input' },
+    );
+    expect(thrown(() => apply.addPending('no-such-project', 'a.example.org', []))).toMatchObject({
       code: 'not_found',
     });
+  });
+
+  it('marks a journal row ambiguous once, and keeps the first time', () => {
+    const s = setupWorkspace();
+    const apply = s.ws.projectPolicyApply;
+    apply.addPending(s.projectId, 'a.example.org', []);
+    expect(apply.markPendingAmbiguous(s.projectId, 'a.example.org')).toBe(true);
+    const first = apply.listPending(s.projectId)[0]?.ambiguousAt;
+    expect(first).not.toBeNull();
+    expect(apply.markPendingAmbiguous(s.projectId, 'a.example.org')).toBe(false);
+    expect(apply.listPending(s.projectId)[0]?.ambiguousAt).toBe(first);
+    expect(apply.markPendingAmbiguous(s.projectId, 'none.example.org')).toBe(false);
   });
 
   it('clear forgets the journal and the history of that project only; the project removes them', () => {
@@ -317,12 +340,12 @@ describe('enforcement history and the rule journal (ADR-0043 §7, migration 0022
     const apply = s.ws.projectPolicyApply;
     for (const id of [s.projectId, other]) {
       apply.markEnforced(id);
-      apply.addPending(id, 'a.example.org');
+      apply.addPending(id, 'a.example.org', []);
     }
     apply.clear(s.projectId);
     expect(apply.get(s.projectId)).toBeUndefined();
     expect(apply.listPending(s.projectId)).toEqual([]);
-    expect(apply.listPending(other)).toEqual(['a.example.org']);
+    expect(apply.listPending(other).map((r) => r.resource)).toEqual(['a.example.org']);
     expect(apply.get(other)?.enforcedSince).not.toBeNull();
     s.db.connection.prepare('DELETE FROM projects WHERE id = ?').run(other);
     expect(count(s.db, 'project_policy_pending')).toBe(0);

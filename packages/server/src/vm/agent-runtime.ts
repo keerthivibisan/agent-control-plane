@@ -121,6 +121,8 @@ const REASON = {
   cancelled: 'The agent was stopped before it started in the VM.',
   policyChanged:
     "The project's network policy changed, or could not be confirmed, before the agent started; it is prepared again on its next turn.",
+  policyUnverified:
+    "The project's network policy could not be checked just before the agent started, so it was not started. Try again.",
 } as const;
 
 const posix = process.platform !== 'win32';
@@ -663,7 +665,9 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
                   ? REASON.cancelled
                   : launched.why === 'policy'
                     ? REASON.policyChanged
-                    : REASON.vmChanged;
+                    : launched.why === 'policy-unverified'
+                      ? REASON.policyUnverified
+                      : REASON.vmChanged;
           logger.log('warn', 'vm agent: launch refused', { why: launched.why });
           fail(reason);
           return;

@@ -3,6 +3,7 @@ import { DEFAULT_PROJECT_POLICY } from '@acp/core';
 import { policySha256 } from '@acp/db';
 import {
   createPolicyEnforcer,
+  POLICY_AMBIGUOUS,
   POLICY_FAILED_PREFIX,
   POLICY_INTERNAL,
   POLICY_UNREADABLE,
@@ -23,7 +24,10 @@ describe('policy enforcer: the global policy decides', () => {
     const s = setupEnforcer();
     s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
     s.ws.projectPolicyApply.setApplied(s.projectId, 'a'.repeat(64));
-    expect(await s.enforcer.apply(s.projectId, s.ops)).toEqual({ kind: 'unenforced' });
+    expect(await s.enforcer.apply(s.projectId, s.ops)).toEqual({
+      kind: 'unenforced',
+      sha256: policySha256(DEFAULT_PROJECT_POLICY),
+    });
     expect(s.changes()).toEqual([]);
     expect(s.sbx.calls).toEqual([`policy-ls ${s.name}`]);
     // Nothing is claimed as applied any more.
@@ -245,9 +249,9 @@ describe('policy enforcer: when it cannot apply (fail closed)', () => {
   it('applies again after a failure and clears the error', async () => {
     const s = setupEnforcer();
     s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
-    s.sbx.fail.policyAllow = 'exit';
+    s.sbx.fail.policyLs = 'exit';
     expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('failed');
-    delete s.sbx.fail.policyAllow;
+    delete s.sbx.fail.policyLs;
     const outcome = await s.enforcer.apply(s.projectId, s.ops);
     expect(outcome.kind).toBe('applied');
     expect(s.ws.projectPolicyApply.get(s.projectId)).toMatchObject({
@@ -386,7 +390,10 @@ describe('policy enforcer: enforcement history', () => {
     expect(apply.get(s.projectId)).toMatchObject({ appliedSha256: null, enforcedSince: since });
     delete s.sbx.fail.policyLs;
     s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
-    expect(await s.enforcer.apply(s.projectId, s.ops)).toEqual({ kind: 'unenforced' });
+    expect(await s.enforcer.apply(s.projectId, s.ops)).toEqual({
+      kind: 'unenforced',
+      sha256: s.ws.projectPolicy.get(s.projectId)?.sha256,
+    });
     expect(apply.get(s.projectId)).toBeUndefined();
   });
 
@@ -400,7 +407,18 @@ describe('policy enforcer: enforcement history', () => {
 
 describe('policy enforcer: the rule journal', () => {
   const journal = (s: ReturnType<typeof setupEnforcer>) =>
-    s.ws.projectPolicyApply.listPending(s.projectId);
+    s.ws.projectPolicyApply.listPending(s.projectId).map((r) => r.resource);
+  const sandboxRule = (name: string, id: string, host: string) => ({
+    id,
+    name: null,
+    scope: `sandbox:${name}`,
+    decision: 'allow' as const,
+    resourceType: 'network',
+    status: 'active',
+    editable: true,
+    resources: [host],
+  });
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
   const tracked = (s: ReturnType<typeof setupEnforcer>) =>
     s.ws.projectPolicyApply.listRules(s.projectId).map((r) => r.resource);
 
@@ -445,7 +463,7 @@ describe('policy enforcer: the rule journal', () => {
     expect(s.allowed()).toEqual([]);
   });
 
-  it('a rule that was never made leaves a row that the next apply drops, and the host is added', async () => {
+  it('a row whose rule cannot be found is not guessed at: failed, nothing removed, and a later save clears it', async () => {
     const s = setupEnforcer();
     s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
     s.sbx.failAllowHost.set('a.example.org', 'timeout');
@@ -453,10 +471,94 @@ describe('policy enforcer: the rule journal', () => {
     expect(journal(s)).toEqual(['a.example.org']);
     expect(s.allowed()).toEqual([]);
     s.sbx.failAllowHost.clear();
+    // Nothing proves that the rule was never made: the apply fails and changes nothing.
+    const again = await s.enforcer.apply(s.projectId, s.ops);
+    expect(again).toEqual({ kind: 'failed', sentence: POLICY_AMBIGUOUS });
+    expect(s.ws.projectPolicyApply.get(s.projectId)).toMatchObject({
+      appliedSha256: null,
+      lastError: POLICY_AMBIGUOUS.slice(0, 500),
+    });
+    expect(journal(s)).toEqual(['a.example.org']);
+    expect(s.changes().filter((c) => c.startsWith('policy-allow'))).toHaveLength(1);
+    expect(await s.enforcer.apply(s.projectId, s.ops)).toMatchObject({ kind: 'failed' });
+    // The owner saves the policy again, after the failure was seen: the row is dropped and applied.
+    await later();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
     expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('applied');
     expect(s.allowed()).toEqual(['a.example.org']);
-    expect(tracked(s)).toEqual(['a.example.org']);
     expect(journal(s)).toEqual([]);
+  });
+
+  it('a save that came before the failure was seen does not clear the row', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    s.sbx.failAllowHost.set('a.example.org', 'timeout');
+    await s.enforcer.apply(s.projectId, s.ops);
+    s.sbx.failAllowHost.clear();
+    await later();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    await later();
+    // First recovery after the save: the row is marked now, so that save does not count.
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('failed');
+    expect(journal(s)).toEqual(['a.example.org']);
+  });
+
+  it('records the ids of the VM’s rules for the host before it asks sbx', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org', 'b.example.org'));
+    s.sbx.sandboxRules.set(s.name, [sandboxRule(s.name, 'owner-rule', 'a.example.org')]);
+    const seen = new Map<string, string[]>();
+    const ops = {
+      ...s.ops,
+      allow: (name: string, host: string) => {
+        for (const row of s.ws.projectPolicyApply.listPending(s.projectId)) {
+          seen.set(row.resource, row.existingRuleIds);
+        }
+        return s.ops.allow(name, host);
+      },
+    };
+    expect((await s.enforcer.apply(s.projectId, ops)).kind).toBe('applied');
+    expect(seen.get('a.example.org')).toEqual(['owner-rule']);
+    expect(seen.get('b.example.org')).toEqual([]);
+  });
+
+  it('never adopts a rule that was on the VM before the app asked, even when the row is left', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    s.sbx.sandboxRules.set(s.name, [sandboxRule(s.name, 'owner-rule', 'a.example.org')]);
+    s.ws.projectPolicyApply.addPending(s.projectId, 'a.example.org', ['owner-rule']);
+    const outcome = await s.enforcer.apply(s.projectId, s.ops);
+    expect(outcome).toEqual({ kind: 'failed', sentence: POLICY_AMBIGUOUS });
+    expect(tracked(s)).toEqual([]);
+    expect(s.changes()).toEqual([]);
+    expect(s.allowed()).toEqual(['a.example.org']);
+  });
+
+  it('with two new rules for the host nothing proves which is the app’s: none is adopted or removed', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    s.sbx.sandboxRules.set(s.name, [
+      sandboxRule(s.name, 'new-1', 'a.example.org'),
+      sandboxRule(s.name, 'new-2', 'a.example.org'),
+    ]);
+    s.ws.projectPolicyApply.addPending(s.projectId, 'a.example.org', []);
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('failed');
+    expect(tracked(s)).toEqual([]);
+    expect(s.changes()).toEqual([]);
+    expect(s.allowed()).toEqual(['a.example.org', 'a.example.org']);
+  });
+
+  it('one row that is clear is adopted while another that is not is left', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf());
+    s.sbx.sandboxRules.set(s.name, [sandboxRule(s.name, 'mine', 'a.example.org')]);
+    s.ws.projectPolicyApply.addPending(s.projectId, 'a.example.org', []);
+    s.ws.projectPolicyApply.addPending(s.projectId, 'b.example.org', []);
+    expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('failed');
+    expect(tracked(s)).toEqual(['a.example.org']);
+    expect(journal(s)).toEqual(['b.example.org']);
+    // Not removed yet: stale rules are only touched once the journal is clear.
+    expect(s.changes()).toEqual([]);
   });
 
   it('an answer "covered" that hides a rule made by an unanswered attempt adopts it, and only it', async () => {
@@ -516,7 +618,7 @@ describe('policy enforcer: the rule journal', () => {
       own('journalled', 'a.example.org'),
       own('other', 'b.example.org'),
     ]);
-    s.ws.projectPolicyApply.addPending(s.projectId, 'a.example.org');
+    s.ws.projectPolicyApply.addPending(s.projectId, 'a.example.org', []);
     s.ws.projectPolicy.put(s.projectId, policyOf());
     expect((await s.enforcer.apply(s.projectId, s.ops)).kind).toBe('applied');
     // The journalled one was adopted and, not in the policy, removed; the other is the owner's.
@@ -602,23 +704,79 @@ describe('policy enforcer: whether a prepared launch may still start', () => {
     expect(await s.enforcer.holds(s.projectId, { kind: 'applied', sha256: sha })).toBe(false);
   });
 
+  const unenforcedBinding = (s: ReturnType<typeof setupEnforcer>) => ({
+    kind: 'unenforced' as const,
+    sha256: s.ws.projectPolicy.get(s.projectId)?.sha256 ?? policySha256(DEFAULT_PROJECT_POLICY),
+  });
+
   it('unenforced: only while the global policy is still positively not deny-all', async () => {
     const s = setupEnforcer();
+    const binding = unenforcedBinding(s);
     s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
-    expect(await s.enforcer.holds(s.projectId, { kind: 'unenforced' })).toBe(true);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
     s.sbx.globalRules = DENY_ALL_RULES.map((r) => ({ ...r }));
-    expect(await s.enforcer.holds(s.projectId, { kind: 'unenforced' })).toBe(false);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
     s.sbx.globalRules = [];
-    expect(await s.enforcer.holds(s.projectId, { kind: 'unenforced' })).toBe(false);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('unverified');
     s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
     s.sbx.fail.policyLs = 'timeout';
-    expect(await s.enforcer.holds(s.projectId, { kind: 'unenforced' })).toBe(false);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('unverified');
+    expect(await s.enforcer.holds(s.projectId, binding)).toBe(false);
+  });
+
+  it('unenforced: bound to the saved policy: another save refuses the launch', async () => {
+    const s = setupEnforcer();
+    s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
+    const outcome = await s.enforcer.apply(s.projectId, s.ops);
+    if (outcome.kind !== 'unenforced') throw new Error('not unenforced');
+    expect(outcome.sha256).toBe(policySha256(DEFAULT_PROJECT_POLICY));
+    const binding = { kind: 'unenforced' as const, sha256: outcome.sha256 };
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
+  });
+
+  it('applied: reads the global policy again: a global allow added since refuses, an unreadable one is "unverified"', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    const outcome = await s.enforcer.apply(s.projectId, s.ops);
+    if (outcome.kind !== 'applied') throw new Error('not applied');
+    const binding = { kind: 'applied' as const, sha256: outcome.sha256 };
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
+    s.sbx.fail.policyLs = 'timeout';
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('unverified');
+    delete s.sbx.fail.policyLs;
+    s.sbx.globalRules = [];
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('unverified');
+    s.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
+    s.sbx.globalRules = DENY_ALL_RULES.map((r) => ({ ...r }));
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
+  });
+
+  it('applied: a rule this added that is gone from the VM, or changed, refuses the launch', async () => {
+    const s = setupEnforcer();
+    s.ws.projectPolicy.put(s.projectId, policyOf('a.example.org'));
+    const outcome = await s.enforcer.apply(s.projectId, s.ops);
+    if (outcome.kind !== 'applied') throw new Error('not applied');
+    const binding = { kind: 'applied' as const, sha256: outcome.sha256 };
+    const rules = s.sbx.sandboxRules.get(s.name) ?? [];
+    s.sbx.sandboxRules.set(s.name, []);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
+    s.sbx.sandboxRules.set(
+      s.name,
+      rules.map((r) => ({ ...r, resources: ['other.example.org'] })),
+    );
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('changed');
+    s.sbx.sandboxRules.set(s.name, rules);
+    expect(await s.enforcer.verify(s.projectId, binding)).toBe('holds');
   });
 
   it('is false, and does not throw, when it cannot tell', async () => {
     const s = setupEnforcer();
     s.sbx.explode.policyLs = true;
-    expect(await s.enforcer.holds(s.projectId, { kind: 'unenforced' })).toBe(false);
+    expect(await s.enforcer.verify(s.projectId, unenforcedBinding(s))).toBe('unverified');
+    expect(await s.enforcer.holds(s.projectId, unenforcedBinding(s))).toBe(false);
     const broken = createPolicyEnforcer({
       vms: s.ws.projectVm,
       policies: {
@@ -631,5 +789,6 @@ describe('policy enforcer: whether a prepared launch may still start', () => {
       logger: { log: () => undefined },
     });
     expect(await broken.holds(s.projectId, { kind: 'applied', sha256: A })).toBe(false);
+    expect(await broken.verify(s.projectId, { kind: 'applied', sha256: A })).toBe('unverified');
   });
 });

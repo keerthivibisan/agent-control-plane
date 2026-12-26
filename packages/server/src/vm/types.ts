@@ -7,7 +7,7 @@ import type {
 } from '@acp/core';
 import type { VmSpawner } from '@acp/adapter-claude-code';
 import type { ProjectVmDto } from '@acp/core/api';
-import type { PolicyBinding } from './policy-enforcer.js';
+import type { PolicyBinding, PolicyVerdict } from './policy-enforcer.js';
 
 /**
  * ADR-0043 (proposed): the contracts between the `sbx` client and the project VM service. The
@@ -170,7 +170,7 @@ export interface VmExecLock {
        * the applied one and nothing failed since, or the global policy is still positively not
        * deny-all). Read under the same lock; false on any doubt.
        */
-      policyHolds: (binding: PolicyBinding) => Promise<boolean>;
+      policyHolds: (binding: PolicyBinding) => Promise<PolicyVerdict>;
     }) => Promise<T>,
   ): Promise<T>;
 }

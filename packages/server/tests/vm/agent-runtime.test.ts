@@ -1372,6 +1372,31 @@ describe('one exec gateway: no `sbx exec` can start a VM the app stopped (ADR-00
     expect(r.ofKind('exec')).toEqual([]);
   });
 
+  it('refuses a launch with a retryable reason when the policy cannot be read under the launch lock', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    h.sbx.fail.policyLs = 'timeout';
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('could not be checked');
+    expect(error.message).toContain('Try again');
+    expect(r.ofKind('exec')).toEqual([]);
+    delete h.sbx.fail.policyLs;
+    const next = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    if (!next.ok) throw new Error('not prepared');
+    r.runtime.spawn(next.vm, request(r));
+    await settle();
+    expect(r.ofKind('exec')).toHaveLength(1);
+  });
+
+  it('refuses a launch when the owner changed the global policy to allow-all after it was prepared as applied', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    h.sbx.globalRules = BALANCED_RULES.map((rule) => ({ ...rule }));
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('network policy changed');
+    expect(r.ofKind('exec')).toEqual([]);
+  });
+
   it('a second agent preparing the same applied policy does not disturb the first one’s launch', async () => {
     const r = await prepared(rig({ policy: true }));
     const other = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-2' });

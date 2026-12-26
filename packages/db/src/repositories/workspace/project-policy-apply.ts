@@ -49,9 +49,11 @@ export interface ProjectPolicyApplyRepository {
    * The journal (migration 0022): a rule for `resource` is about to be asked of `sbx`. Written
    * before the call, deleted (`removePending`) once its outcome is known.
    */
-  addPending(projectId: string, resource: string): void;
-  /** The resources whose rule additions have no known outcome, oldest first. */
-  listPending(projectId: string): string[];
+  addPending(projectId: string, resource: string, existingRuleIds: readonly string[]): void;
+  /** The journal rows (rule additions with no known outcome), oldest first. */
+  listPending(projectId: string): PendingRuleRecord[];
+  /** Records, once, when recovery could not tell which rule was made. True when it was set. */
+  markPendingAmbiguous(projectId: string, resource: string): boolean;
   /** True when a row was removed. */
   removePending(projectId: string, resource: string): boolean;
   /** The VM is gone: forgets the apply state, every rule and the journal. */
@@ -67,6 +69,16 @@ interface ApplyDbRow {
 }
 
 const T = 'project_policy_apply';
+/**
+ * One journal row: `existingRuleIds` are the VM's rule ids for the host from before the app asked
+ * (the owner's, never adopted); `ambiguousAt` is set when recovery could not tell which rule is new.
+ */
+export interface PendingRuleRecord {
+  resource: string;
+  existingRuleIds: string[];
+  ambiguousAt: string | null;
+}
+
 const P = 'project_policy_pending';
 const R = 'project_policy_rule';
 export const MAX_POLICY_APPLY_ERROR_LENGTH = 500;
@@ -83,6 +95,13 @@ const ruleIdText: Parser<string> = {
     return typeof value === 'string' && SBX_RULE_ID.test(value)
       ? { success: true, data: value }
       : { success: false, error: new Error('not a rule id') };
+  },
+};
+const ruleIdList: Parser<string[]> = {
+  safeParse(value) {
+    return Array.isArray(value) && value.every((v) => ruleIdText.safeParse(v).success)
+      ? { success: true, data: value as string[] }
+      : { success: false, error: new Error('not a list of rule ids') };
   },
 };
 const resourceText = textParser(1, 260);
@@ -129,12 +148,20 @@ export function createProjectPolicyApplyRepository(
   );
   const addPending = lazy(() =>
     c.prepare(
-      `INSERT INTO ${P} (project_id, resource, created_at) VALUES (?, ?, ?)
+      `INSERT INTO ${P} (project_id, resource, created_at, existing_rule_ids) VALUES (?, ?, ?, ?)
        ON CONFLICT (project_id, resource) DO NOTHING`,
     ),
   );
   const pending = lazy(() =>
-    c.prepare(`SELECT resource FROM ${P} WHERE project_id = ? ORDER BY created_at, resource`),
+    c.prepare(
+      `SELECT resource, existing_rule_ids, ambiguous_at FROM ${P}
+       WHERE project_id = ? ORDER BY created_at, resource`,
+    ),
+  );
+  const markAmbiguous = lazy(() =>
+    c.prepare(
+      `UPDATE ${P} SET ambiguous_at = ? WHERE project_id = ? AND resource = ? AND ambiguous_at IS NULL`,
+    ),
   );
   const removePending = lazy(() =>
     c.prepare(`DELETE FROM ${P} WHERE project_id = ? AND resource = ?`),
@@ -188,16 +215,33 @@ export function createProjectPolicyApplyRepository(
       const at = ctx.now().toISOString();
       guardWrite('policy enforcement', () => enforce().run(projectId, at, at));
     },
-    addPending(projectId, resource) {
+    addPending(projectId, resource, existingRuleIds) {
       const text = parseInput(resourceText, resource, 'policy rule resource');
+      const ids = existingRuleIds.map((id) => parseInput(ruleIdText, id, 'policy rule id'));
       guardWrite('policy journal', () =>
-        addPending().run(projectId, text, ctx.now().toISOString()),
+        addPending().run(projectId, text, ctx.now().toISOString(), JSON.stringify(ids)),
       );
     },
     listPending(projectId) {
-      return (pending().all(projectId) as { resource: string }[]).map((r) =>
-        parseStored(resourceText, r.resource, P, 'resource'),
-      );
+      return (
+        pending().all(projectId) as {
+          resource: string;
+          existing_rule_ids: string;
+          ambiguous_at: string | null;
+        }[]
+      ).map((r) => ({
+        resource: parseStored(resourceText, r.resource, P, 'resource'),
+        existingRuleIds: parseStored(
+          ruleIdList,
+          JSON.parse(r.existing_rule_ids) as unknown,
+          P,
+          'existing_rule_ids',
+        ),
+        ambiguousAt: r.ambiguous_at,
+      }));
+    },
+    markPendingAmbiguous(projectId, resource) {
+      return markAmbiguous().run(ctx.now().toISOString(), projectId, resource).changes > 0;
     },
     removePending(projectId, resource) {
       return removePending().run(projectId, resource).changes > 0;

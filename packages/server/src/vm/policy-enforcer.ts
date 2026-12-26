@@ -36,7 +36,10 @@ import type { SbxClient, SbxFailure, SbxResult } from './types.js';
  * A rule addition is journalled (`project_policy_pending`) before `sbx` is asked, so an answer that
  * never came (a timeout, a stopped server) cannot leave a rule the app does not know it owns: the
  * next apply lists the VM's rules and adopts an untracked one only when it matches a journal row.
- * Until every journal row is resolved the policy is not `applied`.
+ * Until every journal row is resolved the policy is not `applied`. The row also holds the ids of
+ * the VM's rules for that host from before the app asked (the owner's): recovery adopts only a
+ * rule that is new. When none, or more than one, is new, it cannot prove which rule the app made,
+ * so it adopts and removes nothing and the policy stays failed until the owner saves it again.
  */
 
 /** `ops` are the `sbx policy` calls of one `apply`, made under the machine-wide VM lock. */
@@ -51,8 +54,11 @@ export interface PolicyOps {
 export type PolicyOutcome =
   /** The project has no VM record. */
   | { kind: 'no-vm' }
-  /** Positively: the global policy has a network allow, so it is not deny-all. Nothing was changed. */
-  | { kind: 'unenforced' }
+  /**
+   * Positively: the global policy has a network allow, so it is not deny-all. Nothing was changed;
+   * `sha256` is the saved policy's hash, which the launch is bound to.
+   */
+  | { kind: 'unenforced'; sha256: string }
   /** The VM's rules match the policy with this hash. */
   | { kind: 'applied'; sha256: string }
   /**
@@ -67,7 +73,15 @@ export type GlobalMode = 'deny-all' | 'other' | 'unknown';
  * What an agent launch was prepared under: the policy hash that was applied, or a global policy
  * positively found not to be deny-all. The gateway asks `holds` right before it spawns.
  */
-export type PolicyBinding = { kind: 'applied'; sha256: string } | { kind: 'unenforced' };
+export type PolicyBinding =
+  { kind: 'applied'; sha256: string } | { kind: 'unenforced'; sha256: string };
+
+/**
+ * `holds`: the launch may start. `changed`: the policy or the global mode is positively not the
+ * one the launch was prepared under. `unverified`: it could not be read or has a shape not known
+ * (try again). Only `holds` lets an agent start.
+ */
+export type PolicyVerdict = 'holds' | 'changed' | 'unverified';
 
 export interface PolicyEnforcer {
   /** Makes the VM's rules match the saved policy (the default when none was saved). Never throws. */
@@ -75,10 +89,14 @@ export interface PolicyEnforcer {
   /** Reads the machine's global policy (read only, no lock: it changes nothing). */
   mode(): Promise<GlobalMode>;
   /**
-   * Whether a launch prepared under `binding` may still start: the project's saved policy is the
-   * one that was applied and nothing has failed since (`applied`), or the global policy is still
-   * positively not deny-all (`unenforced`, read again from `sbx`). Never throws: false on any doubt.
+   * Whether a launch prepared under `binding` may still start, checked right before the spawn
+   * under the machine-wide lock. The saved policy must still have the bound hash, and the global
+   * policy and the VM's rules are read again from `sbx`: `applied` needs a deny-all global policy,
+   * the applied state, an empty journal and every rule this added still on the VM; `unenforced`
+   * needs the global policy to be positively not deny-all. Never throws.
    */
+  verify(projectId: string, binding: PolicyBinding): Promise<PolicyVerdict>;
+  /** `verify` as a yes or no: only `holds` is a yes. */
   holds(projectId: string, binding: PolicyBinding): Promise<boolean>;
   /** The VM is gone (its rules went with it): forgets the apply state and the rules this added. */
   forget(projectId: string): void;
@@ -87,6 +105,7 @@ export interface PolicyEnforcer {
 export const POLICY_FAILED_PREFIX = "The project's network policy could not be applied: ";
 export const POLICY_UNREADABLE =
   "The machine's sbx network policy could not be read, so the allowlist could not be applied.";
+export const POLICY_AMBIGUOUS = `${POLICY_FAILED_PREFIX}An earlier attempt to add a network rule has an unknown outcome, so no rule was adopted or removed. Save the project's policy again to clear it.`;
 export const POLICY_INTERNAL = `${POLICY_FAILED_PREFIX}An internal error stopped it.`;
 
 const FAILURE_TEXT: Record<SbxFailure, string> = {
@@ -154,7 +173,7 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
       const mode = sbxGlobalMode(listed.value);
       if (mode === 'other') {
         applyState.setNotApplied(projectId);
-        return { kind: 'unenforced' };
+        return { kind: 'unenforced', sha256 };
       }
       if (mode === 'unknown') {
         // No global network rule says deny-all or allow: not a shape this code knows. Not claimed
@@ -169,14 +188,37 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
       const initial = sandboxAllows(listed.value, name);
       const present = new Set(initial.map((r) => r.id));
       const initiallyKnown = new Set(applyState.listRules(projectId).map((r) => r.ruleId));
-      // The journal of an earlier apply that did not finish: a rule that was asked for and exists
-      // now is ours (adopted); one that does not exist was never made. Either way the row is done.
-      for (const resource of applyState.listPending(projectId)) {
-        for (const found of untrackedFor(initial, resource, initiallyKnown)) {
-          applyState.addRule(projectId, { ruleId: found.id, resource });
-          initiallyKnown.add(found.id);
+      // The journal of an earlier apply that did not finish. A rule for the host that was not on
+      // the VM before the app asked is the app's, and only when exactly one is: with none, or
+      // several, nothing proves which rule (if any) the app made, so nothing is adopted or removed
+      // and the apply fails until the owner saves the policy again (after the failure was seen).
+      const savedAt = deps.policies.get(projectId)?.updatedAt;
+      let unresolved = false;
+      for (const row of applyState.listPending(projectId)) {
+        if (row.ambiguousAt !== null) {
+          if (savedAt !== undefined && savedAt > row.ambiguousAt) {
+            // The owner saved again: the row is dropped. Nothing is adopted or removed.
+            applyState.removePending(projectId, row.resource);
+          } else {
+            unresolved = true;
+          }
+          continue;
         }
-        applyState.removePending(projectId, resource);
+        const fresh = untrackedFor(initial, row.resource, initiallyKnown).filter(
+          (r) => !row.existingRuleIds.includes(r.id),
+        );
+        if (fresh.length === 1 && fresh[0] !== undefined) {
+          applyState.addRule(projectId, { ruleId: fresh[0].id, resource: row.resource });
+          initiallyKnown.add(fresh[0].id);
+          applyState.removePending(projectId, row.resource);
+        } else {
+          applyState.markPendingAmbiguous(projectId, row.resource);
+          unresolved = true;
+        }
+      }
+      if (unresolved) {
+        logger.log('warn', 'project policy: journal outcome ambiguous', { projectId });
+        return failed(projectId, POLICY_AMBIGUOUS);
       }
 
       const wanted = new Set(policy.egress.allowHosts);
@@ -205,7 +247,12 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
       for (const host of [...wanted].sort()) {
         if (kept.has(host)) continue;
         // Written before `sbx` is asked: an answer that never comes cannot lose the ownership.
-        applyState.addPending(projectId, host);
+        // With the ids of the VM's rules for the host now: those are not ours, whatever happens.
+        applyState.addPending(
+          projectId,
+          host,
+          initial.filter((r) => r.resources.includes(host)).map((r) => r.id),
+        );
         const added = await ops.allow(name, host);
         if (!added.ok) {
           logger.log('warn', 'project policy: rule not added', {
@@ -266,28 +313,53 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
     }
   }
 
-  async function holds(projectId: string, binding: PolicyBinding): Promise<boolean> {
+  async function verify(projectId: string, binding: PolicyBinding): Promise<PolicyVerdict> {
     try {
-      if (binding.kind === 'unenforced') return (await mode()) === 'other';
-      const saved = deps.policies.get(projectId)?.sha256 ?? policySha256(DEFAULT_PROJECT_POLICY);
-      // `appliedSha256` is set only by a successful apply, and a failed one clears it, so it also
-      // says that nothing has failed since.
-      return (
-        saved === binding.sha256 && applyState.get(projectId)?.appliedSha256 === binding.sha256
-      );
+      const stored = deps.policies.get(projectId);
+      const saved = stored?.sha256 ?? policySha256(DEFAULT_PROJECT_POLICY);
+      if (saved !== binding.sha256) return 'changed';
+      const record = deps.vms.get(projectId);
+      if (record === undefined) return 'changed';
+      if (binding.kind === 'applied') {
+        // `appliedSha256` is set only by a successful apply, and a failed one clears it, so it also
+        // says that nothing has failed since.
+        const state = applyState.get(projectId);
+        if (state?.appliedSha256 !== binding.sha256) return 'changed';
+        if (applyState.listPending(projectId).length > 0) return 'changed';
+      }
+      // Read again now, under the lock: the stored hashes cannot see the owner's `sbx` changes.
+      const listed = await deps.sbx.policyRules(record.name);
+      if (!listed.ok) return 'unverified';
+      const now = sbxGlobalMode(listed.value);
+      if (now === 'unknown') return 'unverified';
+      if (binding.kind === 'unenforced') return now === 'other' ? 'holds' : 'changed';
+      if (now !== 'deny-all') return 'changed';
+      const wanted = new Set((stored?.policy ?? DEFAULT_PROJECT_POLICY).egress.allowHosts);
+      const onVm = sandboxAllows(listed.value, record.name);
+      for (const mine of applyState.listRules(projectId)) {
+        const rule = onVm.find((r) => r.id === mine.ruleId);
+        const intact =
+          rule !== undefined &&
+          rule.resources.length === 1 &&
+          rule.resources[0] === mine.resource &&
+          wanted.has(mine.resource);
+        if (!intact) return 'changed';
+      }
+      return 'holds';
     } catch (error) {
       logger.log('warn', 'project policy: launch check failed', {
         projectId,
         ...errorFields(error),
       });
-      return false;
+      return 'unverified';
     }
   }
 
   return {
     apply,
     mode,
-    holds,
+    verify,
+    holds: async (projectId, binding) => (await verify(projectId, binding)) === 'holds',
     forget: (projectId) => applyState.clear(projectId),
   };
 }

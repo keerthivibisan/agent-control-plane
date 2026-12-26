@@ -454,6 +454,8 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "project_id TEXT NOT NULL PK1",
       "resource TEXT NOT NULL PK2",
       "created_at TEXT NOT NULL",
+      "existing_rule_ids TEXT NOT NULL DEFAULT '[]'",
+      "ambiguous_at TEXT NULL",
     ],
     "foreignKeys": [
       "project_id -> projects(id) ON DELETE CASCADE",
