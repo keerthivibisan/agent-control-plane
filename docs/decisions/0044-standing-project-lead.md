@@ -1,0 +1,204 @@
+# ADR-0044: The standing project lead
+
+- **Status:** proposed
+- **Date:** 2026-12-24
+- **Deciders:** project owner (decisions in chat, 2026-12-24); implementing agent (draft)
+- **Relates to:** ADR-0043 §8 and §9 (project VMs, the standing lead), ADR-0009 (no conversation
+  content stored), ADR-0013 (guardrails), ADR-0015 (the owner and lead chat), ADR-0025 (branch
+  guard), ADR-0033 (lead and agent messaging), ADR-0036 (removing a project), ADR-0038 (failure
+  routing)
+
+## Context
+
+ADR-0043 §8 says each project has one standing lead whose memory, queue and pending questions live
+in host SQLite, and that a lead session starts only on an event. It does not say how. Today the
+lead is a per-ticket, per-run agent: it lives as long as the run, keeps its context in one long
+process, and forgets everything when the run ends. Its tools act on "the current run", and the
+questions that specialists ask it are held in memory only (ADR-0033).
+
+A standing lead needs four things the app does not have: a stored identity and memory that outlive
+a run, a queue of things to tell it, a short session per wake-up instead of one long process, and
+a rule for what happens when a session ends without finishing.
+
+Codex drafted the design and the owner decided on 2026-12-24 (see Decision). This ADR records the
+decisions, the one exception to ADR-0009 that they need, and the stored shapes. It is delivered in
+steps (§8). The first step stores and shows state. **Nothing in it starts a lead session.**
+
+## Decision
+
+1. **A stable lead per project, fresh sessions, SQLite as the authority.**
+   - A project has at most one lead record. It is made when the owner first switches the lead on
+     (or edits something of it); looking at the lead never makes one.
+   - Continuity is the host database: notes, open questions, the event queue and the turns. A
+     session does not resume a provider conversation. Each turn starts a fresh session and is told
+     what the app knows. Provider resume is never needed for correctness.
+   - The run-specific lead of today stays as the lead's execution identity inside one run. An
+     engine agent id is never reused across runs.
+
+2. **A narrow exception to "no conversation content stored" (ADR-0009).**
+   - The app stores three kinds of short text, all visible to the owner, who can read, edit and
+     delete each one:
+     - **notes**: what the lead wants to remember about the project. At most 1000 characters each,
+       at most 40 notes, and at most 8 KiB (8192 UTF-8 bytes) for all of a project's notes
+       together. A note records the ids of the ticket, run or comment it came from (at most five),
+       never a path or a quote;
+     - **questions**: a question from a specialist or the lead for the owner or the lead. At most
+       1000 characters, at most 20 open at once; a 21st is refused, never silently dropped. The
+       app keeps the newest 50 closed ones;
+     - **answers**: at most 2000 characters, stored with the question and whether the answer
+       reached the agent that asked (`pending`, `delivered`, `undeliverable`).
+   - The app stores no transcript, no reasoning, no raw tool input or output, no provider text and
+     no event message. An **event** stores its kind, the run and ticket ids and a stable source key
+     (for example `agent-run:<id>:finished`); the lead reads the facts from the authoritative
+     records when its turn starts.
+   - The caps are checked in core (Zod), in the repositories and in the database (CHECK and
+     triggers), so no write path can pass them. A note longer than the cap is two notes.
+   - Control characters other than a line break and a tab are refused in all of this text.
+   - Logs carry ids, counts and flags only (docs/security.md §2.5), never this text.
+   - Removing a project removes all of it with the project (ADR-0036). Deleting a run or a ticket
+     removes the events, questions and start requests that name it.
+
+3. **Events, turns and the lifecycle.**
+   - An **event** has a kind: `run_started`, `plan_decided`, `specialist_question`,
+     `specialist_finished`, `checks_failed`, `review_failed`, `owner_reply` or
+     `handover_milestone`. It gets a per-lead sequence number and a unique source key; recording
+     the same key twice records one event, so delivery is at least once and recording is exactly
+     once. An event is `queued`, `claimed`, `handled`, `dropped` (a redundant notification the lead
+     need not see) or `blocked`.
+   - A **turn** is one short session serving the events of **one run**. Claiming works in one
+     transaction: take a bounded batch (at most 20 events) of one run's queued events, mark them
+     `claimed` (one try used) and create the turn. A partial unique index allows one active turn
+     per lead, so of two racing claims one wins.
+   - The turn's state is separate from the run's outcome:
+
+     | Turn state    | Meaning                                                 |
+     | ------------- | ------------------------------------------------------- |
+     | `ready`       | events claimed, no session yet                          |
+     | `running`     | a session works on the turn                             |
+     | `yielding`    | the session called `yield_lead`; the app is applying it |
+     | `yielded`     | the turn ended with an accepted yield                   |
+     | `interrupted` | the turn ended without an accepted yield                |
+
+     What the owner sees for the lead as a whole is `idle` (no turn, or the last turn yielded),
+     `ready`, `running`, `yielding` or `interrupted` (the last turn was interrupted and nobody has
+     continued). A yielded turn does not mean the run succeeded, asked for review or ended.
+
+   - An exit, error, timeout or end of stream without an accepted yield is an **interrupted**
+     turn. Success is never inferred from a process that ended quietly. The turn's events go back
+     to the queue. An event that was claimed three times without being handled becomes `blocked`
+     and shows to the owner as such; the owner's Continue puts it back with its tries reset. (The repository has Continue; the owner's
+     button and its endpoint arrive with the UI step, §8.)
+   - A late call from an old turn cannot touch the next one: a turn has a generation, a state and
+     its run, and every call is checked against them.
+
+4. **One ticket at a time (v1).**
+   - With the lead on, a project admits **one ticket** from its Start click until the owner
+     finishes or discards it. Further Start clicks wait in a queue, oldest first, and are admitted
+     one by one. A database index allows one `admitted` request per lead and one `queued` request
+     per ticket.
+   - Reaching REVIEW does not free the slot; the owner's finish or discard does. This is simple and
+     it makes the owner's gates the pace of the project. It may be relaxed later.
+   - A READY ticket never starts by itself. Only the owner's Start click creates a start request
+     (ADR-0025, ADR-0030 are not widened).
+
+5. **Tools name their run, and a turn ends with `yield_lead`.**
+   - Every ticket tool of a standing lead carries an explicit `runId`, and a call without one is
+     refused before it reaches a handler. The host checks the active turn, then the project, the
+     run and the run's lead, then calls the existing lead tool handler, so every role, budget,
+     approval, review and round-limit check of today still applies. A turn serves one run; naming
+     another run does not change its authority.
+   - A turn ends with `yield_lead({ runId, handledEventIds, noteUpdates })`. `handledEventIds` are
+     events of this turn, at most 20 and each once. `noteUpdates` are at most 10 changes: add a
+     note (with source ids), replace a note's text, or remove a note. An unknown field is refused,
+     so no transcript or reasoning can ride along.
+   - The app applies a yield in one transaction: the note changes, the handled events and the
+     release of claimed events the lead did not name. If any part is refused (another run, an
+     event of another turn, a note over a cap) nothing changes and the turn stays as it was. A note
+     change that names a note the owner has already deleted is skipped and counted, not an error.
+   - Yield closes the turn only.
+
+6. **Opt-in, off by default, and bounded.**
+   - The lead is on only for a project whose owner switched it on. Existing projects, existing runs
+     and projects without a VM behave as before. A run never changes its mode midway.
+   - It can be switched on only for a project **with a VM** (ADR-0043) and **a workflow the lead
+     supports** (§7). The app refuses otherwise with a plain sentence and says why. Switching it
+     off is always allowed.
+   - A turn is limited to 5 minutes and a bounded output-token budget, tightened by the run's own
+     limits. Budgets add up across turns: a fresh session does not reset the lead's allowance.
+   - After a restart, no lead session survives, so none is relaunched. Every turn that was active
+     becomes `interrupted` (its events go back to the queue), the lead's notes and queue stay, and
+     the lead claims nothing until the owner clicks **Continue**.
+
+7. **What version 1 supports, and what it leaves out.**
+   - The supported workflow is exactly one lead, one planner, one helper block, one change
+     reviewer, and at most one tester, with no research block, no final reviewer, no Author block
+     and no When arrow. Today's setup with a planner is supported. (The planner, development,
+     review and QA path of ADR-0043 §9; QA is optional because today's template has no tester.)
+     The check is a pure function in core (`projectLeadFlowIssues`) that lists the reasons in
+     words. An unsupported graph is refused when the owner switches the lead on, never silently
+     simplified.
+   - A helper block's "can start helpers" flag is ignored. The standing lead never gives a
+     specialist the tool that starts one (ADR-0043 §9).
+   - Left out of version 1: an always-running lead, coordination across projects, automatic ticket
+     prioritisation, a ticket that starts without the owner's click, more than one executing
+     ticket per project, arbitrary workflow graphs, specialists that start specialists, vector or
+     other fuzzy memory, periodic wake-ups, and restarting a turn after a restart without the
+     owner.
+
+8. **Delivery in steps.**
+   1. This ADR and the stored shapes (core contracts, the tables, the read-only API and the
+      owner's settings, note and question endpoints). **Implemented in the first pull request;
+      dispatch is disabled.** Switching the lead on stores a flag; no event is recorded by any
+      other part of the app and no session starts.
+   2. The tables' transactions and crash recovery, with dispatch disabled. Done in the same pull
+      request as step 1: the repositories claim, yield, interrupt and recover, and tests cover
+      duplicate events, rollback, concurrent claims, restart and project removal.
+   3. One scheduler for all managed session launches, with the three-session cap and a reserved
+      slot for the lead.
+   4. Engine support for a yielded lead and for waking it, behind the opt-in.
+   5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
+   6. The board and UI opt-in: queued Start, pause and continue, the notes and questions view.
+
+   Each later step is its own pull request and needs this ADR accepted first.
+
+## Alternatives considered
+
+- **One long-lived lead process per project.** Rejected: it holds a session slot and a VM for idle
+  time on an 8 GiB machine, a restart loses its context, and its provider conversation becomes the
+  hidden source of truth.
+- **Resume the provider session each turn.** Rejected for correctness: resume is a provider
+  feature that can fail or change, and it makes the stored conversation the memory. A fresh
+  session told the facts from SQLite is simpler to test and to show to the owner.
+- **Store the lead's transcript and summarise it.** Rejected: it breaks ADR-0009 far more widely
+  than a few short notes the owner can edit, and the summaries would be unreviewed content.
+- **No stored questions, as today.** Rejected for a standing lead: a question that waits days for
+  the owner cannot live in a process that has ended. The narrow, capped, owner-visible exception
+  is the smallest thing that works.
+- **Several tickets at once per project.** Deferred: one at a time removes a class of races between
+  turns and between branches, and the owner's gates already pace the work.
+- **A timer that wakes the lead for summaries.** Deferred: events only, no periodic wake-up in
+  version 1.
+
+## Consequences
+
+- ADR-0009's list of what is never stored gains one exception, §2, for the notes, questions and
+  answers above. docs/security.md and docs/domain-model.md say so, with the caps. Nothing else
+  about conversation content changes: the owner and lead chat (ADR-0015), plans and comments keep
+  their own rules.
+- Migration 0022 adds six tables. Migrations 0019 to 0021 are used on another branch; the runner
+  allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
+  both are shared contracts and change only in their own pull request.
+- The API gains `GET /api/projects/:id/lead`, `PUT .../lead/settings`, `PUT` and `DELETE
+.../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`. The `dispatch` field of
+  every answer is `"disabled"` until a later step turns dispatch on.
+- Until step 3 to 6 exist, switching the lead on has no effect on any run. The owner can see that
+  in the answer. A project's VM can be removed after the lead was switched on; the switch stays on,
+  the answer shows `hasVm: false`, and a later dispatch step must check the VM when it claims.
+- Events are never pruned in this step. They hold ids and keys only and are removed with their run,
+  ticket or project, but a very long-lived project grows. A later step may prune handled events of
+  finished runs.
+- The three-session guarantee covers sessions that ACP manages. With sudo in the VM and shared
+  provider access, the host cannot prove that a hostile guest started no other session (ADR-0043).
+- Accepting this ADR needs the maintainer to reconcile it with ADR-0043 §8 (amended to point here)
+  and with the safety rules of AGENTS.md §3 (the lead still never creates, switches, commits to,
+  resets or pushes a branch, and never merges to a remote; only the owner's click does).

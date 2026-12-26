@@ -46,3 +46,4 @@ accepts or rejects it. Copy [0000-template.md](0000-template.md).
 | [0038](0038-failure-routing-with-when-arrows.md)           | Failure routing with When arrows                               | accepted |
 | [0041](0041-docker-execution-backend.md)                   | A Docker execution backend for harness setup steps and checks  | proposed |
 | [0043](0043-project-vms-with-a-host-engine.md)             | Project VMs with a host engine                                 | proposed |
+| [0044](0044-standing-project-lead.md)                      | The standing project lead: notes, turns, one ticket at a time  | proposed |
