@@ -32,6 +32,7 @@ import { errorFields, silentLogger, type Logger } from '../logger.js';
 import { GitCommandError, TreeInspectRefusal } from './errors.js';
 import { LOG_FORMAT, fileChanges, parseLog } from './git-broker-parse.js';
 import { VM_TREE_GIT_ENV, type GitRunner } from './git.js';
+import type { SnapshotExcludes } from './vm-layout.js';
 import {
   SAFE_GIT_CONFIG,
   VM_TREE_GIT_CONFIG,
@@ -145,7 +146,17 @@ const READ_CONFIG: readonly string[] = [
   'gc.auto=0',
   '-c',
   'maintenance.auto=false',
+  // No signature check on any read: `log.showSignature` of the repository would run its verifier.
+  '-c',
+  'log.showSignature=false',
+  // A partial clone's missing object is never fetched: no transport may start (git before 2.44
+  // has no `GIT_NO_LAZY_FETCH`, and this covers it).
+  '-c',
+  'protocol.allow=never',
 ];
+
+/** The environment of every broker git call: no system config or attributes, no lazy fetch. */
+const READ_ENV: Readonly<Record<string, string>> = { ...VM_TREE_GIT_ENV, GIT_NO_LAZY_FETCH: '1' };
 
 const DIFF_OPTIONS = [
   '-M',
@@ -246,7 +257,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     const objects: Run = (args, options = {}) =>
       deps.git([...READ_CONFIG, `--git-dir=${commonDir}`, ...args], {
         cwd: deps.dataDir,
-        env: VM_TREE_GIT_ENV,
+        env: READ_ENV,
         ...options,
       });
     let head: string | null = null;
@@ -322,14 +333,14 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
             '--path-format=absolute',
             '--git-common-dir',
           ],
-          { cwd: deps.dataDir, env: VM_TREE_GIT_ENV },
+          { cwd: deps.dataDir, env: READ_ENV },
         )
       ).stdout.trim();
       // The alternates list is `:`-separated: a repository path with one cannot be named in it.
       if (commonDir === '' || commonDir.includes(':')) throw refuse('unavailable');
       await mkdir(join(tmp, 'objects'), { mode: 0o700 });
       const env = {
-        ...VM_TREE_GIT_ENV,
+        ...READ_ENV,
         // Its own index, and its own object folder in front of the repository's: what `add`
         // writes goes to the temporary folder, and the repository stays as it was.
         GIT_INDEX_FILE: join(tmp, 'index'),
@@ -359,10 +370,13 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
 
   /**
    * Staging in the temporary index would run a configured clean filter on files an agent wrote.
-   * The host does not: a tree whose attributes name a driver the repository configures is refused.
-   * (A name no driver is configured for does nothing in git, and is not a reason to refuse.)
+   * The host does not: a tree whose attributes name any filter is refused (a name no driver is
+   * configured for does nothing in git, but a tree that names one is not one to stage). The words
+   * `set`, `unset` and `unspecified` are what `check-attr` prints for "no value", and also what a
+   * driver of that name would be called: they pass only when no driver has that name. Returns the
+   * configured driver names, so the staging call can switch their commands off as well.
    */
-  async function refuseConfiguredFilters(g: Run): Promise<void> {
+  async function refuseFilters(g: Run): Promise<string[]> {
     const listed = await orNone(
       g(['config', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$']),
     );
@@ -371,17 +385,61 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
       const key = line.split(' ')[0] ?? '';
       if (key.startsWith('filter.')) configured.add(key.slice(7, key.lastIndexOf('.')));
     }
-    if (configured.size === 0) return;
+    // `-c name=value` cannot carry such a name: not worth the doubt.
+    if ([...configured].some((name) => name.includes('=') || name.includes('\n'))) {
+      throw refuse('filter_unsupported');
+    }
     const files = (await g(['ls-files', '-z', '--cached', '--others', '--exclude-standard']))
       .stdout;
-    if (files === '') return;
-    const attrs = (
-      await g(['check-attr', '-z', '--stdin', 'filter'], { input: files })
-    ).stdout.split('\0');
-    for (let i = 0; i + 2 < attrs.length; i += 3) {
-      const value = attrs[i + 2] ?? '';
-      if (value === 'unspecified' || value === 'unset' || value === 'set') continue;
-      if (configured.has(value)) throw refuse('filter_unsupported');
+    if (files !== '') {
+      const attrs = (
+        await g(['check-attr', '-z', '--stdin', 'filter'], { input: files })
+      ).stdout.split('\0');
+      for (let i = 0; i + 2 < attrs.length; i += 3) {
+        const value = attrs[i + 2] ?? '';
+        const noValue = value === 'unspecified' || value === 'unset' || value === 'set';
+        if (!noValue || configured.has(value)) throw refuse('filter_unsupported');
+      }
+    }
+    return [...configured].sort();
+  }
+
+  /** `-c` overrides that empty every configured driver: belt and braces behind `refuseFilters`. */
+  const filtersOff = (names: readonly string[]): string[] =>
+    names.flatMap((name) => [
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    ]);
+
+  /**
+   * The tracked entries a snapshot cannot show, because it leaves their folder out (setup outputs,
+   * attachment copies, heavy folders): put back into the index as they are at `head`, so staging
+   * the copy does not turn them into deletions. The seal keeps them out of a commit in the same
+   * way (ADR-0027 §3).
+   */
+  async function keepExcluded(g: Run, head: string, excluded: SnapshotExcludes): Promise<void> {
+    if (excluded.names.length === 0 && excluded.paths.length === 0) return;
+    const names = new Set(excluded.names);
+    const kept: string[] = [];
+    for (const line of (await g(['ls-tree', '-r', '-z', head])).stdout.split('\0')) {
+      const tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      const path = line.slice(tab + 1);
+      const under =
+        path.split('/').some((part) => names.has(part)) ||
+        excluded.paths.some((p) => path === p || path.startsWith(`${p}/`));
+      if (!under) continue;
+      const [mode, , sha] = line.slice(0, tab).split(' ');
+      if (mode !== undefined && sha !== undefined) kept.push(`${mode} ${sha}\t${path}`);
+    }
+    if (kept.length > 0) {
+      await g(['update-index', '-z', '--index-info'], { input: `${kept.join('\0')}\0` });
     }
   }
 
@@ -401,6 +459,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     base: string,
     paths: readonly string[],
     withPatch: boolean,
+    excluded: SnapshotExcludes,
   ): Promise<TreeComparison> {
     await g(['read-tree', head]);
     const untracked = new Set(
@@ -408,8 +467,10 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
         .split('\0')
         .filter((p) => p !== ''),
     );
-    await refuseConfiguredFilters(g);
-    await g(['add', '--all']);
+    const drivers = await refuseFilters(g);
+    // The configuration goes in front of the subcommand: `-c` is a git option, not an `add` one.
+    await g([...filtersOff(drivers), 'add', '--all']);
+    await keepExcluded(g, head, excluded);
     const scope = paths.length === 0 ? [] : ['--', ...paths];
     const list = (await g(['diff', '--cached', '-M', '-z', '--name-status', base, ...scope]))
       .stdout;
@@ -470,7 +531,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
       offset = Number(input.cursor);
     }
     const { value, tree } = await readTree(request, access, async (g, tree) =>
-      compareTree(g, tree.head, tree.head, [], false),
+      compareTree(g, tree.head, tree.head, [], false, tree.excluded),
     );
     const page = value.files.slice(offset, offset + GIT_BROKER_STATUS_PAGE_SIZE);
     const next = offset + page.length;
@@ -508,6 +569,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
           input.comparison === 'workspace-vs-head' ? tree.head : (view.start ?? tree.head),
           paths,
           true,
+          tree.excluded,
         ),
       );
       return GitDiffResultSchema.parse({
@@ -589,6 +651,7 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
       'log',
       '-z',
       LOG_FORMAT,
+      '--no-show-signature',
       '--no-color',
       '--no-decorate',
       '--no-notes',
@@ -619,8 +682,18 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     await requireAllowedCommit(request, input.commit);
     const what = input.what ?? 'patch';
     const meta = parseLog(
-      (await request.objects(['log', '-z', LOG_FORMAT, '--no-color', '-n', '1', input.commit]))
-        .stdout,
+      (
+        await request.objects([
+          'log',
+          '-z',
+          LOG_FORMAT,
+          '--no-show-signature',
+          '--no-color',
+          '-n',
+          '1',
+          input.commit,
+        ])
+      ).stdout,
     )[0];
     if (meta === undefined) throw refuse('unavailable');
     const result = {

@@ -283,6 +283,12 @@ export interface InspectedTree {
   head: string;
   /** Names and paths the copy leaves out (empty outside a VM). */
   exclusions: readonly string[];
+  /**
+   * The same, as structure: `names` at any level, `paths` from the top of the repository. A
+   * comparison keeps the tracked entries under them as they are at `head`, since the copy cannot
+   * show them.
+   */
+  excluded: SnapshotExcludes;
   /** True when `workTree` is a copy made by the VM. */
   copied: boolean;
 }
@@ -1849,6 +1855,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
             workTree: w.path,
             head: (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim(),
             exclusions: [],
+            excluded: { names: [], paths: [] },
             copied: false,
           });
         }
@@ -1877,6 +1884,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
               workTree: copy,
               head,
               exclusions: [...excludes.names, ...excludes.paths],
+              excluded: excludes,
               copied: true,
             });
           } finally {

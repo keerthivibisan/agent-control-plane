@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -532,10 +533,38 @@ describe(
       expect(existsSync(marker)).toBe(false);
     });
 
-    it('does not refuse a filter name no driver is configured for (git skips it)', async () => {
+    it('refuses a tree whose attributes name any filter, configured or not', async () => {
       const t = setup();
       const { ws } = await vmTree(t);
       write(ws.path, '.gitattributes', '*.txt filter=nobody\n');
+      write(ws.path, 'a.txt', 'a\n');
+
+      expect(await codeOf(t.broker.status(t.access(), { viewId: VIEW }))).toBe(
+        'filter_unsupported',
+      );
+    });
+
+    it('does not read the words set, unset and unspecified as "no filter" when a driver has that name', async () => {
+      for (const name of ['set', 'unset', 'unspecified']) {
+        const t = setup();
+        const { repo, ws } = await vmTree(t);
+        const marker = join(tempDir('acp-marker-'), 'ran');
+        git(repo, 'config', `filter.${name}.clean`, `touch ${marker}; cat`);
+        write(ws.path, '.gitattributes', `* filter=${name}\n`);
+        write(ws.path, 'a.txt', 'a\n');
+
+        expect(await codeOf(t.broker.status(t.access(), { viewId: VIEW }))).toBe(
+          'filter_unsupported',
+        );
+        expect(existsSync(marker)).toBe(false);
+      }
+    });
+
+    it('lets a tree that names no filter through when drivers are configured', async () => {
+      const t = setup();
+      const { repo, ws } = await vmTree(t);
+      git(repo, 'config', 'filter.set.clean', 'false');
+      write(ws.path, '.gitattributes', '*.md -text\n');
       write(ws.path, 'a.txt', 'a\n');
 
       const status = await t.broker.status(t.access(), { viewId: VIEW });
@@ -1175,3 +1204,178 @@ describe('git broker: what it logs', { timeout: GIT_TIMEOUT_MS }, () => {
     expect((error as GitBrokerError).message).toBe('The repository could not be read now.');
   });
 });
+
+// Round 2 of the Codex review: what a repository's own configuration can still make git do.
+describe(
+  'git broker: nothing the repository configures runs or fetches',
+  {
+    timeout: GIT_TIMEOUT_MS,
+  },
+  () => {
+    /** A script that writes `marker` when run with `--verify` (a signature check), else signs. */
+    function fakeGpg(marker: string): string {
+      const script = join(tempDir('acp-gpg-'), 'gpg.sh');
+      writeFileSync(
+        script,
+        [
+          '#!/bin/sh',
+          `case "$*" in *--verify*) touch ${marker}; echo '[GNUPG:] GOODSIG 0 fake' ;; esac`,
+          'case "$*" in *--verify*) exit 0 ;; esac',
+          'cat >/dev/null',
+          "echo '[GNUPG:] SIG_CREATED D 1 8 00 1 0 0 0 0' >&2",
+          "echo '-----BEGIN PGP SIGNATURE-----'",
+          "echo ''",
+          "echo 'ZmFrZQ=='",
+          "echo '-----END PGP SIGNATURE-----'",
+          '',
+        ].join('\n'),
+      );
+      chmodSync(script, 0o755);
+      return script;
+    }
+
+    it('never asks the signature verifier on a log or a show, whatever log.showSignature says', async () => {
+      const t = setup();
+      const { repo, ws } = await vmTree(t);
+      const marker = join(tempDir('acp-marker-'), 'verified');
+      git(repo, 'config', 'gpg.program', fakeGpg(marker));
+      git(repo, 'config', 'user.signingkey', 'FAKE');
+      const signed = git(
+        repo,
+        'commit-tree',
+        '-S',
+        '-p',
+        head(repo),
+        '-m',
+        'signed',
+        head(repo, 'HEAD^{tree}'),
+      ).trim();
+      t.record(repo, ws, { ticketTip: signed });
+      // Plain git does verify it, so the test can fail.
+      git(repo, 'config', 'log.showSignature', 'true');
+      git(repo, 'log', '-1', signed);
+      expect(existsSync(marker)).toBe(true);
+      rmSync(marker);
+
+      await t.broker.log(t.access(), { viewId: VIEW, anchor: 'ticket-tip' });
+      await t.broker.show(t.access(), { viewId: VIEW, commit: signed });
+
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('never fetches a missing object of a partial clone: it answers unavailable', async () => {
+      const t = setup();
+      const origin = makeRepo({ 'README.md': 'hello\n' });
+      git(origin, 'config', 'uploadpack.allowFilter', 'true');
+      git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+      const clone = tempDir('acp-clone-');
+      git(clone, 'clone', '--quiet', '--filter=blob:none', `file://${origin}`, '.');
+      const ws = await t.manager.create(clone, RUN, AGENT, { projectId: A });
+      // A later commit of the origin: its blob is not in the clone, which only knows where to ask.
+      write(origin, 'late.txt', 'only in the origin\n');
+      git(origin, 'add', '--all');
+      git(origin, 'commit', '--quiet', '-m', 'late');
+      git(clone, 'fetch', '--quiet', 'origin');
+      const late = head(clone, 'origin/main');
+      t.record(clone, ws, { ticketTip: late });
+      const before = repoDigest(clone);
+
+      const code = await codeOf(
+        t.broker.show(t.access(), {
+          viewId: VIEW,
+          commit: late,
+          what: 'file',
+          path: 'late.txt',
+        }),
+      );
+      const patch = await codeOf(t.broker.show(t.access(), { viewId: VIEW, commit: late })).catch(
+        () => 'answered',
+      );
+
+      expect(['unavailable', 'path_not_found']).toContain(code);
+      expect(['unavailable', 'answered']).toContain(patch);
+      expect(repoDigest(clone)).toBe(before);
+    });
+
+    it('switches every configured filter driver off in the staging call, and forbids lazy fetches in every call', async () => {
+      const t = setup();
+      const { repo, ws } = await vmTree(t);
+      git(repo, 'config', 'filter.lfs.clean', 'cat');
+      git(repo, 'config', 'filter.lfs.process', 'cat');
+      write(ws.path, 'a.txt', 'a\n');
+      t.calls.length = 0;
+
+      await t.broker.status(t.access(), { viewId: VIEW });
+
+      const add = t.calls.find((c) => (c.args as string[]).includes('add'));
+      expect(add?.args).toEqual(
+        expect.arrayContaining([
+          'filter.lfs.clean=',
+          'filter.lfs.smudge=',
+          'filter.lfs.process=',
+          'filter.lfs.required=false',
+        ]),
+      );
+      const brokerCalls = t.calls.filter((c) =>
+        (c.args as string[]).includes('--literal-pathspecs'),
+      );
+      expect(brokerCalls.length).toBeGreaterThan(0);
+      for (const call of brokerCalls) {
+        expect((call.options as { env?: Record<string, string> }).env?.GIT_NO_LAZY_FETCH).toBe('1');
+        expect(call.args).toEqual(
+          expect.arrayContaining(['protocol.allow=never', 'log.showSignature=false']),
+        );
+      }
+    });
+
+    it('puts --no-show-signature on both metadata reads', async () => {
+      const t = setup();
+      const { ws } = await vmTree(t);
+      t.calls.length = 0;
+      await t.broker.log(t.access(), { viewId: VIEW, anchor: 'workspace-head' });
+      await t.broker.show(t.access(), { viewId: VIEW, commit: head(ws.path) });
+      const logs = t.calls.filter((c) => (c.args as string[]).includes('log'));
+      expect(logs).toHaveLength(2);
+      for (const call of logs) expect(call.args).toContain('--no-show-signature');
+    });
+
+    it('keeps a tracked file under a folder the copy leaves out by name', async () => {
+      const t = setup();
+      const { ws } = await vmTree(t, {
+        'README.md': 'hello\n',
+        'pkg/.acp-attachments/kept.txt': 'tracked\n',
+      });
+      write(ws.path, 'new.txt', 'n\n');
+
+      const status = await t.broker.status(t.access(), { viewId: VIEW });
+
+      expect(status.files.map((f) => f.path)).toEqual(['new.txt']);
+    });
+
+    it('keeps a tracked file under a setup output as it is at head, and lists the output', async () => {
+      const t = setup();
+      const harness = JSON.stringify({
+        version: 1,
+        setup: [{ id: 'i', name: 'I', argv: ['true'], timeoutSec: 5, outputs: ['deps'] }],
+        checks: [{ id: 'c', name: 'C', argv: ['true'], timeoutSec: 5, required: true }],
+      });
+      const { ws } = await vmTree(t, {
+        'README.md': 'hello\n',
+        '.acp/harness.json': harness,
+        'deps/vendored.js': 'tracked\n',
+      });
+      write(ws.path, 'new.txt', 'n\n');
+
+      const status = await t.broker.status(t.access(), { viewId: VIEW });
+      const diff = await t.broker.diff(t.access(), {
+        viewId: VIEW,
+        comparison: 'workspace-vs-head',
+      });
+
+      expect(status.exclusions).toContain('deps');
+      expect(status.files.map((f) => f.path)).toEqual(['new.txt']);
+      expect(diff.files.map((f) => f.path)).toEqual(['new.txt']);
+      expect(diff.patch).not.toContain('vendored.js');
+    });
+  },
+);

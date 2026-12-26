@@ -555,10 +555,19 @@ runs as before.
       change, not an atomic snapshot.
     - _No program the tree or its configuration names runs._ Hooks, fsmonitor, external diff and
       textconv are off, system config and attributes are off, and the owner's attributes file is
-      empty. A tree whose attributes name a filter driver the repository configures is refused
-      (`filter_unsupported`) instead of running it; a name no driver is configured for does
-      nothing in git and is not refused. A forged `.git` is never in the copy, and a link is
+      empty. A tree whose attributes name any filter is refused (`filter_unsupported`) instead of
+      staged. The words `set`, `unset` and `unspecified`, which `check-attr` prints for "no
+      value", pass only when no configured driver has that name, and the staging call also
+      empties every configured driver's `clean`, `smudge` and `process` command. Signature
+      checks are off on every read (`log.showSignature=false`, `--no-show-signature`), so a
+      configured verifier never runs. A partial clone's missing object is never fetched
+      (`GIT_NO_LAZY_FETCH=1`, and `protocol.allow=never` for git before 2.44, which has no such
+      variable): the answer is `unavailable`. A forged `.git` is never in the copy, and a link is
       stored as a link, so what a link points to on the host is never read.
+    - _What the copy leaves out is not a deletion._ A tracked file under a setup output or
+      another folder the copy leaves out stays in the temporary index as it is at the pinned
+      head, so it is neither reported as deleted nor part of a diff; the folder is listed in
+      `exclusions`.
     - _History and commit diffs need no VM._ `git_log`, `git_show` and the two commit comparisons
       (`change-vs-ticket`, `ticket-vs-start`) read the repository's objects with a trusted
       `--git-dir`. A log cursor carries the commit the first page resolved and is checked like any

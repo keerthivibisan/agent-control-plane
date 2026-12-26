@@ -158,8 +158,10 @@ the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rew
   reachable from one. A workspace read goes through `WorkspaceManager.inspect` (the seal's host-only
   copy, never starting a VM, refusing a stopped VM, a changed generation or a tree marked behind)
   and a temporary index with its own object folder, so the repository is not changed; log, show and
-  the commit comparisons use the repository's objects only. `git-broker-parse.ts` parses git's `-z`
-  output;
+  the commit comparisons use the repository's objects only. Every call runs with signature checks,
+  lazy fetches and system config off; a tree whose attributes name any filter is refused; a tracked
+  file under a folder the copy leaves out stays as it is at head. `git-broker-parse.ts` parses
+  git's `-z` output;
 - the adapter side (`applyVm`, the spawner) is in `@acp/adapter-claude-code`; this package only
   supplies the runtime (`bootstrap.ts`).
 
