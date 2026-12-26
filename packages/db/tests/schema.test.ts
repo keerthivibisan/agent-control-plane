@@ -68,6 +68,16 @@ const EXECUTION_TABLES = ['project_execution'];
 /** Added by 0018 (ADR-0043: a project's Docker Sandboxes VM). */
 const PROJECT_VM_TABLES = ['project_vm'];
 
+/** Added by 0023 (ADR-0044: the standing project lead). */
+const PROJECT_LEAD_TABLES = [
+  'project_lead_events',
+  'project_lead_notes',
+  'project_lead_questions',
+  'project_lead_start_requests',
+  'project_lead_turns',
+  'project_leads',
+];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -160,6 +170,7 @@ describe('0001_observability schema (B3)', () => {
         ...PLAN_OPTION_TABLES,
         ...EXECUTION_TABLES,
         ...PROJECT_VM_TABLES,
+        ...PROJECT_LEAD_TABLES,
       ].sort(),
     );
   });

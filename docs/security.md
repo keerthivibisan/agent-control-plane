@@ -575,4 +575,50 @@ runs as before.
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
 
+### The standing project lead's notes and questions (ADR-0044, proposed) [stored state only]
+
+Proposed, not accepted. This is a narrow exception to "no conversation content stored" (ADR-0009),
+and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. In
+this version the app **stores and shows** it; no lead session starts and nothing writes a note or
+a question except the owner's own edit and delete. Switching the lead on stores a flag and
+changes no run (`dispatch` is `disabled` in every answer).
+
+- **What is stored.** Three kinds of short text, all shown to the owner, who can edit a note and
+  delete a note or a question:
+  - **Notes** (`project_lead_notes`): at most 1000 characters each, at most 40 per project, and at
+    most 8192 UTF-8 bytes for all of them together. Each lists at most five source ids (ticket,
+    run, comment); a source is an id, never a path or a quote.
+  - **Questions** (`project_lead_questions`): at most 1000 characters, at most 20 open per
+    project (a 21st is refused, none is dropped), and the newest 50 closed ones are kept.
+  - **Answers**: at most 2000 characters, kept with the question and a delivery state (`pending`,
+    `delivered` or `undeliverable`).
+- **What is never stored.** No transcript, no reasoning, no raw tool input or output, no provider
+  text. An **event** (`project_lead_events`) holds a kind, a run id, a ticket id and a stable
+  source key: not a message. A **turn** holds a state, a generation, ids, times and the app's own
+  short reason (at most 200 characters) for an interruption.
+- **Enforced in three places.** Zod in core (`PROJECT_LEAD_*` constants, strict objects, no
+  control characters other than a line break and a tab), the repositories (a refused write throws
+  `invalid_input` and changes nothing), and the database (CHECK constraints and triggers on the
+  note total and count, unique and partial unique indexes, and triggers that keep a run, a ticket
+  or a question inside its lead's own project and keep them consistent with each other: a run
+  belongs to its ticket, an asking or serving agent belongs to the run). The triggers cover
+  `UPDATE` as well as `INSERT`: a row never moves to another lead, the open-question limit (20) and
+  the closed-question retention (newest 50) are database rules, and a start request's run must be a
+  run of its own ticket. A write path that skips the first two still meets the third.
+- **`yield_lead` is strict.** The one tool a lead turn ends with takes a run id, the event ids it
+  handled and at most 10 note changes. An unknown field is refused, so nothing else can ride along
+  with it. The turn is applied in one transaction or not at all.
+- **The owner's routes.** `GET /api/projects/:id/lead` is read-only and makes no row. Switching the
+  lead on, editing or deleting a note and deleting a question need the `X-ACP-CSRF` token. Turning
+  it on is refused (`409`) without a VM or with a workflow outside the simple flow; turning it off
+  always works. A note edit over the size limit is a `409`, never a silent cut.
+- **Logs.** The store logs the project id and the new on or off flag, and a refused write by error
+  class. It never logs a note, a question or an answer. A test checks it.
+- **Removal.** Removing a project removes all of this with it (ADR-0036); deleting a run or a
+  ticket removes the events, questions and start requests that name it.
+- **Restart.** A restart interrupts every active turn (the repository's recovery) and the lead
+  claims nothing until the owner continues, so no lead session is relaunched by itself. No
+  scheduler calls the recovery yet.
+- **Not yet shown.** Nothing here has run against a real lead session; the first step has none.
+
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).

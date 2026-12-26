@@ -160,6 +160,10 @@ measured `sbx` v0.56.0. It found the following:
    - A lead session starts only on an event: a ticket arrives, a question comes in, something
      fails, or a summary is due. It counts toward the session cap.
    - The lead tools stay ticket-scoped (`lead-tools.ts`) and every call names its run.
+   - [ADR-0044](0044-standing-project-lead.md) (proposed) decides how: stored notes and questions
+     (a narrow exception to ADR-0009, capped and owner-editable), turns that end with
+     `yield_lead`, one admitted ticket per project, and opt-in for VM projects with the simple
+     workflow. Its first step stores and shows state; nothing starts a lead session yet.
 9. **Version 1 is small.** The lead starts specialists; specialists start no one. There is one
    planner, and a straight development, review and QA path. Codex and Linux come later. Linux needs
    a real VM backend, never plain containers in its place.

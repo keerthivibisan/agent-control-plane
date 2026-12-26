@@ -156,6 +156,14 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   loop and the ticket branch (ADR-0021, ADR-0025).
 - **ProjectSetup** (`project_setup`) and **ProjectWorkflow** (`project_workflow`, the workflow
   graph, ADR-0023) hold a project's settings.
+- **ProjectLead** (`project_leads`, ADR-0044 proposed): at most one per project, off until the
+  owner switches it on. It owns the lead's **notes** (`project_lead_notes`), **events**
+  (`project_lead_events`: a kind and a source key, deduplicated, with a per-lead sequence),
+  **turns** (`project_lead_turns`: `ready`, `running`, `yielding`, `yielded` or `interrupted`; one
+  active turn per lead), **questions** (`project_lead_questions`) and **start requests**
+  (`project_lead_start_requests`: one admitted ticket per lead, the others queued). All of it goes
+  with the project. In this version the rows are stored and shown; nothing creates events or turns
+  yet.
 
 The original Phase 3 design, kept as background:
 
@@ -176,7 +184,10 @@ tables invites schema drift.
 
 - Conversation content: prompt text, assistant text, thinking, tool inputs, and tool outputs
   (ADR-0009). The owner's chat, plans, review findings and comments are stored because the owner
-  reads them (ADR-0015, ADR-0026).
+  reads them (ADR-0015, ADR-0026). The standing project lead's notes, questions and answers are
+  stored for the same reason, within hard caps (8 KiB of notes, 1000 and 2000 characters for a
+  question and an answer) and with the owner able to edit and delete them (ADR-0044, proposed);
+  its events carry a kind and a source key, never a message.
 - Monetary cost computed by the control plane. Only provider-reported cost from snapshots is shown,
   labelled _estimated_; a pricing table is **[planned, Phase 2]**.
 - Run budgets count tokens, not money (ADR-0014).

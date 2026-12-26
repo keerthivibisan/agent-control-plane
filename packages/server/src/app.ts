@@ -17,6 +17,8 @@ import { createCodeMapRouter } from './routes/code-map.js';
 import { createAssistantRouter } from './routes/assistant.js';
 import { createProjectRemovalRouter } from './routes/project-removal.js';
 import { createProjectVmRouter } from './routes/project-vm.js';
+import { createProjectLeadRouter } from './routes/project-lead.js';
+import type { ProjectLeadStore } from './lead/project-lead-store.js';
 import type { ProjectVmService } from './vm/types.js';
 import type { ProjectRemovalService } from './projects/removal.js';
 import type { AssistantService } from './assistant/index.js';
@@ -62,6 +64,8 @@ export interface AppDeps {
   projectRemoval?: ProjectRemovalService;
   /** The project's VM (ADR-0043, proposed); mounted with the control panel (CSRF token). */
   projectVm?: ProjectVmService;
+  /** ADR-0044 (proposed): the standing project lead's stored state. Absent in demo mode. */
+  projectLead?: ProjectLeadStore;
   /** Built web UI directory; omitted in tests and when the web package has not been built. */
   staticDir?: string;
 }
@@ -103,6 +107,9 @@ export function createApp(deps: AppDeps): Express {
   }
   if (deps.control !== undefined && deps.projectVm !== undefined) {
     app.use('/api', createProjectVmRouter(deps.projectVm, deps.control.csrfToken));
+  }
+  if (deps.control !== undefined && deps.projectLead !== undefined) {
+    app.use('/api', createProjectLeadRouter(deps.projectLead, deps.control.csrfToken));
   }
   if (deps.control !== undefined && deps.assistant !== undefined) {
     app.use(
