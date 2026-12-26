@@ -191,13 +191,18 @@ export function AttachmentList({
   );
 }
 
-/** Files on their way: their name, size and state, each removable. */
+/**
+ * Files on their way: their name, size and state, each removable. `disabled` locks every remove
+ * button, for a caller that has already captured the list (New ticket, while it uploads).
+ */
 export function UploadList({
   uploads,
   onRemove,
+  disabled = false,
 }: {
   uploads: readonly Upload[];
   onRemove: (key: string) => void;
+  disabled?: boolean;
 }) {
   if (uploads.length === 0) return null;
   return (
@@ -217,14 +222,20 @@ export function UploadList({
           <span className="min-w-0 truncate font-medium text-ink">{u.name}</span>
           <span className="text-dim tabular-nums">{formatBytes(u.sizeBytes)}</span>
           <span className={u.status === 'failed' ? 'text-danger' : 'text-dim'}>
-            {u.status === 'uploading' ? C.uploading : u.status === 'done' ? C.uploaded : u.error}
+            {u.status === 'uploading'
+              ? C.uploading
+              : u.status === 'done'
+                ? C.uploaded
+                : u.status === 'staged'
+                  ? C.staged
+                  : u.error}
           </span>
           <Button
             variant="quiet"
             size="sm"
             className="ml-auto size-6 px-0"
             aria-label={C.remove(u.name)}
-            disabled={u.status === 'uploading'}
+            disabled={disabled || u.status === 'uploading'}
             onClick={() => onRemove(u.key)}
           >
             <Icon of={X} size={13} />
