@@ -261,8 +261,12 @@ BEGIN
   SELECT RAISE(ABORT, 'a lead turn must use an agent run of the run it serves');
 END;
 
+-- Removing a run sets `run_id` to NULL (ON DELETE SET NULL) and keeps the turn's agent as history.
+-- That one change is allowed; any other change must still name an agent run of the turn's run.
 CREATE TRIGGER project_lead_turns_agent_run_update BEFORE UPDATE OF run_id, agent_run_id ON project_lead_turns
-WHEN NEW.agent_run_id IS NOT NULL AND EXISTS (
+WHEN NEW.agent_run_id IS NOT NULL
+AND NOT (NEW.run_id IS NULL AND NEW.agent_run_id IS OLD.agent_run_id)
+AND EXISTS (
   SELECT 1 FROM agent_runs a WHERE a.id = NEW.agent_run_id AND a.run_id IS NOT NEW.run_id
 )
 BEGIN

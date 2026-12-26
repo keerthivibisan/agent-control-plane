@@ -1101,6 +1101,32 @@ describe('start requests: one ticket at a time', () => {
 });
 
 describe('what is removed with a run or a ticket', () => {
+  it('removes a run and its project while a turn names an agent of that run', () => {
+    const { store, repos, leadId, work } = started();
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    repos.turns.markRunning(claim.turn.id, work.lead.id);
+    store.db.connection.prepare('DELETE FROM orchestration_runs WHERE id = ?').run(work.run.id);
+    expect(repos.turns.get(claim.turn.id)).toMatchObject({ runId: null });
+    expect(() => store.repos.projects.removeWithHistory(store.projectId)).not.toThrow();
+    expect(count(store.db, 'project_lead_turns')).toBe(0);
+  });
+
+  it('still refuses a foreign agent on a turn whose run is gone', () => {
+    const { store, repos, leadId, work } = started();
+    const other = anotherProject(store);
+    const theirs = ticketWithRun({ ...store, projectId: other }, 'Elsewhere');
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    expect(() =>
+      store.db.connection
+        .prepare('UPDATE project_lead_turns SET run_id = NULL, agent_run_id = ? WHERE id = ?')
+        .run(theirs.lead.id, claim.turn.id),
+    ).toThrow(/agent run of the run/);
+  });
+
   it('removes its events and start requests, and keeps the turn that served it without a run', () => {
     const { store, repos, leadId, work } = started();
     recordEvents(repos, leadId, work, 2);

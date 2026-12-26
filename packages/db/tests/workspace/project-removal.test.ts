@@ -176,7 +176,10 @@ function populate(store: WorkspaceStore, projectId: string, tag: string, attachm
     kind: 'run_started',
     sourceKey: `run:${run.id}:started`,
   });
-  leads.turns.claim(standing.id, run.id);
+  // A turn that names its run's lead: removing the run must still be able to clear `run_id`.
+  const claim = leads.turns.claim(standing.id, run.id);
+  if (!claim.ok) throw new Error('no claim');
+  leads.turns.markRunning(claim.turn.id, lead.id);
   leads.questions.add(standing.id, {
     ticketId: ticket.id,
     runId: run.id,
