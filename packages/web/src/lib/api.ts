@@ -42,10 +42,16 @@ import {
   ContextCandidateDtoSchema,
   CreateRepoProjectRequestSchema,
   HarnessStatusDtoSchema,
+  PolicyChangedDtoSchema,
   ProjectAgentSetupDtoSchema,
+  ProjectPolicyDtoSchema,
   ProjectRemovalPreviewDtoSchema,
+  ProjectVmDtoSchema,
+  PutProjectPolicyRequestSchema,
+  CreateProjectVmRequestSchema,
   UpdateProjectSetupRequestSchema,
 } from '@acp/core/api';
+import type { ProjectPolicyDto } from '@acp/core/api';
 // Ticket page (Phase 4, P4-G). `CheckRunDtoSchema` and `TicketDetailDtoSchema` are imported above.
 import {
   PlanDecisionRequestSchema,
@@ -151,6 +157,8 @@ export class ApiError extends Error {
   readonly code: string | null;
   readonly requestId: string | null;
   readonly issues: readonly ApiIssue[];
+  /** The parsed JSON body of an error answer, when it had one (a 409 can carry state). */
+  readonly body: unknown;
 
   constructor(init: {
     kind: ApiErrorKind;
@@ -160,6 +168,7 @@ export class ApiError extends Error {
     code?: string | null;
     requestId?: string | null;
     issues?: readonly ApiIssue[];
+    body?: unknown;
   }) {
     super(init.message);
     this.name = 'ApiError';
@@ -169,6 +178,7 @@ export class ApiError extends Error {
     this.code = init.code ?? null;
     this.requestId = init.requestId ?? null;
     this.issues = init.issues ?? [];
+    this.body = init.body ?? null;
   }
 }
 
@@ -220,6 +230,13 @@ export interface ApiClient {
   ): Promise<T>;
   /** DELETE answered by 204 No Content (redesign R-D: `DELETE /api/projects/:id/skills/:name`). */
   delete(path: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<void>;
+  /** DELETE answered by a JSON body (ADR-0043: `DELETE /api/projects/:id/vm` answers the VM). */
+  deleteJson<T>(
+    path: string,
+    schema: Schema<T>,
+    signal?: AbortSignal,
+    headers?: Record<string, string>,
+  ): Promise<T>;
   /**
    * A POST whose body is the bytes themselves, not JSON (v0.3.0 C-B, ADR-0026: an attachment's
    * upload), sent with `contentType` as its `Content-Type`.
@@ -293,7 +310,15 @@ export function createApiClient(fetchImpl: FetchLike = (i, init) => fetch(i, ini
       const parsedError = json.ok ? ErrorDtoSchema.safeParse(json.value) : null;
       if (parsedError?.success) {
         const { code, message, requestId } = parsedError.data.error;
-        throw new ApiError({ kind: 'http', path, status: res.status, code, message, requestId });
+        throw new ApiError({
+          kind: 'http',
+          path,
+          status: res.status,
+          code,
+          message,
+          requestId,
+          body: json.ok ? json.value : null,
+        });
       }
       // The dev proxy marks a refused connection; a bare 502/503/504 also means nothing answered.
       if (res.headers.get(PROXY_ERROR_HEADER) !== null || [502, 503, 504].includes(res.status)) {
@@ -346,6 +371,8 @@ export function createApiClient(fetchImpl: FetchLike = (i, init) => fetch(i, ini
       request('PATCH', path, schema, body, signal, headers),
     delete: (path, signal, headers) =>
       request('DELETE', path, NoContentSchema, undefined, signal, headers),
+    deleteJson: (path, schema, signal, headers) =>
+      request('DELETE', path, schema, undefined, signal, headers),
     postRaw: (path, data, contentType, schema, headers) =>
       request('POST', path, schema, new RawBody(data, contentType), undefined, headers),
   };
@@ -1638,5 +1665,134 @@ export function discardAssistantProposal(client: ApiClient, projectId: string, p
     assistantPaths.discard(projectId, proposalId),
     {},
     AssistantProposalDtoSchema,
+  );
+}
+
+// --- The project's VM and its network allowlist (ADR-0043, proposed) ----------------------------
+//
+// GET /api/projects/:id/vm → ProjectVmDto; POST (create, blocking: the VM is made before it
+// answers), POST …/vm/start, POST …/vm/stop and DELETE (CSRF) answer the VM again. The policy
+// routes (GET and PUT …/policy) are served by a later part of the same series: a server without
+// them answers 404, which the page reads as "no allowlist editor here" (`isPolicyUnavailable`).
+// A server before the VM routes answers 404 to the VM read (`isVmUnavailable`).
+
+export type CreateProjectVmRequest = ReturnType<typeof CreateProjectVmRequestSchema.parse>;
+export type PutProjectPolicyRequest = ReturnType<typeof PutProjectPolicyRequestSchema.parse>;
+
+export const projectVmPaths = {
+  vm: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm`,
+  start: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm/start`,
+  stop: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm/stop`,
+  policy: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/policy`,
+} as const;
+
+export const projectVmSchemas = {
+  vm: ProjectVmDtoSchema,
+  policy: ProjectPolicyDtoSchema,
+} as const;
+
+/** The cached VM and policy reads of one project. */
+export function isProjectVmPath(projectId: string): (key: string) => boolean {
+  const vm = projectVmPaths.vm(projectId);
+  const policy = projectVmPaths.policy(projectId);
+  return (key) => key === vm || key.startsWith(`${vm}/`) || key === policy;
+}
+
+/** A 404 on the VM read: the server has no project VMs (before ADR-0043). */
+export function isVmUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** A 404 on the policy read: the server has no policy routes yet, so there is nothing to edit. */
+export function isPolicyUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** Creates the project's VM; blocks until it exists (about a minute the first time). */
+export function createProjectVm(
+  client: ApiClient,
+  projectId: string,
+  input: CreateProjectVmRequest,
+) {
+  const path = projectVmPaths.vm(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(CreateProjectVmRequestSchema, input, path),
+    projectVmSchemas.vm,
+  );
+}
+
+export function startProjectVm(client: ApiClient, projectId: string) {
+  return controlPost(client, projectVmPaths.start(projectId), {}, projectVmSchemas.vm);
+}
+
+export function stopProjectVm(client: ApiClient, projectId: string) {
+  return controlPost(client, projectVmPaths.stop(projectId), {}, projectVmSchemas.vm);
+}
+
+/** Removes the VM and its record; the project and its repository are not touched. */
+export async function removeProjectVm(client: ApiClient, projectId: string) {
+  const path = projectVmPaths.vm(projectId);
+  const send = async (fresh: boolean) =>
+    client.deleteJson(path, projectVmSchemas.vm, undefined, {
+      [CSRF_HEADER]: await csrfToken(client, fresh),
+    });
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
+}
+
+/**
+ * The stored policy a `409 policy_changed` carries (another editor saved first), or null when
+ * `error` is anything else. The body is checked against core's `PolicyChangedDtoSchema`.
+ */
+export function policyConflict(error: ApiError | null): ProjectPolicyDto | null {
+  if (error === null || error.kind !== 'http' || error.code !== 'policy_changed') return null;
+  const parsed = PolicyChangedDtoSchema.safeParse(error.body);
+  return parsed.success ? parsed.data.current : null;
+}
+
+/** What a policy save came to: stored, or refused because the stored policy is not the base. */
+export type PolicySave =
+  { kind: 'saved'; policy: ProjectPolicyDto } | { kind: 'changed'; current: ProjectPolicyDto };
+
+/**
+ * `putProjectPolicy`, with a `409 policy_changed` answered as a value (`kind: 'changed'`, the
+ * stored policy in `current`) and not thrown; any other failure still throws.
+ */
+export async function saveProjectPolicy(
+  client: ApiClient,
+  projectId: string,
+  input: PutProjectPolicyRequest,
+): Promise<PolicySave> {
+  try {
+    return { kind: 'saved', policy: await putProjectPolicy(client, projectId, input) };
+  } catch (e) {
+    const current = e instanceof ApiError ? policyConflict(e) : null;
+    if (current !== null) return { kind: 'changed', current };
+    throw e;
+  }
+}
+
+/**
+ * Saves the project's policy. `expectedSha256` is the hash the draft is based on: when the stored
+ * policy has another, the answer is 409 `policy_changed` with the stored policy (`policyConflict`).
+ * 409 `policy_widening_during_run` while a run is active.
+ */
+export function putProjectPolicy(
+  client: ApiClient,
+  projectId: string,
+  input: PutProjectPolicyRequest,
+) {
+  const path = projectVmPaths.policy(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectPolicyRequestSchema, input, path),
+    projectVmSchemas.policy,
   );
 }

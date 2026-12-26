@@ -1,3 +1,4 @@
+import { AgentRunDtoSchema } from '@acp/core/api';
 import {
   RunAgentKindSchema,
   AgentRunSchema,
@@ -24,6 +25,11 @@ import {
 } from '../../internal/validate.js';
 import { guardWrite, nonNegativeInt, positiveInt, statusGuard } from './shared.js';
 
+/** ADR-0043: where an agent started, on the host or in its project's VM (migration 0020). */
+export type AgentRunsIn = 'host' | 'vm';
+
+const RunsInSchema = AgentRunDtoSchema.shape.runsIn.unwrap();
+
 export interface AgentRunInsertInput {
   runId: string;
   /**
@@ -49,12 +55,14 @@ export interface AgentRunInsertInput {
  * `budgetTokensLimit` is not in core's `AgentRun` yet (proposed): it starts at the run's cap and
  * grows when the owner approves a budget raise. `provider` (ADR-0031, migration 0013) is not in it
  * either: rows stored before 0013 read as Claude Code. `toolCounts` (CM-2, migration 0015): the
- * agent's content-free tool calls by category; null when none were counted.
+ * agent's content-free tool calls by category; null when none were counted. `runsIn` (ADR-0043,
+ * migration 0020): where the agent started; null when it never started and for rows before 0020.
  */
 export interface StoredAgentRun extends AgentRun {
   budgetTokensLimit: number;
   provider: ManagedProviderId;
   toolCounts: ToolUseCounts | null;
+  runsIn: AgentRunsIn | null;
 }
 
 export interface AgentRunStatusUpdate {
@@ -86,6 +94,11 @@ export interface AgentRunsRepository {
    * `invalid_input` on a database before migration 0015.
    */
   setToolCounts(id: string, counts: ToolUseCounts): StoredAgentRun | undefined;
+  /**
+   * ADR-0043: records where the agent started (its launch had a VM spec or not). Throws
+   * `invalid_input` on a database before migration 0020.
+   */
+  setRunsIn(id: string, runsIn: AgentRunsIn): StoredAgentRun | undefined;
 }
 
 interface AgentRunDbRow {
@@ -101,6 +114,7 @@ interface AgentRunDbRow {
   budget_tokens_limit: number;
   provider: string;
   tool_counts: string | null;
+  runs_in: string | null;
   created_at: string;
   ended_at: string | null;
 }
@@ -110,13 +124,15 @@ const T = 'agent_runs';
 /**
  * `provider` is read only where migration 0013 added it; on an older database (only the migration
  * tests build repositories on one) every agent reads as Claude Code, which is what ran them.
- * `tool_counts` likewise only where 0015 added it; before, no counts.
+ * `tool_counts` likewise only where 0015 added it; before, no counts. `runs_in` only where 0020
+ * added it; before, unknown (null).
  */
-function selectSql(hasProvider: boolean, hasToolCounts: boolean): string {
+function selectSql(hasProvider: boolean, hasToolCounts: boolean, hasRunsIn: boolean): string {
   const provider = hasProvider ? 'a.provider' : `'${DEFAULT_MANAGED_PROVIDER}' AS provider`;
   const toolCounts = hasToolCounts ? 'a.tool_counts' : 'NULL AS tool_counts';
+  const runsIn = hasRunsIn ? 'a.runs_in' : 'NULL AS runs_in';
   return `SELECT a.id, a.run_id, a.parent_agent_run_id, a.kind, a.role, a.task, a.status,
-    s.id AS session_id, a.budget_tokens_used, a.budget_tokens_limit, ${provider}, ${toolCounts},
+    s.id AS session_id, a.budget_tokens_used, a.budget_tokens_limit, ${provider}, ${toolCounts}, ${runsIn},
     a.created_at, a.ended_at
   FROM agent_runs a
   LEFT JOIN agent_run_sessions l ON l.agent_run_id = a.id AND l.relation = 'primary'
@@ -149,7 +165,8 @@ function toAgentRun(row: AgentRunDbRow): StoredAgentRun {
     row.tool_counts === null
       ? null
       : parseStoredJson(ToolUseCountsSchema, row.tool_counts, T, 'tool_counts');
-  return { ...run, budgetTokensLimit: limit, provider, toolCounts };
+  const runsIn = row.runs_in === null ? null : parseStored(RunsInSchema, row.runs_in, T, 'runs_in');
+  return { ...run, budgetTokensLimit: limit, provider, toolCounts, runsIn };
 }
 
 export function createAgentRunsRepository(ctx: RepositoryContext): AgentRunsRepository {
@@ -157,7 +174,8 @@ export function createAgentRunsRepository(ctx: RepositoryContext): AgentRunsRepo
   const columns = (c.pragma(`table_info(${T})`) as { name: string }[]).map((col) => col.name);
   const hasProvider = columns.includes('provider');
   const hasToolCounts = columns.includes('tool_counts');
-  const SELECT = selectSql(hasProvider, hasToolCounts);
+  const hasRunsIn = columns.includes('runs_in');
+  const SELECT = selectSql(hasProvider, hasToolCounts, hasRunsIn);
   const insert = c.prepare(
     `INSERT INTO ${T} (id, run_id, parent_agent_run_id, kind, role, task, status,
        budget_tokens_used, budget_tokens_limit, created_at, ended_at${hasProvider ? ', provider' : ''})
@@ -187,6 +205,7 @@ export function createAgentRunsRepository(ctx: RepositoryContext): AgentRunsRepo
   const setCounts = hasToolCounts
     ? c.prepare(`UPDATE ${T} SET tool_counts = ? WHERE id = ?`)
     : null;
+  const setPlacement = hasRunsIn ? c.prepare(`UPDATE ${T} SET runs_in = ? WHERE id = ?`) : null;
 
   function getById(id: string): StoredAgentRun | undefined {
     const row = byId.get(id) as AgentRunDbRow | undefined;
@@ -319,6 +338,13 @@ export function createAgentRunsRepository(ctx: RepositoryContext): AgentRunsRepo
         throw new DbError('invalid_input', 'this database cannot store tool counts yet');
       }
       return setCounts.run(JSON.stringify(valid), id).changes > 0 ? getById(id) : undefined;
+    },
+    setRunsIn(id, runsIn) {
+      const valid = parseInput(RunsInSchema, runsIn, 'runsIn');
+      if (setPlacement === null) {
+        throw new DbError('invalid_input', 'this database cannot store where an agent ran yet');
+      }
+      return setPlacement.run(valid, id).changes > 0 ? getById(id) : undefined;
     },
   };
 }
