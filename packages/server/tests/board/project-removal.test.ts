@@ -427,3 +427,84 @@ describe('startup cleanup after a removal (ADR-0036 §5)', () => {
     }
   }, 60_000);
 });
+
+describe('project removal and the project VM (ADR-0043, proposed)', () => {
+  function removalWith(
+    s: Board,
+    projectVm: { removeForProject(id: string, protect: readonly string[]): Promise<void> },
+  ) {
+    return createProjectRemovalService({
+      db: s.db,
+      repos: s.repos,
+      control: s.control,
+      checks: { projectBusy: () => false },
+      projectVm,
+      dataDir: s.dataDir,
+      logger: { log() {} },
+      publish: () => {},
+    });
+  }
+
+  it('removes the project VM after its records and before its folders, once', async () => {
+    const s = await setupBoard();
+    const { runId } = await endedTicket(s);
+    const folders = runFolders(s, runId);
+    const seen: { project: boolean; folders: boolean }[] = [];
+    const removeForProject = vi.fn((_id: string, _protect: readonly string[]) => {
+      seen.push({
+        project: s.repos.projects.getById(s.project.id) !== undefined,
+        folders: folders.all.every((p) => existsSync(p)),
+      });
+      return Promise.resolve();
+    });
+    await removalWith(s, { removeForProject }).remove(s.project.id);
+    expect(removeForProject).toHaveBeenCalledOnce();
+    // The same protect list the folder removal uses: the project's own repository folder.
+    expect(removeForProject).toHaveBeenCalledWith(
+      s.project.id,
+      expect.arrayContaining([s.project.rootPath]),
+    );
+    // The project's rows were gone, and ACP's run folders were still there.
+    expect(seen).toEqual([{ project: false, folders: true }]);
+    expect(folders.all.some((p) => existsSync(p))).toBe(false);
+  });
+
+  it('does not call it for a refused removal (a busy project)', async () => {
+    const s = await setupBoard();
+    await s.startTicket('Running');
+    const removeForProject = vi.fn(() => Promise.resolve());
+    await expect(removalWith(s, { removeForProject }).remove(s.project.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'project_busy',
+    });
+    expect(removeForProject).not.toHaveBeenCalled();
+    expect(s.repos.projects.getById(s.project.id)).toBeDefined();
+  });
+
+  it('is not blocked by a VM removal that throws', async () => {
+    const s = await setupBoard();
+    const { runId } = await endedTicket(s);
+    const folders = runFolders(s, runId);
+    const removeForProject = vi.fn(() => Promise.reject(new Error('sbx exploded')));
+    const result = await removalWith(s, { removeForProject }).remove(s.project.id);
+    expect(removeForProject).toHaveBeenCalledOnce();
+    expect(result.runs).toBe(1);
+    expect(s.repos.projects.getById(s.project.id)).toBeUndefined();
+    expect(folders.all.some((p) => existsSync(p))).toBe(false);
+  });
+
+  it('works without a project VM service', async () => {
+    const s = await setupBoard();
+    const removal = createProjectRemovalService({
+      db: s.db,
+      repos: s.repos,
+      control: s.control,
+      checks: { projectBusy: () => false },
+      dataDir: s.dataDir,
+      logger: { log() {} },
+      publish: () => {},
+    });
+    await removal.remove(s.project.id);
+    expect(s.repos.projects.getById(s.project.id)).toBeUndefined();
+  });
+});
