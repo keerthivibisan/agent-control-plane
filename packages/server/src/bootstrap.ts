@@ -12,6 +12,7 @@ import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } f
 import {
   createQueries,
   createCodeMapRepositories,
+  createProjectLeadRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -59,6 +60,7 @@ import {
 import { createSbxClient } from './vm/sbx-client.js';
 import { createVmStartupSweep } from './vm/startup-sweep.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
+import { createProjectLeadStore } from './lead/project-lead-store.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
 
@@ -453,6 +455,18 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     now,
     publish: (n) => notifier.publish(n),
   });
+  // ADR-0044 (proposed): the standing lead's stored state, for VM projects only (so never in demo
+  // mode). It stores and shows; nothing schedules or launches a lead session yet.
+  const projectLead =
+    projectVm === undefined
+      ? undefined
+      : createProjectLeadStore({
+          repos: createProjectLeadRepositories(db, { now }),
+          vm: workspaceRepos.projectVm,
+          projects: repos.projects,
+          workflowOf: (projectId) => workflow.effective(projectId),
+          logger,
+        });
   // Project skills (ADR-0018): "used by" and the delete guard follow the project's workflow graph
   // (ADR-0023), or its version 1 workflow when it has no graph yet.
   const skills = createSkillsService({
@@ -557,6 +571,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(controlService.enabled && { assistant }),
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
+    ...(projectLead !== undefined && { projectLead }),
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();
