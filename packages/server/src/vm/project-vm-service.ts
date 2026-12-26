@@ -15,6 +15,15 @@ import type { ProjectVmRepository } from '@acp/db';
 import { HttpError, badRequest, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import { createVmLayout } from '../workspace/index.js';
+import {
+  POLICY_FAILED_PREFIX,
+  POLICY_INTERNAL,
+  type PolicyBinding,
+  type PolicyVerdict,
+  type PolicyEnforcer,
+  type PolicyOps,
+  type PolicyOutcome,
+} from './policy-enforcer.js';
 import type {
   SbxAvailability,
   SbxClient,
@@ -74,6 +83,12 @@ export interface ProjectVmServiceDeps {
    * counts as in use (fail closed).
    */
   inUse?: (projectId: string) => boolean;
+  /**
+   * ADR-0043 §7: holds the VM to the project's saved policy. Applied under the machine-wide lock
+   * after a create and after every start, before an agent starts (`ensureRunning` with
+   * `applyPolicy`), and on `applyPolicy`. Omitted: no policy is applied.
+   */
+  policy?: PolicyEnforcer;
 }
 
 type Action = 'create' | 'start' | 'stop' | 'remove';
@@ -159,6 +174,43 @@ export function createProjectVmService(
         return deps.sbx.remove(name);
       },
     };
+  }
+  /**
+   * ADR-0043 §7: the `sbx policy` calls of one apply, usable only while `token`'s lock is held:
+   * a rule is never added or removed behind a VM create, start or stop, or a launch.
+   */
+  function policyOps(token: LockToken): PolicyOps {
+    const held = (): void => {
+      if (!token.held) throw new Error('A VM policy was changed without the machine-wide lock');
+    };
+    return {
+      rules: (name) => {
+        held();
+        return deps.sbx.policyRules(name);
+      },
+      allow: (name, host) => {
+        held();
+        return deps.sbx.policyAllow(name, host);
+      },
+      remove: (name, ruleId) => {
+        held();
+        return deps.sbx.policyRemove(name, ruleId);
+      },
+    };
+  }
+  /**
+   * Applies the project's policy with the lock held. Never throws; the outcome is also stored.
+   * Null only for an app with no enforcer. Anything unexpected (an exception) is a failed
+   * outcome, which refuses an agent: only a positively found `unenforced` lets one start.
+   */
+  async function applyUnder(projectId: string, token: LockToken): Promise<PolicyOutcome | null> {
+    if (deps.policy === undefined) return null;
+    try {
+      return await deps.policy.apply(projectId, policyOps(token));
+    } catch (error) {
+      logger.log('warn', 'project vm: policy apply failed', { projectId, ...errorFields(error) });
+      return { kind: 'failed', sentence: POLICY_INTERNAL };
+    }
   }
   const freeBytes = deps.freeBytes ?? defaultFreeBytes;
   const statusCacheMs = deps.statusCacheMs ?? DEFAULT_LIST_CACHE_MS;
@@ -593,6 +645,11 @@ export function createProjectVmService(
             .catch(() => undefined);
           throw error;
         }
+        // ADR-0043 §7: the saved policy goes on before any agent can start in this VM. A failed
+        // apply does not fail the create: the VM is as tight as the global policy, and the next
+        // agent start applies it again and is refused if it still fails.
+        deps.policy?.forget(projectId);
+        await applyUnder(projectId, token);
       });
       logger.log('info', 'project vm created', { projectId, memoryMiB });
     });
@@ -617,6 +674,9 @@ export function createProjectVmService(
         }
         repo.setLastError(projectId, null);
         logger.log('info', 'project vm started', { projectId });
+        // ADR-0043 §7: every start applies the saved policy again (a failure is stored, and the
+        // next agent start is refused while enforced).
+        await applyUnder(projectId, token);
       }),
     );
   }
@@ -655,6 +715,8 @@ export function createProjectVmService(
         throw new HttpError(502, 'vm_remove_failed', 'The VM could not be removed');
       }
       repo.remove(projectId);
+      // The VM's rules went with it: forget what was applied to it and the rules this added.
+      deps.policy?.forget(projectId);
       logger.log('info', 'project vm removed', { projectId });
     });
   }
@@ -678,9 +740,46 @@ export function createProjectVmService(
     return UNKNOWN_REASON;
   }
 
+  /**
+   * ADR-0043 §7: the saved policy applied under the lock, for an agent that is about to start.
+   * Null: let the agent start (no enforcer, or the policy is not enforced: its hash is not
+   * recorded). A string: the sentence that refuses it (the global policy is deny-all and the
+   * VM's rules could not be made to match). `sha256` is the applied policy's hash, else null.
+   */
+  async function policyForAgent(
+    projectId: string,
+    token: LockToken,
+  ): Promise<{ refusal: string } | { sha256: string | null; binding: PolicyBinding | undefined }> {
+    const outcome = await applyUnder(projectId, token);
+    // No enforcer in this app: nothing is applied, nothing is bound.
+    if (outcome === null) return { sha256: null, binding: undefined };
+    if (outcome.kind === 'applied') {
+      return { sha256: outcome.sha256, binding: { kind: 'applied', sha256: outcome.sha256 } };
+    }
+    if (outcome.kind === 'unenforced')
+      return { sha256: null, binding: { kind: 'unenforced', sha256: outcome.sha256 } };
+    // Fail closed: a failed apply, and a project the enforcer finds no VM for, refuse the agent.
+    return {
+      refusal:
+        outcome.kind === 'failed'
+          ? outcome.sentence
+          : `${POLICY_FAILED_PREFIX}The project has no VM.`,
+    };
+  }
+
   async function ensureRunning(
     projectId: string,
-  ): Promise<{ ok: true; name: string; release: () => void } | { ok: false; reason: string }> {
+    options: { applyPolicy?: boolean } = {},
+  ): Promise<
+    | {
+        ok: true;
+        name: string;
+        release: () => void;
+        policySha256?: string | null;
+        policyBinding?: PolicyBinding;
+      }
+    | { ok: false; reason: string }
+  > {
     try {
       if (removing.has(projectId)) {
         return { ok: false, reason: 'This project is being removed.' };
@@ -706,7 +805,20 @@ export function createProjectVmService(
         // A running VM needs no slot: agents of one project must not block each other.
         const first = await liveList();
         if (running(first) && !busy.has(projectId)) {
-          return { ok: true as const, name, release: takeLease(projectId) };
+          if (options.applyPolicy !== true) {
+            return { ok: true as const, name, release: takeLease(projectId) };
+          }
+          // Applied again on every agent start: a policy changed since, or an apply that failed
+          // earlier, is caught here and never lets an agent start on stale rules.
+          const policy = await policyForAgent(projectId, token);
+          if ('refusal' in policy) return { ok: false as const, reason: policy.refusal };
+          return {
+            ok: true as const,
+            name,
+            release: takeLease(projectId),
+            policySha256: policy.sha256,
+            ...(policy.binding !== undefined && { policyBinding: policy.binding }),
+          };
         }
 
         await locked(projectId, 'start', async () => {
@@ -737,7 +849,18 @@ export function createProjectVmService(
           repo.setLastError(projectId, null);
           logger.log('info', 'project vm started', { projectId });
         });
-        return { ok: true as const, name, release: takeLease(projectId) };
+        if (options.applyPolicy !== true) {
+          return { ok: true as const, name, release: takeLease(projectId) };
+        }
+        const policy = await policyForAgent(projectId, token);
+        if ('refusal' in policy) return { ok: false as const, reason: policy.refusal };
+        return {
+          ok: true as const,
+          name,
+          release: takeLease(projectId),
+          policySha256: policy.sha256,
+          ...(policy.binding !== undefined && { policyBinding: policy.binding }),
+        };
       });
     } catch (error) {
       try {
@@ -783,6 +906,26 @@ export function createProjectVmService(
     }
   }
 
+  /**
+   * Runs `run` under the machine-wide lock, the one launch authorization holds from its policy check
+   * to the spawn. A policy save made through it cannot land in the middle of an authorization.
+   */
+  function underLock<T>(run: () => T): Promise<T> {
+    return exclusive(() => Promise.resolve(run()));
+  }
+
+  async function applyPolicy(projectId: string): Promise<void> {
+    if (deps.policy === undefined) return;
+    try {
+      await exclusive(async (token) => {
+        if (removing.has(projectId) || repo.get(projectId) === undefined) return;
+        await applyUnder(projectId, token);
+      });
+    } catch (error) {
+      logger.log('warn', 'project vm: policy apply failed', { projectId, ...errorFields(error) });
+    }
+  }
+
   function creating(projectId: string): boolean {
     return busy.get(projectId) === 'create';
   }
@@ -798,6 +941,7 @@ export function createProjectVmService(
       name: string;
       state: 'running' | 'down' | 'unknown';
       generation: number;
+      policyHolds: (binding: PolicyBinding) => Promise<PolicyVerdict>;
     }) => Promise<T>,
   ): Promise<T> {
     const name = nameOf(projectId);
@@ -814,7 +958,14 @@ export function createProjectVmService(
               ? 'down'
               : 'unknown';
       }
-      return run({ name, state, generation: generations.get(name) ?? 0 });
+      return run({
+        name,
+        state,
+        generation: generations.get(name) ?? 0,
+        // False on any doubt, and for a binding in an app with no enforcer (it never has one).
+        policyHolds: (binding) =>
+          deps.policy?.verify(projectId, binding) ?? Promise.resolve('changed' as const),
+      });
     });
   }
 
@@ -1031,6 +1182,8 @@ export function createProjectVmService(
     removeForProject,
     reconcile,
     ensureRunning,
+    applyPolicy,
+    underLock,
     forceStop,
     creating,
     useVm,

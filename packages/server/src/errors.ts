@@ -5,6 +5,8 @@ export class HttpError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Extra top-level fields of the error body (a 409 that carries the current state). */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
   }

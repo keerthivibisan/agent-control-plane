@@ -20,7 +20,20 @@ import {
   type ProjectVmService,
   type VmExecLock,
 } from '../../src/vm/types.js';
-import { PROJECT, T0, anyFunction, setupVm, tempFolder, type VmHarness } from './fakes.js';
+import {
+  BALANCED_RULES,
+  DENY_ALL_RULES,
+  PROJECT,
+  T0,
+  anyFunction,
+  setupVm,
+  tempFolder,
+  type VmHarness,
+} from './fakes.js';
+import { policyOf, setupVmWithPolicy } from './policy-fixture.js';
+import { POLICY_FAILED_PREFIX } from '../../src/vm/policy-enforcer.js';
+import { policySha256 } from '@acp/db';
+import { DEFAULT_PROJECT_POLICY } from '@acp/core';
 
 /*
  * ADR-0043 (proposed) phase 2b: the VM agent runtime over the real project VM service, a scripted
@@ -108,9 +121,11 @@ function rig(
     env?: Record<string, string | undefined>;
     deps?: Partial<VmAgentRuntimeDeps>;
     gateSleep?: boolean;
+    /** The VM service has a policy enforcer over a deny-all global policy (ADR-0043 §7). */
+    policy?: boolean;
   } = {},
 ): Rig {
-  const h = setupVm();
+  const h: VmHarness = options.policy === true ? setupVmWithPolicy() : setupVm();
   const folder = join(h.projectsDir, PROJECT);
   mkdirSync(folder, { recursive: true });
   const workspace = realpathSync(folder);
@@ -218,7 +233,8 @@ describe('prepare', () => {
   it('runs the prepare script with the exact argv and returns the VM spec', async () => {
     const r = rig();
     const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
-    expect(result).toEqual({ ok: true, vm: r.vm, release: anyFunction });
+    // No enforcer in this rig: nothing was applied, so no policy hash is claimed.
+    expect(result).toEqual({ ok: true, vm: r.vm, release: anyFunction, policySha256: null });
     expect(r.calls).toHaveLength(1);
     const call = r.calls[0];
     expect(call?.file).toBe('sbx');
@@ -228,6 +244,41 @@ describe('prepare', () => {
     expect(call?.args.at(-1)).toBe(join(r.workspace, 'claude', 'run-1'));
     expect(call?.options.shell).toBe(false);
     expect(call?.options.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+  });
+
+  it('applies the project’s policy first and returns the hash of what the VM’s rules match', async () => {
+    const r = rig({ policy: true });
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result).toEqual({
+      ok: true,
+      vm: r.vm,
+      release: anyFunction,
+      policySha256: policySha256(DEFAULT_PROJECT_POLICY),
+    });
+    const order = r.h.sbx.calls.filter((c) => c.startsWith('policy-'));
+    expect(order[0]).toBe(`policy-ls ${r.vm.vmName}`);
+    expect(order.length).toBe(1 + DEFAULT_PROJECT_POLICY.egress.allowHosts.length);
+    expect(r.calls).toHaveLength(1);
+    if (result.ok) result.release();
+  });
+
+  it('does not prepare the agent’s folder when the policy cannot be applied (deny-all)', async () => {
+    const r = rig({ policy: true });
+    r.h.sbx.fail.policyAllow = 'timeout';
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.reason.startsWith(POLICY_FAILED_PREFIX)).toBe(true);
+    // No script ran in the VM for this agent.
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('prepares the agent when the policy is not enforced, with no hash', async () => {
+    const r = rig({ policy: true });
+    r.h.sbx.globalRules = BALANCED_RULES.map((rule) => ({ ...rule }));
+    const result = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    expect(result).toMatchObject({ ok: true, policySha256: null });
+    expect(r.calls).toHaveLength(1);
+    if (result.ok) result.release();
   });
 
   it('starts a stopped VM first, through the service', async () => {
@@ -1291,6 +1342,80 @@ describe('one exec gateway: no `sbx exec` can start a VM the app stopped (ADR-00
     const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
     expect(error.message).toContain('prepared again on its next turn');
     expect(r.ofKind('exec')).toEqual([]);
+  });
+
+  it('refuses a launch prepared under a policy that was saved over since, and prepares a new turn under the new one', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    // The owner's PUT: another policy is saved (and applied, or not) before the agent starts.
+    h.store.save(PROJECT, policyOf('other.example.org'));
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('network policy changed');
+    expect(r.ofKind('exec')).toEqual([]);
+    const next = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    if (!next.ok) throw new Error('not prepared');
+    r.runtime.spawn(next.vm, request(r));
+    await settle();
+    expect(r.ofKind('exec')).toHaveLength(1);
+  });
+
+  it('refuses a launch when an apply failed after it was prepared, even for the same policy', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    // Another agent's prepare re-applies and fails: the VM's rules are not known any more.
+    h.sbx.fail.policyLs = 'timeout';
+    const other = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-2' });
+    expect(other.ok).toBe(false);
+    delete h.sbx.fail.policyLs;
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('network policy changed');
+    expect(r.ofKind('exec')).toEqual([]);
+  });
+
+  it('refuses a launch with a retryable reason when the policy cannot be read under the launch lock', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    h.sbx.fail.policyLs = 'timeout';
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('could not be checked');
+    expect(error.message).toContain('Try again');
+    expect(r.ofKind('exec')).toEqual([]);
+    delete h.sbx.fail.policyLs;
+    const next = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    if (!next.ok) throw new Error('not prepared');
+    r.runtime.spawn(next.vm, request(r));
+    await settle();
+    expect(r.ofKind('exec')).toHaveLength(1);
+  });
+
+  it('refuses a launch when the owner changed the global policy to allow-all after it was prepared as applied', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    h.sbx.globalRules = BALANCED_RULES.map((rule) => ({ ...rule }));
+    const error = await errorOf(r.runtime.spawn(r.vm, request(r)));
+    expect(error.message).toContain('network policy changed');
+    expect(r.ofKind('exec')).toEqual([]);
+  });
+
+  it('a second agent preparing the same applied policy does not disturb the first one’s launch', async () => {
+    const r = await prepared(rig({ policy: true }));
+    const other = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-2' });
+    expect(other.ok).toBe(true);
+    if (other.ok) other.release();
+    r.runtime.spawn(r.vm, request(r));
+    await settle();
+    expect(r.ofKind('exec')).toHaveLength(1);
+  });
+
+  it('refuses a launch prepared as "not enforced" once the owner has switched to deny-all', async () => {
+    const r = rig({ policy: true });
+    const h = r.h as ReturnType<typeof setupVmWithPolicy>;
+    h.sbx.globalRules = BALANCED_RULES.map((rule) => ({ ...rule }));
+    const ready = await prepared(r);
+    h.sbx.globalRules = DENY_ALL_RULES.map((rule) => ({ ...rule }));
+    const error = await errorOf(ready.runtime.spawn(ready.vm, request(ready)));
+    expect(error.message).toContain('network policy changed');
+    expect(ready.ofKind('exec')).toEqual([]);
   });
 
   it('a launch during a host operation on the stopped VM waits for it, then starts nothing', async () => {
