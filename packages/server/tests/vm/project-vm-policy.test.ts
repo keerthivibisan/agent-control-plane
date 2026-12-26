@@ -3,9 +3,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROJECT_POLICY } from '@acp/core';
 import { policySha256 } from '@acp/db';
-import { POLICY_FAILED_PREFIX, type PolicyOps } from '../../src/vm/policy-enforcer.js';
+import {
+  POLICY_FAILED_PREFIX,
+  POLICY_INTERNAL,
+  POLICY_UNREADABLE,
+  type PolicyOps,
+} from '../../src/vm/policy-enforcer.js';
 import { BALANCED_RULES, OTHER, PROJECT, setupVm, type VmHarness } from './fakes.js';
 import { policyOf, setupVmWithPolicy } from './policy-fixture.js';
+import type { ProjectPolicyRepository } from '@acp/db';
+import { createProjectPolicyService } from '../../src/vm/project-policy-service.js';
 
 /*
  * ADR-0043 §6 and §7 (proposed): when the VM service applies the project's policy, what it
@@ -162,9 +169,9 @@ describe('ensureRunning with the policy (before an agent starts)', () => {
   it('starts again once the apply works', async () => {
     const h = setupVmWithPolicy();
     withVm(h, PROJECT, 'running');
-    h.sbx.fail.policyAllow = 'exit';
+    h.sbx.fail.policyLs = 'exit';
     expect((await h.service.ensureRunning(PROJECT, { applyPolicy: true })).ok).toBe(false);
-    delete h.sbx.fail.policyAllow;
+    delete h.sbx.fail.policyLs;
     const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
     expect(result).toMatchObject({ ok: true, policySha256: DEFAULT_SHA });
     if (result.ok) result.release();
@@ -182,12 +189,58 @@ describe('ensureRunning with the policy (before an agent starts)', () => {
     if (result.ok) result.release();
   });
 
-  it('does not refuse when the global policy could never be read', async () => {
+  it('refuses when the global policy could never be read: only a positive "not deny-all" lets an agent start', async () => {
     const h = setupVmWithPolicy();
     withVm(h, PROJECT, 'running');
     h.sbx.fail.policyLs = 'exit';
     const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
-    expect(result).toMatchObject({ ok: true, policySha256: null });
+    expect(result).toEqual({ ok: false, reason: POLICY_UNREADABLE });
+  });
+
+  it('refuses for a global policy of a shape it does not know, and starts for a positive "not deny-all"', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    h.sbx.globalRules = [];
+    expect((await h.service.ensureRunning(PROJECT, { applyPolicy: true })).ok).toBe(false);
+    h.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: null,
+      policyBinding: { kind: 'unenforced', sha256: DEFAULT_SHA },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds the launch to the applied hash', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: DEFAULT_SHA,
+      policyBinding: { kind: 'applied', sha256: DEFAULT_SHA },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds the launch of an agent that started the stopped VM, too', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'stopped');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: DEFAULT_SHA,
+      policyBinding: { kind: 'applied', sha256: DEFAULT_SHA },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds nothing when the app has no enforcer', async () => {
+    const h = setupVm();
+    withVm(h, PROJECT, 'running');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result.ok && 'policyBinding' in result).toBe(false);
     if (result.ok) result.release();
   });
 
@@ -201,21 +254,38 @@ describe('ensureRunning with the policy (before an agent starts)', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('an enforcer that throws does not refuse the agent and claims no hash', async () => {
+  it('an enforcer that throws refuses the agent: an unknown outcome is never a go', async () => {
     const h = setupVm({
       deps: {
         policy: {
           apply: () => Promise.reject(new Error('boom')),
           mode: () => Promise.resolve('unknown'),
+          verify: () => Promise.resolve('changed' as const),
+          holds: () => Promise.resolve(false),
           forget: () => undefined,
         },
       },
     });
     withVm(h, PROJECT, 'running');
     const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
-    expect(result).toMatchObject({ ok: true, policySha256: null });
-    if (result.ok) result.release();
+    expect(result).toEqual({ ok: false, reason: POLICY_INTERNAL });
     expect(h.logs.some((l) => l.message === 'project vm: policy apply failed')).toBe(true);
+  });
+
+  it('an enforcer that answers "no VM" for a project that has one refuses too', async () => {
+    const h = setupVm({
+      deps: {
+        policy: {
+          apply: () => Promise.resolve({ kind: 'no-vm' as const }),
+          mode: () => Promise.resolve('unknown' as const),
+          verify: () => Promise.resolve('changed' as const),
+          holds: () => Promise.resolve(false),
+          forget: () => undefined,
+        },
+      },
+    });
+    withVm(h, PROJECT, 'running');
+    expect((await h.service.ensureRunning(PROJECT, { applyPolicy: true })).ok).toBe(false);
   });
 
   it('without an enforcer nothing is applied and no hash is claimed', async () => {
@@ -328,9 +398,11 @@ describe('the sbx policy calls need the machine-wide lock', () => {
             kept = ops;
             // While the lock is held the call goes through to sbx.
             await ops.rules('acp-p-p-111');
-            return { kind: 'unenforced' };
+            return { kind: 'unenforced' as const, sha256: DEFAULT_SHA };
           },
           mode: () => Promise.resolve('other' as const),
+          verify: () => Promise.resolve('holds' as const),
+          holds: () => Promise.resolve(true),
           forget: () => undefined,
         },
       },
@@ -342,5 +414,86 @@ describe('the sbx policy calls need the machine-wide lock', () => {
     expect(() => kept?.allow('acp-p-p-111', 'a.example.org')).toThrow(/lock/);
     expect(() => kept?.remove('acp-p-p-111', 'id')).toThrow(/lock/);
     expect(h.sbx.calls.length).toBe(before);
+  });
+});
+
+describe('the launch lock asks whether the policy still holds', () => {
+  it('answers from the enforcer, under the lock, for the binding the agent was prepared under', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const ready = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    if (!ready.ok || ready.policyBinding === undefined) throw new Error('not prepared');
+    const binding = ready.policyBinding;
+    ready.release();
+    const holds = () => h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    expect(await holds()).toBe('holds');
+    // The owner saves another policy: the prepared launch no longer holds.
+    h.store.save(PROJECT, policyOf('other.example.org'));
+    expect(await holds()).toBe('changed');
+  });
+
+  it('is false for a binding in an app with no enforcer', async () => {
+    const h = setupVm();
+    withVm(h, PROJECT, 'running');
+    expect(
+      await h.service.withExecLock(PROJECT, (vm) =>
+        vm.policyHolds({ kind: 'applied', sha256: DEFAULT_SHA }),
+      ),
+    ).toBe('changed');
+  });
+});
+
+describe('a policy save and a launch authorization are serialised (ADR-0043 §7)', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  async function prepared() {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const ready = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    if (!ready.ok || ready.policyBinding === undefined) throw new Error('not prepared');
+    ready.release();
+    const repo = {
+      get: (id: string) => h.store.policies.get(id),
+      putIfCurrent: (id: string, policy: ReturnType<typeof policyOf>, expected: string) => {
+        const current = h.store.policies.get(id);
+        if ((current?.sha256 ?? DEFAULT_SHA) !== expected) return { ok: false as const, current };
+        return { ok: true as const, stored: h.store.save(id, policy) };
+      },
+    };
+    return { h, binding: ready.policyBinding, repo };
+  }
+
+  it('a PUT during the sbx check waits for the launch, which is then admitted for the policy it holds', async () => {
+    const { h, binding, repo } = await prepared();
+    const service = createProjectPolicyService({
+      repo: repo as unknown as ProjectPolicyRepository,
+      projectExists: () => true,
+      hasVm: () => true,
+      runActive: () => false,
+      serialize: (_id, run) => h.service.underLock(run),
+    });
+    const release = h.sbx.hold('policyLs');
+    const verdict = h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    await settle();
+    const put = service.put(PROJECT, policyOf('other.example.org'), DEFAULT_SHA);
+    await settle();
+    // The save has not happened: it waits behind the authorization.
+    expect(h.store.policies.get(PROJECT)).toBeUndefined();
+    release();
+    expect(await verdict).toBe('holds');
+    await put;
+    expect(h.store.policies.get(PROJECT)).toBeDefined();
+    // A launch authorised after the save is refused.
+    expect(await h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding))).toBe('changed');
+  });
+
+  it('a save that lands during the check anyway refuses the launch', async () => {
+    const { h, binding } = await prepared();
+    const release = h.sbx.hold('policyLs');
+    const verdict = h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    await settle();
+    h.store.save(PROJECT, policyOf('other.example.org'));
+    release();
+    expect(await verdict).toBe('changed');
   });
 });

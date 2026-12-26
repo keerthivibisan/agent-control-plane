@@ -176,15 +176,46 @@ measured `sbx` v0.56.0. It found the following:
      created or started, before every agent starts, and on every `PUT`. The rules ACP added are
      tracked (`project_policy_rule`, migration 0021) and only those are removed; the kit's rule
      (the model and sign-in hosts), global rules and the owner's own rules are never touched. A
-     failed apply under deny-all refuses the agent (`vm-unavailable`, "The project's network
-     policy could not be applied: <reason>."). Under any other global policy the state is
-     `unenforced` with the sentence naming the two commands, nothing is added, and agents are not
-     refused. A run records `policy_sha256` (migration 0021) from its first VM agent only when the
-     policy was applied.
+     failed apply refuses the agent (`vm-unavailable`, "The project's network policy could not be
+     applied: <reason>."). **Every uncertain case refuses** (fail closed): an error or a timeout
+     from `sbx`, a rule list that cannot be read, a global policy whose rules say neither deny-all
+     nor allow (shape unknown), an unexpected exception. An agent starts unenforced **only** when
+     the rules positively show a global network allow (a policy that is not deny-all): the state
+     is then `unenforced` with the sentence naming the two commands, and nothing is added. A run
+     records `policy_sha256` (migration 0021) from its first VM agent only when the policy was
+     applied.
+   - **Rule journal.** Before `sbx policy allow` is called, the host is written to
+     `project_policy_pending` (migration 0022). An answer that never came (a timeout, a server
+     that stopped) therefore cannot leave a rule ACP does not know it owns: the next apply lists
+     the VM's rules and adopts an untracked sandbox rule only when it matches exactly one pending
+     host and was not on the VM before the call (the row stores the ids that were; a rule the owner
+     added by hand is never adopted). With no new rule, or several, nothing is adopted or removed,
+     the apply fails and agents are refused until the owner saves the policy again. A host that
+     `sbx` answers is "already covered" is recorded as covered, not owned: ACP never adopts a rule
+     from that answer and never removes the rule. The rules are read again only to catch a rule
+     for the host that appeared meanwhile; one that did makes ownership unprovable (nothing is
+     adopted or removed, the apply fails until the owner saves again). A row left unresolved keeps the state off `applied` and refuses the agent.
+     A removal removes every tracked or adopted rule that is not in the policy.
+   - **Enforcement history.** `project_policy_apply.enforced_since` (migration 0022) is set when the
+     global policy is first seen deny-all and is never cleared by a failure, only by a positive
+     "not deny-all", a VM that is gone or a removed project.
+   - **A launch is bound to the policy it was prepared under.** `prepare` returns the applied hash
+     (or the positive `unenforced`); the gateway asks again under its launch lock, right before it
+     spawns, whether the saved policy still has that hash (both modes are bound to it), the global
+     policy and the VM's rules read again still match (`applied`: deny-all, the record names the
+     hash with no failure, an empty journal, every tracked rule still on the VM; `unenforced`: the
+     global policy is still not deny-all) and, after that wait, that no stop came. A `PUT`, a failed
+     apply or a switched global policy invalidates a prepared launch (`vm-unavailable`; the agent
+     is prepared again on its next turn); an unreadable or unrecognised rule list refuses with a
+     separate retryable reason. The hash is checked again after the `sbx` read, and a policy save
+     runs under the same machine-wide lock that launch authorization holds from its check to the
+     spawn, so a save waits for an authorization in flight (or refuses it) and a stale launch is
+     never admitted.
    - **Not implemented:** the SHA-256 on approvals, checks and merges, `evaluatePolicy`, and the
      other policy fields. Whether `sbx policy init deny-all` leaves exactly the rules the
      detector expects (a global network deny of `**`, no global network allow) was written
-     against the documented shape and the "balanced" listing; the opt-in test
+     against the documented shape and the "balanced" listing (until it is confirmed, a global
+     policy with neither shape refuses agents rather than starting them); the opt-in test
      `tests/vm/policy-apply.real.test.ts` checks it on a machine that has been switched, and
      `tests/vm/policy.real.test.ts` fails when `sbx` changes the precedence the design rests on.
 8. **The standing project lead.**

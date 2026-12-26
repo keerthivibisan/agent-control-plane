@@ -96,18 +96,18 @@ export const PolicyApplyStateSchema = z.enum([
    */
   'pending',
   /**
-   * The last attempt to apply it failed, or the machine's `sbx` policy could not be read
-   * (`lastError` says why). It blocks an agent start only when the global policy is known to be
-   * deny-all (enforced mode); in any other case agents still start and the owner is warned.
+   * The last attempt to apply it failed, or the machine's `sbx` policy could not be read or
+   * recognised (`lastError` says why). It blocks an agent start: only `applied` and a positively
+   * found `unenforced` let one start.
    */
   'failed',
   /** The project has no VM; the policy applies when one is created. */
   'no-vm',
   /**
-   * The machine's global `sbx` network policy is not deny-all, so a rule for one sandbox cannot
-   * restrict the VM to this allowlist (a sandbox rule can only narrow the global policy, never
-   * widen it). The policy is saved and not enforced; this state never blocks an agent start, and
-   * the owner is warned.
+   * The machine's global `sbx` network policy positively has a network allow, so it is not
+   * deny-all and a rule for one sandbox cannot restrict the VM to this allowlist (a sandbox rule
+   * can only narrow the global policy, never widen it). The policy is saved and not enforced; this
+   * is the one state besides `applied` that lets an agent start, and the owner is warned.
    */
   'unenforced',
 ]);

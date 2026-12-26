@@ -122,17 +122,33 @@ ACP never changes the global policy. Measured on `sbx` 0.56.0: a sandbox deny be
 only a global deny-all lets a sandbox be held to an allowlist.
 
 - **Mode** is read on every apply from `sbx policy ls <vm> --json`, global-scope rules only
-  (`isGlobalDenyAll` in core). Not deny-all: state `unenforced`, nothing is added or removed,
-  agents still start. The detector follows the documented shape; the opt-in
-  `tests/vm/policy-apply.real.test.ts` checks it on a switched machine.
+  (`sbxGlobalMode` in core: `deny-all`, `other` or `unknown`). Only `other` (a global network
+  allow is positively there): state `unenforced`, nothing is added or removed, agents still start.
+  `unknown` (no recognisable global rule) is a failed apply and refuses. The detector follows the
+  documented shape; the opt-in `tests/vm/policy-apply.real.test.ts` checks it on a switched
+  machine.
 - **Apply** adds one `--protocol tcp` allow rule per host, removes stale ones by id, and tracks the
   ids it added (`project_policy_rule`); the Claude kit rule, global rules and rules the owner added
   by hand are never touched (a hand-added allow still applies). It runs under the VM lifecycle lock
   after create, after start, before every agent start (`prepare`) and on `PUT`. `GET` reads the
   mode without the lock.
-- **Fail closed.** In deny-all mode a failed apply refuses the agent start (`vm-unavailable`, "The
-  project's network policy could not be applied: …"). A failure after create, start or `PUT` does
-  not fail that action. `unenforced` never refuses.
+- **Fail closed.** Every outcome except `applied` and the positive `unenforced` refuses the agent
+  start (`vm-unavailable`, "The project's network policy could not be applied: …"): an `sbx` error
+  or timeout, an unreadable or unknown rule list, an unresolved journal row, an exception. A
+  failure after create, start or `PUT` does not fail that action.
+- **Journal.** `project_policy_pending` holds a host from before `sbx policy allow` is called until
+  its answer is known, with the ids of the VM's rules for the host from before the call. The next
+  apply adopts an untracked sandbox rule only when it matches a row and its id is not in that list,
+  and only when exactly one is new; with none or several it adopts and removes nothing, fails
+  (`POLICY_AMBIGUOUS`) and refuses agents until the owner saves the policy again
+  (`enforced_since` on `project_policy_apply` keeps that the project was enforced).
+- **Launch binding.** `prepare` returns a `PolicyBinding` (`applied` or `unenforced`, both with the
+  saved policy's hash); the exec gateway calls `policyHolds` (the enforcer's `verify`) under its
+  launch lock right before the spawn. It compares the hash and reads the global policy and the VM's
+  rules again; a change refuses (`policy`), a rule list that cannot be read or recognised refuses
+  with `policy-unverified` (retryable). The saved hash is compared again after the `sbx` read, a policy `PUT` writes under the same
+  machine-wide lock (`underLock`), and the stop signal is checked again after that wait. A host
+  `sbx` answers "covered" for is never adopted or removed.
 - **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
 - A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
   A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check

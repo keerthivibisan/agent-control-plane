@@ -72,6 +72,7 @@ export type { ProjectExecutionRepository, StoredExecutionSettings } from './proj
 export { policySha256 } from './project-policy.js';
 export { MAX_POLICY_APPLY_ERROR_LENGTH } from './project-policy-apply.js';
 export type {
+  PendingRuleRecord,
   PolicyApplyRecord,
   PolicyRuleRecord,
   ProjectPolicyApplyRepository,

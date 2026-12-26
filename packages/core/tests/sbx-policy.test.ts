@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isGlobalDenyAll,
+  sbxGlobalMode,
   parseSbxAllowOutput,
   parseSbxPolicyRules,
   ProjectVmArgvError,
@@ -243,6 +244,39 @@ describe('parseSbxAllowOutput', () => {
       'Added rule  to policy x',
     ]) {
       expect(parseSbxAllowOutput(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('sbxGlobalMode', () => {
+  const denyAll = rule({ decision: 'deny', resources: ['**'], scope: 'global' });
+  const allow = rule({ id: 'default-ai-services', scope: 'global' });
+
+  it('is other only on positive evidence: a global network allow', () => {
+    expect(sbxGlobalMode([allow, denyAll])).toBe('other');
+    expect(sbxGlobalMode([allow])).toBe('other');
+    expect(sbxGlobalMode([rule({ resourceType: 'network:http', scope: 'global' })])).toBe('other');
+  });
+
+  it('is deny-all for a global deny of ** and no allow', () => {
+    expect(sbxGlobalMode([denyAll])).toBe('deny-all');
+  });
+
+  it('is unknown when no global network rule says either, and when only other scopes or kinds do', () => {
+    expect(sbxGlobalMode([])).toBe('unknown');
+    expect(
+      sbxGlobalMode([rule({ decision: 'deny', resources: ['example.com'], scope: 'global' })]),
+    ).toBe('unknown');
+    // The VM's own rules and filesystem rules say nothing about the machine's network policy.
+    expect(sbxGlobalMode([rule({ scope: 'sandbox:acp-p-x' })])).toBe('unknown');
+    expect(sbxGlobalMode([rule({ resourceType: 'filesystem:read', scope: 'global' })])).toBe(
+      'unknown',
+    );
+  });
+
+  it('agrees with isGlobalDenyAll', () => {
+    for (const rules of [[], [denyAll], [allow, denyAll], [allow]]) {
+      expect(isGlobalDenyAll(rules)).toBe(sbxGlobalMode(rules) === 'deny-all');
     }
   });
 });

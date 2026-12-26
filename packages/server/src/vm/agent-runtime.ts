@@ -22,6 +22,7 @@ import {
   type VmAgentRuntime,
   type VmExecLock,
 } from './types.js';
+import type { PolicyBinding } from './policy-enforcer.js';
 import { createVmGateway, type VmGateway, type VmSpawnFn } from './vm-exec.js';
 
 export type { VmSpawnFn } from './vm-exec.js';
@@ -118,6 +119,10 @@ const REASON = {
   vmChanged:
     "The project's VM was stopped or restarted since the agent was prepared; it is prepared again on its next turn.",
   cancelled: 'The agent was stopped before it started in the VM.',
+  policyChanged:
+    "The project's network policy changed, or could not be confirmed, before the agent started; it is prepared again on its next turn.",
+  policyUnverified:
+    "The project's network policy could not be checked just before the agent started, so it was not started. Try again.",
 } as const;
 
 const posix = process.platform !== 'win32';
@@ -244,6 +249,11 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
   const ended = new Map<string, 'status' | 'signal'>();
   /** The VM generation each turn was prepared in (`VmExecLock`): a launch in another is refused. */
   const generations = new Map<string, number>();
+  /**
+   * ADR-0043 §7: the policy each turn was prepared under (absent: the app has no enforcer). The
+   * gateway checks it again under its launch lock, right before the spawn.
+   */
+  const policies = new Map<string, PolicyBinding>();
   /**
    * ADR-0043: the turns whose stop is not confirmed, for every caller (runs and the assistant
    * alike): no agent of their project is prepared until each is confirmed gone, and every retry
@@ -429,6 +439,7 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
           confirmed.add(key);
           ended.delete(key);
           generations.delete(key);
+          policies.delete(key);
         } else {
           const projectId = recordOf(vm.vmName)?.projectId;
           if (projectId !== undefined) unconfirmed.set(key, { vm, projectId });
@@ -509,6 +520,7 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
     }
     const key = keyOf(vm);
     const generation = generations.get(key);
+    const policy = policies.get(key);
     const projectId = recordOf(vm.vmName)?.projectId;
     if (generation === undefined || projectId === undefined) {
       logger.log('warn', 'vm agent: spawn refused', { reason: REASON.notPrepared });
@@ -636,7 +648,12 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
     };
 
     const settled = gateway
-      .launch(projectId, args, { env, generation, signal: cancel.signal })
+      .launch(projectId, args, {
+        env,
+        generation,
+        ...(policy !== undefined && { policy }),
+        signal: cancel.signal,
+      })
       .then((launched) => {
         if (!launched.ok) {
           const reason =
@@ -646,7 +663,11 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
                 ? REASON.badArgs
                 : launched.why === 'cancelled'
                   ? REASON.cancelled
-                  : REASON.vmChanged;
+                  : launched.why === 'policy'
+                    ? REASON.policyChanged
+                    : launched.why === 'policy-unverified'
+                      ? REASON.policyUnverified
+                      : REASON.vmChanged;
           logger.log('warn', 'vm agent: launch refused', { why: launched.why });
           fail(reason);
           return;
@@ -744,6 +765,9 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
         configDir,
       };
       generations.set(keyOf(vm), result.generation);
+      // Bound to what the policy was when it was applied (or found not to be enforced); an app
+      // with no enforcer has none, and the launch is then refused only by the generation.
+      if (ready.policyBinding !== undefined) policies.set(keyOf(vm), ready.policyBinding);
       handedOver = true;
       return { ok: true, vm, release, policySha256: ready.policySha256 ?? null };
     } catch (error) {

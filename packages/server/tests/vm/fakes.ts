@@ -100,8 +100,12 @@ export interface FakeSbx extends SbxClient {
   globalRules: SbxPolicyRule[];
   /** The rules scoped to each sandbox (the kit's rule is added at read time, never stored). */
   readonly sandboxRules: Map<string, SbxPolicyRule[]>;
-  /** Hosts for which `policyAllow` fails with this kind. */
+  /** Hosts for which `policyAllow` fails with this kind, before any rule is made. */
   failAllowHost: Map<string, SbxFailure>;
+  /** Hosts for which `policyAllow` makes the rule and then fails (the answer never came). */
+  failAfterAddHost: Map<string, SbxFailure>;
+  /** The numbers (1 is the first) of the `policyRules` calls that fail with a timeout. */
+  failLsCalls: Set<number>;
   /** Makes the host's rule a `covered` answer (no new rule), as sbx does when another covers it. */
   coveredHosts: Set<string>;
 }
@@ -135,10 +139,13 @@ export function createFakeSbx(): FakeSbx {
   const sandboxes = new Map<string, SbxSandbox>();
   const holds = new Map<Op, Promise<void>>();
   let ruleCounter = 0;
+  let lsCalls = 0;
   const fake: FakeSbx = {
     globalRules: [...BALANCED_RULES],
     sandboxRules: new Map(),
     failAllowHost: new Map(),
+    failAfterAddHost: new Map(),
+    failLsCalls: new Set(),
     coveredHosts: new Set(),
     calls,
     sandboxes,
@@ -224,6 +231,8 @@ export function createFakeSbx(): FakeSbx {
       calls.push(name === undefined ? 'policy-ls' : `policy-ls ${name}`);
       await holds.get('policyLs');
       if (fake.explode.policyLs === true) throw new Error('boom');
+      lsCalls += 1;
+      if (fake.failLsCalls.has(lsCalls)) return { ok: false, failure: 'timeout' };
       const failure = fake.fail.policyLs;
       if (failure !== undefined) return { ok: false, failure };
       const own =
@@ -256,6 +265,8 @@ export function createFakeSbx(): FakeSbx {
         ...existing,
         rule({ id, scope: sbxSandboxScope(name), resources: [host] }),
       ]);
+      const late = fake.failAfterAddHost.get(host);
+      if (late !== undefined) return { ok: false, failure: late };
       return { ok: true, value: { kind: 'added', ruleId: id } };
     },
     async policyRemove(name, ruleId) {

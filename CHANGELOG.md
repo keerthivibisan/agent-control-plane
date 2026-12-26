@@ -32,8 +32,19 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
   deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
   after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
   refuses an agent start with "The project's network policy could not be applied: …" when that
-  fails. Under any other global policy (such as the "balanced" preset) nothing is applied, the
-  state is `unenforced`, the page says what to run, and agents still start. A run records
+  fails, and in every other uncertain case (an `sbx` error or timeout, an unreadable or
+  unrecognised rule list, a rule addition with no known outcome, an unexpected exception). Only
+  when the rules positively show a global allow (such as the "balanced" preset) nothing is
+  applied, the state is `unenforced`, the page says what to run, and agents still start. A rule
+  addition is journalled before `sbx` is called (database migration 0022) so a lost answer never
+  loses a rule, and a rule that was on the VM before the call or cannot be told apart from a new
+  one is never adopted or removed (the apply fails until the owner saves the policy again); the
+  agent's launch is checked again under the gateway's launch lock against the policy it was
+  prepared under (the saved hash, in both modes), with the global policy and the VM's rules read
+  again, so a `PUT`, a failed apply or a switched global policy in between refuses it, and a
+  stop that came during the check starts nothing. A policy save is serialised with launch
+  authorization, and a host that `sbx` reports as already covered by another rule is never
+  adopted or deleted. A run records
   `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
   decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
   `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the

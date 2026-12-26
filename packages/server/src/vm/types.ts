@@ -7,6 +7,7 @@ import type {
 } from '@acp/core';
 import type { VmSpawner } from '@acp/adapter-claude-code';
 import type { ProjectVmDto } from '@acp/core/api';
+import type { PolicyBinding, PolicyVerdict } from './policy-enforcer.js';
 
 /**
  * ADR-0043 (proposed): the contracts between the `sbx` client and the project VM service. The
@@ -103,17 +104,26 @@ export interface ProjectVmService {
    * releases expires after two minutes.
    *
    * `applyPolicy` (the agent runtime asks for it; the folder operations do not): the project's
-   * policy is applied to the VM under the same lock before the answer. When the machine's global
-   * `sbx` policy is deny-all and that fails, the answer is `ok: false` ("The project's network
-   * policy could not be applied: <reason>."), no lease is taken, and no agent starts. A policy
-   * that is not enforced never refuses. `policySha256` is the hash of the policy the VM's rules
+   * policy is applied to the VM under the same lock before the answer. Fail closed: when that
+   * fails for any reason (an error, a timeout, a rule list that cannot be read, an exception) the
+   * answer is `ok: false` ("The project's network policy could not be applied: <reason>."), no
+   * lease is taken, and no agent starts. Only a global policy positively found not to be deny-all
+   * (`unenforced`) lets an agent start without the rules. `policyBinding` says which of the two
+   * the launch was prepared under (the gateway checks it again right before the spawn). `policySha256` is the hash of the policy the VM's rules
    * match, or null when it was not applied.
    */
   ensureRunning(
     projectId: string,
     options?: { applyPolicy?: boolean },
   ): Promise<
-    | { ok: true; name: string; release: () => void; policySha256?: string | null }
+    | {
+        ok: true;
+        name: string;
+        release: () => void;
+        policySha256?: string | null;
+        /** What the launch must still find true right before it spawns; absent: nothing bound. */
+        policyBinding?: PolicyBinding;
+      }
     | { ok: false; reason: string }
   >;
   /**
@@ -123,6 +133,11 @@ export interface ProjectVmService {
    * state.
    */
   applyPolicy(projectId: string): Promise<void>;
+  /**
+   * Runs `run` under the machine-wide lock that launch authorization holds from its policy check
+   * to the spawn, so a policy save made through it cannot land in the middle of an authorization.
+   */
+  underLock<T>(run: () => T): Promise<T>;
   /**
    * ADR-0043 phase 2b: stops the project's VM because an agent in it did not stop when asked
    * (`sbx stop`, trusted: nothing in the VM is). Waits for an action in flight, ignores whether
@@ -155,6 +170,12 @@ export interface VmExecLock {
       name: string;
       state: 'running' | 'down' | 'unknown';
       generation: number;
+      /**
+       * ADR-0043 §7: whether a launch prepared under `binding` may still start (the saved policy is
+       * the applied one and nothing failed since, or the global policy is still positively not
+       * deny-all). Read under the same lock; false on any doubt.
+       */
+      policyHolds: (binding: PolicyBinding) => Promise<PolicyVerdict>;
     }) => Promise<T>,
   ): Promise<T>;
 }

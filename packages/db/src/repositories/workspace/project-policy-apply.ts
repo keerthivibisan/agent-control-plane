@@ -16,6 +16,12 @@ export interface PolicyApplyRecord {
   /** The app's own sentence about the last failed attempt, never `sbx` output. */
   lastError: string | null;
   updatedAt: string;
+  /**
+   * When the machine's global policy was first seen to be deny-all while this project's policy was
+   * applied (migration 0022). A failed attempt never clears it; null when the project was never
+   * enforced, or the global policy was last seen not to be deny-all.
+   */
+  enforcedSince: string | null;
 }
 
 export interface PolicyRuleRecord {
@@ -37,7 +43,20 @@ export interface ProjectPolicyApplyRepository {
   addRule(projectId: string, rule: PolicyRuleRecord): void;
   /** True when a row was removed. */
   removeRule(projectId: string, ruleId: string): boolean;
-  /** The VM is gone: forgets the apply state and every rule. */
+  /** The global policy was seen to be deny-all: records it once; a failure never clears it. */
+  markEnforced(projectId: string): void;
+  /**
+   * The journal (migration 0022): a rule for `resource` is about to be asked of `sbx`. Written
+   * before the call, deleted (`removePending`) once its outcome is known.
+   */
+  addPending(projectId: string, resource: string, existingRuleIds: readonly string[]): void;
+  /** The journal rows (rule additions with no known outcome), oldest first. */
+  listPending(projectId: string): PendingRuleRecord[];
+  /** Records, once, when recovery could not tell which rule was made. True when it was set. */
+  markPendingAmbiguous(projectId: string, resource: string): boolean;
+  /** True when a row was removed. */
+  removePending(projectId: string, resource: string): boolean;
+  /** The VM is gone: forgets the apply state, every rule and the journal. */
   clear(projectId: string): void;
 }
 
@@ -46,9 +65,21 @@ interface ApplyDbRow {
   applied_sha256: string | null;
   last_error: string | null;
   updated_at: string;
+  enforced_since: string | null;
 }
 
 const T = 'project_policy_apply';
+/**
+ * One journal row: `existingRuleIds` are the VM's rule ids for the host from before the app asked
+ * (the owner's, never adopted); `ambiguousAt` is set when recovery could not tell which rule is new.
+ */
+export interface PendingRuleRecord {
+  resource: string;
+  existingRuleIds: string[];
+  ambiguousAt: string | null;
+}
+
+const P = 'project_policy_pending';
 const R = 'project_policy_rule';
 export const MAX_POLICY_APPLY_ERROR_LENGTH = 500;
 
@@ -66,6 +97,13 @@ const ruleIdText: Parser<string> = {
       : { success: false, error: new Error('not a rule id') };
   },
 };
+const ruleIdList: Parser<string[]> = {
+  safeParse(value) {
+    return Array.isArray(value) && value.every((v) => ruleIdText.safeParse(v).success)
+      ? { success: true, data: value as string[] }
+      : { success: false, error: new Error('not a list of rule ids') };
+  },
+};
 const resourceText = textParser(1, 260);
 const errorText = textParser(1, MAX_POLICY_APPLY_ERROR_LENGTH);
 
@@ -79,6 +117,8 @@ function toRecord(row: ApplyDbRow): PolicyApplyRecord {
     lastError:
       row.last_error === null ? null : parseStored(errorText, row.last_error, T, 'last_error'),
     updatedAt: storedTimestamp(row.updated_at, T, 'updated_at'),
+    enforcedSince:
+      row.enforced_since === null ? null : storedTimestamp(row.enforced_since, T, 'enforced_since'),
   };
 }
 
@@ -86,10 +126,11 @@ export function createProjectPolicyApplyRepository(
   ctx: RepositoryContext,
 ): ProjectPolicyApplyRepository {
   const c = ctx.connection;
-  const COLUMNS = 'project_id, applied_sha256, last_error, updated_at';
+  const COLUMNS = 'project_id, applied_sha256, last_error, updated_at, enforced_since';
   const byProject = lazy(() => c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE project_id = ?`));
   const upsert = lazy(() =>
     c.prepare(
+      // `enforced_since` is not in the update list: a success or a failure never touches it.
       `INSERT INTO ${T} (project_id, applied_sha256, last_error, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (project_id) DO UPDATE SET
          applied_sha256 = excluded.applied_sha256, last_error = excluded.last_error,
@@ -97,6 +138,35 @@ export function createProjectPolicyApplyRepository(
        RETURNING ${COLUMNS}`,
     ),
   );
+  const enforce = lazy(() =>
+    c.prepare(
+      `INSERT INTO ${T} (project_id, applied_sha256, last_error, updated_at, enforced_since)
+       VALUES (?, NULL, NULL, ?, ?)
+       ON CONFLICT (project_id) DO UPDATE SET
+         enforced_since = COALESCE(enforced_since, excluded.enforced_since)`,
+    ),
+  );
+  const addPending = lazy(() =>
+    c.prepare(
+      `INSERT INTO ${P} (project_id, resource, created_at, existing_rule_ids) VALUES (?, ?, ?, ?)
+       ON CONFLICT (project_id, resource) DO NOTHING`,
+    ),
+  );
+  const pending = lazy(() =>
+    c.prepare(
+      `SELECT resource, existing_rule_ids, ambiguous_at FROM ${P}
+       WHERE project_id = ? ORDER BY created_at, resource`,
+    ),
+  );
+  const markAmbiguous = lazy(() =>
+    c.prepare(
+      `UPDATE ${P} SET ambiguous_at = ? WHERE project_id = ? AND resource = ? AND ambiguous_at IS NULL`,
+    ),
+  );
+  const removePending = lazy(() =>
+    c.prepare(`DELETE FROM ${P} WHERE project_id = ? AND resource = ?`),
+  );
+  const deletePending = lazy(() => c.prepare(`DELETE FROM ${P} WHERE project_id = ?`));
   const deleteApply = lazy(() => c.prepare(`DELETE FROM ${T} WHERE project_id = ?`));
   const rules = lazy(() =>
     c.prepare(`SELECT rule_id, resource FROM ${R} WHERE project_id = ? ORDER BY rowid`),
@@ -141,9 +211,45 @@ export function createProjectPolicyApplyRepository(
     removeRule(projectId, ruleId) {
       return removeRule().run(projectId, ruleId).changes > 0;
     },
+    markEnforced(projectId) {
+      const at = ctx.now().toISOString();
+      guardWrite('policy enforcement', () => enforce().run(projectId, at, at));
+    },
+    addPending(projectId, resource, existingRuleIds) {
+      const text = parseInput(resourceText, resource, 'policy rule resource');
+      const ids = existingRuleIds.map((id) => parseInput(ruleIdText, id, 'policy rule id'));
+      guardWrite('policy journal', () =>
+        addPending().run(projectId, text, ctx.now().toISOString(), JSON.stringify(ids)),
+      );
+    },
+    listPending(projectId) {
+      return (
+        pending().all(projectId) as {
+          resource: string;
+          existing_rule_ids: string;
+          ambiguous_at: string | null;
+        }[]
+      ).map((r) => ({
+        resource: parseStored(resourceText, r.resource, P, 'resource'),
+        existingRuleIds: parseStored(
+          ruleIdList,
+          JSON.parse(r.existing_rule_ids) as unknown,
+          P,
+          'existing_rule_ids',
+        ),
+        ambiguousAt: r.ambiguous_at,
+      }));
+    },
+    markPendingAmbiguous(projectId, resource) {
+      return markAmbiguous().run(ctx.now().toISOString(), projectId, resource).changes > 0;
+    },
+    removePending(projectId, resource) {
+      return removePending().run(projectId, resource).changes > 0;
+    },
     clear(projectId) {
       deleteApply().run(projectId);
       deleteRules().run(projectId);
+      deletePending().run(projectId);
     },
   };
 }
