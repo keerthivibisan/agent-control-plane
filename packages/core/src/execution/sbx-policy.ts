@@ -133,17 +133,29 @@ export function parseSbxPolicyRules(stdout: string): SbxPolicyRule[] | null {
   }));
 }
 
+/** What the machine's global network policy is, as far as its rules say (`sbxGlobalMode`). */
+export type SbxGlobalMode = 'deny-all' | 'other' | 'unknown';
+
 /**
- * Whether the machine's global network policy is deny-all: among the global rules there is a deny
- * of every host (`**`, what `sbx policy init deny-all` leaves) and no allow of any network
- * resource. Anything else (the "balanced" and "allow-all" presets, a hand-added allow) is not: a
- * sandbox rule cannot restrict a VM below it. Only `scope === "global"` rules count; the VM's own
- * rules (the Claude kit's) never do.
+ * The machine's global network policy, read from the rules only (`scope === "global"`; the VM's
+ * own rules, the Claude kit's among them, never count):
+ * - `other`: a global allow of some network resource stands (the "balanced" and "allow-all"
+ *   presets, a hand-added allow). Positive evidence: a sandbox rule cannot restrict a VM below it.
+ * - `deny-all`: a deny of every host (`**`, what `sbx policy init deny-all` leaves) and no allow.
+ * - `unknown`: neither (no global network rule says anything). The shape is not one this code
+ *   knows, so it is not claimed to be anything: the caller fails closed.
  */
-export function isGlobalDenyAll(rules: readonly SbxPolicyRule[]): boolean {
+export function sbxGlobalMode(rules: readonly SbxPolicyRule[]): SbxGlobalMode {
   const network = rules.filter((r) => r.scope === 'global' && r.resourceType.startsWith('network'));
-  if (network.some((r) => r.decision === 'allow')) return false;
-  return network.some((r) => r.decision === 'deny' && r.resources.includes('**'));
+  if (network.some((r) => r.decision === 'allow')) return 'other';
+  return network.some((r) => r.decision === 'deny' && r.resources.includes('**'))
+    ? 'deny-all'
+    : 'unknown';
+}
+
+/** Whether the machine's global network policy is deny-all (`sbxGlobalMode`). */
+export function isGlobalDenyAll(rules: readonly SbxPolicyRule[]): boolean {
+  return sbxGlobalMode(rules) === 'deny-all';
 }
 
 export type SbxAllowAnswer = { kind: 'added'; ruleId: string } | { kind: 'covered' };
