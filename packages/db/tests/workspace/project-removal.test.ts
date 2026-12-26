@@ -1,7 +1,11 @@
 // Synthetic data only: ids, paths, SHAs and texts are fake (ADR-0036, RM-1).
 import { defaultProjectWorkflow } from '@acp/core';
 import { describe, expect, it } from 'vitest';
-import { createCodeMapRepositories, createRedesignRepositories } from '../../src/index.js';
+import {
+  createCodeMapRepositories,
+  createProjectLeadRepositories,
+  createRedesignRepositories,
+} from '../../src/index.js';
 import { usageEvent } from '../fixtures.js';
 import { count, setupInput, setupWorkspace, STEPS, type WorkspaceStore } from './setup.js';
 
@@ -33,6 +37,13 @@ const HISTORY_TABLES = [
   'code_map_manifests',
   'code_map_blobs',
   'code_map_entries',
+  // ADR-0044: the standing lead's notes, questions, events, turns and start requests.
+  'project_leads',
+  'project_lead_notes',
+  'project_lead_events',
+  'project_lead_turns',
+  'project_lead_questions',
+  'project_lead_start_requests',
 ];
 /** Observed data: kept (ADR-0036 §3). */
 const KEPT_TABLES = ['sessions', 'events', 'usage_records'];
@@ -155,6 +166,24 @@ function populate(store: WorkspaceStore, projectId: string, tag: string, attachm
       },
     ],
   });
+
+  const leads = createProjectLeadRepositories(db);
+  const standing = leads.leads.setEnabled(projectId, true);
+  leads.notes.add(standing.id, { text: `Synthetic note ${tag}`, author: 'lead' });
+  leads.events.record(standing.id, {
+    runId: run.id,
+    ticketId: ticket.id,
+    kind: 'run_started',
+    sourceKey: `run:${run.id}:started`,
+  });
+  leads.turns.claim(standing.id, run.id);
+  leads.questions.add(standing.id, {
+    ticketId: ticket.id,
+    runId: run.id,
+    recipient: 'owner',
+    question: 'Synthetic question?',
+  });
+  leads.startRequests.enqueue(standing.id, ticket.id);
 
   // An observed session of the project, used by the run, with an event and a usage record.
   const key = {

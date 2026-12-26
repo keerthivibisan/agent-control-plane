@@ -19,6 +19,7 @@ schemas. `@acp/server` is the only package that uses it.
 | `repositories/redesign/`      | Project workflow (graph) and run audit columns                                     | `createRedesignRepositories`                                              |
 | `repositories/review-loop/`   | Ticket branches, change reviews, and review, approval and run-option columns       | `createReviewLoopRepositories`                                            |
 | `repositories/harness/`       | Harness setup runs                                                                 | `createHarnessRepositories`                                               |
+| `repositories/project-lead/`  | The standing project lead's notes, events, turns, questions, start requests        | `createProjectLeadRepositories`                                           |
 | `queries/`                    | Session list, session tree, usage sums and summaries, stats, project tokens        | `createQueries`, `createTokenQueries`, `MAX_PAGE_SIZE`                    |
 
 Each `create*` factory takes an `AcpDatabase` and, for repositories, optional `now` and `newId`
@@ -48,21 +49,22 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 
 ## Migrations
 
-| File                        | Adds                                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `0001_observability`        | projects, sessions, session_edges, edge_conflicts, events, usage_observations, usage_records, usage_snapshots, ingestion_checkpoints |
-| `0002_orchestration`        | orchestration_runs, agent_runs, agent_run_sessions, approvals, artifacts, managed_workspaces, orchestrator_messages                  |
-| `0003_workspace`            | project_setup, tickets, ticket_plans, ticket_comments, check_runs; orchestration_runs.ticket_id                                      |
-| `0004_redesign`             | project_workflow; agent_runs.stage, approvals.decided_by, orchestration_runs.limits                                                  |
-| `0005_stage_agents`         | "one lead per run" keyed by `kind = 'lead'` instead of "no parent"                                                                   |
-| `0006_review_loop`          | ticket_branches, change_reviews; change columns on managed_workspaces, check_runs.commit_sha, approvals.allow_rule                   |
-| `0007_ticket_run_options`   | tickets.run_options                                                                                                                  |
-| `0008_code_hosting`         | tickets.branch_prefs; ticket_branches rebuilt without the `acp/*` name check, plus pull request columns                              |
-| `0009_ticket_activity`      | ticket_comments.kind and agent_run_id; ticket_attachments                                                                            |
-| `0010_harness_setup`        | setup_runs; check_runs.place and block_node_id                                                                                       |
-| `0011_ticket_branch_source` | ticket_branches.source_branch                                                                                                        |
-| `0017_project_execution`    | project_execution: where a project's setup steps and checks run, host or docker (ADR-0041)                                           |
-| `0018_project_vm`           | project_vm: a project's Docker Sandboxes VM as the owner asked for it: name, memory, folder (ADR-0043)                               |
+| File                        | Adds                                                                                                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `0001_observability`        | projects, sessions, session_edges, edge_conflicts, events, usage_observations, usage_records, usage_snapshots, ingestion_checkpoints   |
+| `0002_orchestration`        | orchestration_runs, agent_runs, agent_run_sessions, approvals, artifacts, managed_workspaces, orchestrator_messages                    |
+| `0003_workspace`            | project_setup, tickets, ticket_plans, ticket_comments, check_runs; orchestration_runs.ticket_id                                        |
+| `0004_redesign`             | project_workflow; agent_runs.stage, approvals.decided_by, orchestration_runs.limits                                                    |
+| `0005_stage_agents`         | "one lead per run" keyed by `kind = 'lead'` instead of "no parent"                                                                     |
+| `0006_review_loop`          | ticket_branches, change_reviews; change columns on managed_workspaces, check_runs.commit_sha, approvals.allow_rule                     |
+| `0007_ticket_run_options`   | tickets.run_options                                                                                                                    |
+| `0008_code_hosting`         | tickets.branch_prefs; ticket_branches rebuilt without the `acp/*` name check, plus pull request columns                                |
+| `0009_ticket_activity`      | ticket_comments.kind and agent_run_id; ticket_attachments                                                                              |
+| `0010_harness_setup`        | setup_runs; check_runs.place and block_node_id                                                                                         |
+| `0011_ticket_branch_source` | ticket_branches.source_branch                                                                                                          |
+| `0017_project_execution`    | project_execution: where a project's setup steps and checks run, host or docker (ADR-0041)                                             |
+| `0018_project_vm`           | project_vm: a project's Docker Sandboxes VM as the owner asked for it: name, memory, folder (ADR-0043)                                 |
+| `0022_project_lead`         | project_leads and its notes, events, turns, questions and start requests (ADR-0044, proposed). 0019 to 0021 are used on another branch |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).
