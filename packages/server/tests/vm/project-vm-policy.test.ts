@@ -3,7 +3,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROJECT_POLICY } from '@acp/core';
 import { policySha256 } from '@acp/db';
-import { POLICY_FAILED_PREFIX, type PolicyOps } from '../../src/vm/policy-enforcer.js';
+import {
+  POLICY_FAILED_PREFIX,
+  POLICY_INTERNAL,
+  POLICY_UNREADABLE,
+  type PolicyOps,
+} from '../../src/vm/policy-enforcer.js';
 import { BALANCED_RULES, OTHER, PROJECT, setupVm, type VmHarness } from './fakes.js';
 import { policyOf, setupVmWithPolicy } from './policy-fixture.js';
 
@@ -182,12 +187,58 @@ describe('ensureRunning with the policy (before an agent starts)', () => {
     if (result.ok) result.release();
   });
 
-  it('does not refuse when the global policy could never be read', async () => {
+  it('refuses when the global policy could never be read: only a positive "not deny-all" lets an agent start', async () => {
     const h = setupVmWithPolicy();
     withVm(h, PROJECT, 'running');
     h.sbx.fail.policyLs = 'exit';
     const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
-    expect(result).toMatchObject({ ok: true, policySha256: null });
+    expect(result).toEqual({ ok: false, reason: POLICY_UNREADABLE });
+  });
+
+  it('refuses for a global policy of a shape it does not know, and starts for a positive "not deny-all"', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    h.sbx.globalRules = [];
+    expect((await h.service.ensureRunning(PROJECT, { applyPolicy: true })).ok).toBe(false);
+    h.sbx.globalRules = BALANCED_RULES.map((r) => ({ ...r }));
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: null,
+      policyBinding: { kind: 'unenforced' },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds the launch to the applied hash', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: DEFAULT_SHA,
+      policyBinding: { kind: 'applied', sha256: DEFAULT_SHA },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds the launch of an agent that started the stopped VM, too', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'stopped');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result).toMatchObject({
+      ok: true,
+      policySha256: DEFAULT_SHA,
+      policyBinding: { kind: 'applied', sha256: DEFAULT_SHA },
+    });
+    if (result.ok) result.release();
+  });
+
+  it('binds nothing when the app has no enforcer', async () => {
+    const h = setupVm();
+    withVm(h, PROJECT, 'running');
+    const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    expect(result.ok && 'policyBinding' in result).toBe(false);
     if (result.ok) result.release();
   });
 
@@ -201,21 +252,36 @@ describe('ensureRunning with the policy (before an agent starts)', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('an enforcer that throws does not refuse the agent and claims no hash', async () => {
+  it('an enforcer that throws refuses the agent: an unknown outcome is never a go', async () => {
     const h = setupVm({
       deps: {
         policy: {
           apply: () => Promise.reject(new Error('boom')),
           mode: () => Promise.resolve('unknown'),
+          holds: () => Promise.resolve(false),
           forget: () => undefined,
         },
       },
     });
     withVm(h, PROJECT, 'running');
     const result = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
-    expect(result).toMatchObject({ ok: true, policySha256: null });
-    if (result.ok) result.release();
+    expect(result).toEqual({ ok: false, reason: POLICY_INTERNAL });
     expect(h.logs.some((l) => l.message === 'project vm: policy apply failed')).toBe(true);
+  });
+
+  it('an enforcer that answers "no VM" for a project that has one refuses too', async () => {
+    const h = setupVm({
+      deps: {
+        policy: {
+          apply: () => Promise.resolve({ kind: 'no-vm' as const }),
+          mode: () => Promise.resolve('unknown' as const),
+          holds: () => Promise.resolve(false),
+          forget: () => undefined,
+        },
+      },
+    });
+    withVm(h, PROJECT, 'running');
+    expect((await h.service.ensureRunning(PROJECT, { applyPolicy: true })).ok).toBe(false);
   });
 
   it('without an enforcer nothing is applied and no hash is claimed', async () => {
@@ -331,6 +397,7 @@ describe('the sbx policy calls need the machine-wide lock', () => {
             return { kind: 'unenforced' };
           },
           mode: () => Promise.resolve('other' as const),
+          holds: () => Promise.resolve(true),
           forget: () => undefined,
         },
       },
@@ -342,5 +409,31 @@ describe('the sbx policy calls need the machine-wide lock', () => {
     expect(() => kept?.allow('acp-p-p-111', 'a.example.org')).toThrow(/lock/);
     expect(() => kept?.remove('acp-p-p-111', 'id')).toThrow(/lock/);
     expect(h.sbx.calls.length).toBe(before);
+  });
+});
+
+describe('the launch lock asks whether the policy still holds', () => {
+  it('answers from the enforcer, under the lock, for the binding the agent was prepared under', async () => {
+    const h = setupVmWithPolicy();
+    withVm(h, PROJECT, 'running');
+    const ready = await h.service.ensureRunning(PROJECT, { applyPolicy: true });
+    if (!ready.ok || ready.policyBinding === undefined) throw new Error('not prepared');
+    const binding = ready.policyBinding;
+    ready.release();
+    const holds = () => h.service.withExecLock(PROJECT, (vm) => vm.policyHolds(binding));
+    expect(await holds()).toBe(true);
+    // The owner saves another policy: the prepared launch no longer holds.
+    h.store.save(PROJECT, policyOf('other.example.org'));
+    expect(await holds()).toBe(false);
+  });
+
+  it('is false for a binding in an app with no enforcer', async () => {
+    const h = setupVm();
+    withVm(h, PROJECT, 'running');
+    expect(
+      await h.service.withExecLock(PROJECT, (vm) =>
+        vm.policyHolds({ kind: 'applied', sha256: DEFAULT_SHA }),
+      ),
+    ).toBe(false);
   });
 });

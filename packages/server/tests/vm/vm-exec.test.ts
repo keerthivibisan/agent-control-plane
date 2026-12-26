@@ -7,6 +7,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { VM_PLACE_SCRIPT, projectVmName } from '@acp/core';
 import { createVmExec, createVmGateway, type VmGateway } from '../../src/vm/vm-exec.js';
+import type { PolicyBinding } from '../../src/vm/policy-enforcer.js';
 import type { VmExecLock } from '../../src/vm/types.js';
 import type { VmSpawnFn } from '../../src/vm/agent-runtime.js';
 import { WorkspaceError } from '../../src/workspace/index.js';
@@ -142,15 +143,27 @@ function fakeSpawn(behave: { code?: number; stdout?: Buffer; hang?: boolean }) {
 }
 
 /** A lock that says the VM is in `state`, generation `generation`; it records each use. */
-function fakeLock(vm: { state: 'running' | 'down' | 'unknown'; generation: number }) {
+function fakeLock(
+  vm: { state: 'running' | 'down' | 'unknown'; generation: number },
+  /** What the policy check answers; each call is recorded in `held`. */
+  holds: boolean | (() => Promise<boolean>) = true,
+) {
   const uses: string[] = [];
+  const held: PolicyBinding[] = [];
   const lock: VmExecLock = {
     withExecLock: (projectId, run) => {
       uses.push(projectId);
-      return run({ name: projectVmName(projectId), ...vm });
+      return run({
+        name: projectVmName(projectId),
+        ...vm,
+        policyHolds: (binding) => {
+          held.push(binding);
+          return typeof holds === 'function' ? holds() : Promise.resolve(holds);
+        },
+      });
     },
   };
-  return { lock, uses };
+  return { lock, uses, held };
 }
 
 const ARGS = ['--no-input', 'exec', '-i', 'acp-p-p1', 'bash', '-c', VM_PLACE_SCRIPT, 'acp-place'];
@@ -187,6 +200,42 @@ describe('createVmGateway (ADR-0043 §6)', () => {
     const launched = await gateway.launch('p1', ARGS, { env: {}, generation: 1 });
     expect(launched).toEqual({ ok: false, why });
     expect(spawned).toEqual([]);
+  });
+
+  it('launch checks the policy binding under the lock before it spawns (ADR-0043 §6)', async () => {
+    const binding: PolicyBinding = { kind: 'applied', sha256: 'a'.repeat(64) };
+    const ok = fakeSpawn({});
+    const held = fakeLock({ state: 'running', generation: 1 }, true);
+    const launched = await createVmGateway({ lock: held.lock, spawn: ok.spawn }).launch(
+      'p1',
+      ARGS,
+      { env: {}, generation: 1, policy: binding, readyMs: 5 },
+    );
+    expect(launched.ok).toBe(true);
+    expect(held.held).toEqual([binding]);
+    expect(ok.spawned).toHaveLength(1);
+
+    const refused = fakeSpawn({});
+    const changed = fakeLock({ state: 'running', generation: 1 }, false);
+    expect(
+      await createVmGateway({ lock: changed.lock, spawn: refused.spawn }).launch('p1', ARGS, {
+        env: {},
+        generation: 1,
+        policy: binding,
+      }),
+    ).toEqual({ ok: false, why: 'policy' });
+    expect(changed.held).toEqual([binding]);
+    expect(refused.spawned).toEqual([]);
+
+    const none = fakeSpawn({});
+    const unbound = fakeLock({ state: 'running', generation: 1 }, false);
+    const plain = await createVmGateway({ lock: unbound.lock, spawn: none.spawn }).launch(
+      'p1',
+      ARGS,
+      { env: {}, generation: 1, readyMs: 5 },
+    );
+    expect(plain.ok).toBe(true);
+    expect(unbound.held).toEqual([]);
   });
 
   it('starts nothing for another generation, another VM, or a command that is not an exec', async () => {

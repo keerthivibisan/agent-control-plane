@@ -15,7 +15,14 @@ import type { ProjectVmRepository } from '@acp/db';
 import { HttpError, badRequest, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import { createVmLayout } from '../workspace/index.js';
-import type { PolicyEnforcer, PolicyOps, PolicyOutcome } from './policy-enforcer.js';
+import {
+  POLICY_FAILED_PREFIX,
+  POLICY_INTERNAL,
+  type PolicyBinding,
+  type PolicyEnforcer,
+  type PolicyOps,
+  type PolicyOutcome,
+} from './policy-enforcer.js';
 import type {
   SbxAvailability,
   SbxClient,
@@ -192,8 +199,8 @@ export function createProjectVmService(
   }
   /**
    * Applies the project's policy with the lock held. Never throws; the outcome is also stored.
-   * `PolicyOutcome` of a throw is a refusing failure only when the policy is known to be enforced,
-   * which the enforcer decides, so a bug here never refuses an agent of an unenforced project.
+   * Null only for an app with no enforcer. Anything unexpected (an exception) is a failed
+   * outcome, which refuses an agent: only a positively found `unenforced` lets one start.
    */
   async function applyUnder(projectId: string, token: LockToken): Promise<PolicyOutcome | null> {
     if (deps.policy === undefined) return null;
@@ -201,7 +208,7 @@ export function createProjectVmService(
       return await deps.policy.apply(projectId, policyOps(token));
     } catch (error) {
       logger.log('warn', 'project vm: policy apply failed', { projectId, ...errorFields(error) });
-      return null;
+      return { kind: 'failed', sentence: POLICY_INTERNAL };
     }
   }
   const freeBytes = deps.freeBytes ?? defaultFreeBytes;
@@ -741,22 +748,34 @@ export function createProjectVmService(
   async function policyForAgent(
     projectId: string,
     token: LockToken,
-  ): Promise<{ refusal: string } | { sha256: string | null }> {
+  ): Promise<{ refusal: string } | { sha256: string | null; binding: PolicyBinding | undefined }> {
     const outcome = await applyUnder(projectId, token);
-    if (outcome === null) {
-      // The apply itself threw (a bug, not an sbx answer): enforced or not is unknown here, so
-      // the agent is not refused, and no hash is claimed.
-      return { sha256: null };
+    // No enforcer in this app: nothing is applied, nothing is bound.
+    if (outcome === null) return { sha256: null, binding: undefined };
+    if (outcome.kind === 'applied') {
+      return { sha256: outcome.sha256, binding: { kind: 'applied', sha256: outcome.sha256 } };
     }
-    if (outcome.kind === 'failed' && outcome.refuse) return { refusal: outcome.sentence };
-    return { sha256: outcome.kind === 'applied' ? outcome.sha256 : null };
+    if (outcome.kind === 'unenforced') return { sha256: null, binding: { kind: 'unenforced' } };
+    // Fail closed: a failed apply, and a project the enforcer finds no VM for, refuse the agent.
+    return {
+      refusal:
+        outcome.kind === 'failed'
+          ? outcome.sentence
+          : `${POLICY_FAILED_PREFIX}The project has no VM.`,
+    };
   }
 
   async function ensureRunning(
     projectId: string,
     options: { applyPolicy?: boolean } = {},
   ): Promise<
-    | { ok: true; name: string; release: () => void; policySha256?: string | null }
+    | {
+        ok: true;
+        name: string;
+        release: () => void;
+        policySha256?: string | null;
+        policyBinding?: PolicyBinding;
+      }
     | { ok: false; reason: string }
   > {
     try {
@@ -796,6 +815,7 @@ export function createProjectVmService(
             name,
             release: takeLease(projectId),
             policySha256: policy.sha256,
+            ...(policy.binding !== undefined && { policyBinding: policy.binding }),
           };
         }
 
@@ -837,6 +857,7 @@ export function createProjectVmService(
           name,
           release: takeLease(projectId),
           policySha256: policy.sha256,
+          ...(policy.binding !== undefined && { policyBinding: policy.binding }),
         };
       });
     } catch (error) {
@@ -910,6 +931,7 @@ export function createProjectVmService(
       name: string;
       state: 'running' | 'down' | 'unknown';
       generation: number;
+      policyHolds: (binding: PolicyBinding) => Promise<boolean>;
     }) => Promise<T>,
   ): Promise<T> {
     const name = nameOf(projectId);
@@ -926,7 +948,13 @@ export function createProjectVmService(
               ? 'down'
               : 'unknown';
       }
-      return run({ name, state, generation: generations.get(name) ?? 0 });
+      return run({
+        name,
+        state,
+        generation: generations.get(name) ?? 0,
+        // False on any doubt, and for a binding in an app with no enforcer (it never has one).
+        policyHolds: (binding) => deps.policy?.holds(projectId, binding) ?? Promise.resolve(false),
+      });
     });
   }
 

@@ -14,6 +14,7 @@ import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
 import { WorkspaceError } from '../workspace/errors.js';
 import type { VmArgv, VmExec } from '../workspace/vm-layout.js';
+import type { PolicyBinding } from './policy-enforcer.js';
 import type { ProjectVmService, VmExecLock, VmFolderAccess } from './types.js';
 
 /** The spawn of every `sbx exec` (the gateway's). Tests replace it. */
@@ -52,6 +53,12 @@ export interface VmGateway {
     options: {
       env: Record<string, string>;
       generation: number;
+      /**
+       * ADR-0043 §7: the policy the launch was prepared under. Checked under the lock right before
+       * the spawn; a PUT, a failed apply or a changed global policy since refuses it (`policy`).
+       * Absent: the project has no policy enforcer, nothing to check.
+       */
+      policy?: PolicyBinding;
       readyMs?: number;
       /** Aborted (the agent's stop) while the launch waits for the lock: nothing is started. */
       signal?: AbortSignal;
@@ -62,8 +69,11 @@ export interface VmGateway {
 /** Why a launch started nothing. `cancelled`: its agent was stopped while it waited. */
 export type LaunchRefusal = GatewayRefusal | 'spawn' | 'cancelled';
 
-/** Why nothing was started. `stale`: the VM's generation is not the one asked for. */
-export type GatewayRefusal = 'not-running' | 'unknown' | 'stale' | 'bad-argv';
+/**
+ * Why nothing was started. `stale`: the VM's generation is not the one asked for. `policy`: the
+ * project's network policy is not what the launch was prepared under (ADR-0043 §7).
+ */
+export type GatewayRefusal = 'not-running' | 'unknown' | 'stale' | 'bad-argv' | 'policy';
 
 export type GatewayResult =
   | { kind: 'ran'; code: number | null; failure: null | 'spawn' | 'timeout'; generation: number }
@@ -248,6 +258,7 @@ export function createVmGateway(deps: VmGatewayDeps): VmGateway {
     options: {
       env: Record<string, string>;
       generation: number;
+      policy?: PolicyBinding;
       readyMs?: number;
       signal?: AbortSignal;
     },
@@ -265,6 +276,12 @@ export function createVmGateway(deps: VmGatewayDeps): VmGateway {
       if (refused !== null) {
         logger.log('info', 'vm exec: agent not launched', { why: refused });
         return { ok: false as const, why: refused };
+      }
+      // ADR-0043 §7: the policy approved at preparation may have changed (a PUT, a failed apply, the
+      // owner's global policy) while this waited for the lock: asked again, right before the spawn.
+      if (options.policy !== undefined && !(await vm.policyHolds(options.policy))) {
+        logger.log('info', 'vm exec: agent not launched', { why: 'policy' });
+        return { ok: false as const, why: 'policy' as const };
       }
       let child: ChildProcess;
       try {

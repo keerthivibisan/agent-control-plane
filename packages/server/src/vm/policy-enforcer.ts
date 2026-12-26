@@ -1,6 +1,6 @@
 import {
   DEFAULT_PROJECT_POLICY,
-  isGlobalDenyAll,
+  sbxGlobalMode,
   sbxSandboxScope,
   type SbxAllowAnswer,
   type SbxPolicyRule,
@@ -22,14 +22,21 @@ import type { SbxClient, SbxFailure, SbxResult } from './types.js';
  * so the VM is held to exactly the allowlist (plus the Claude kit's own rule, which `sbx` puts on
  * every VM and this code never touches) only when the global policy is deny-all. The owner sets
  * that (`sbx policy reset`, `sbx policy init deny-all`); this code never changes the global policy
- * or any sandbox but a project VM. With any other global policy `apply` adds and removes nothing
- * and the answer is `unenforced`.
+ * or any sandbox but a project VM. Only when the rules positively show a global network allow (a
+ * policy that is not deny-all) does `apply` add and remove nothing and answer `unenforced`; every
+ * other uncertain outcome (an error, a timeout, a rule list that cannot be read or has a shape
+ * this code does not know, an exception) is a refusing failure: fail closed.
  *
  * Enforced, `apply` makes the VM's allow rules for the project equal the allowlist: one TCP rule
  * per host, added when missing, and removed when stale. Only rules this code added are removed
  * (their ids are in `project_policy_rule`); the kit's rule, the global rules and anything the
  * owner added by hand are never touched. The caller holds the machine-wide lock of VM switching
  * and passes `ops`, which are bound to it.
+ *
+ * A rule addition is journalled (`project_policy_pending`) before `sbx` is asked, so an answer that
+ * never came (a timeout, a stopped server) cannot leave a rule the app does not know it owns: the
+ * next apply lists the VM's rules and adopts an untracked one only when it matches a journal row.
+ * Until every journal row is resolved the policy is not `applied`.
  */
 
 /** `ops` are the `sbx policy` calls of one `apply`, made under the machine-wide VM lock. */
@@ -44,23 +51,35 @@ export interface PolicyOps {
 export type PolicyOutcome =
   /** The project has no VM record. */
   | { kind: 'no-vm' }
-  /** The global policy is not deny-all: nothing was changed; the allowlist is not enforced. */
+  /** Positively: the global policy has a network allow, so it is not deny-all. Nothing was changed. */
   | { kind: 'unenforced' }
   /** The VM's rules match the policy with this hash. */
   | { kind: 'applied'; sha256: string }
   /**
-   * The rules could not be made to match. `sentence` is the app's own text (also stored).
-   * `refuse`: the global policy is known to be deny-all, so an agent must not start.
+   * The rules could not be made to match, or nothing certain could be said (`sentence` is the
+   * app's own text, also stored). An agent must not start: only `unenforced` lets it.
    */
-  | { kind: 'failed'; sentence: string; refuse: boolean };
+  | { kind: 'failed'; sentence: string };
 
 export type GlobalMode = 'deny-all' | 'other' | 'unknown';
+
+/**
+ * What an agent launch was prepared under: the policy hash that was applied, or a global policy
+ * positively found not to be deny-all. The gateway asks `holds` right before it spawns.
+ */
+export type PolicyBinding = { kind: 'applied'; sha256: string } | { kind: 'unenforced' };
 
 export interface PolicyEnforcer {
   /** Makes the VM's rules match the saved policy (the default when none was saved). Never throws. */
   apply(projectId: string, ops: PolicyOps): Promise<PolicyOutcome>;
   /** Reads the machine's global policy (read only, no lock: it changes nothing). */
   mode(): Promise<GlobalMode>;
+  /**
+   * Whether a launch prepared under `binding` may still start: the project's saved policy is the
+   * one that was applied and nothing has failed since (`applied`), or the global policy is still
+   * positively not deny-all (`unenforced`, read again from `sbx`). Never throws: false on any doubt.
+   */
+  holds(projectId: string, binding: PolicyBinding): Promise<boolean>;
   /** The VM is gone (its rules went with it): forgets the apply state and the rules this added. */
   forget(projectId: string): void;
 }
@@ -68,6 +87,7 @@ export interface PolicyEnforcer {
 export const POLICY_FAILED_PREFIX = "The project's network policy could not be applied: ";
 export const POLICY_UNREADABLE =
   "The machine's sbx network policy could not be read, so the allowlist could not be applied.";
+export const POLICY_INTERNAL = `${POLICY_FAILED_PREFIX}An internal error stopped it.`;
 
 const FAILURE_TEXT: Record<SbxFailure, string> = {
   'not-installed': 'Docker Sandboxes (sbx) is not installed',
@@ -91,14 +111,31 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
   const sentenceFor = (what: string, failure: SbxFailure): string =>
     `${POLICY_FAILED_PREFIX}${FAILURE_TEXT[failure]} while ${what}.`;
 
-  /** Enforced mode and an attempt that did not finish: stored, and the agent is refused. */
-  function failed(projectId: string, sentence: string, refuse = true): PolicyOutcome {
+  /** An attempt that did not finish: stored, and the agent is refused. */
+  function failed(projectId: string, sentence: string): PolicyOutcome {
     applyState.setFailed(projectId, sentence.slice(0, 500));
-    return { kind: 'failed', sentence, refuse };
+    return { kind: 'failed', sentence };
   }
 
+  /** The VM's own allow rules for network resources, from a listing of `sbx policy ls <vm>`. */
+  function sandboxAllows(rules: readonly SbxPolicyRule[], name: string): SbxPolicyRule[] {
+    const scope = sbxSandboxScope(name);
+    return rules.filter(
+      (r) => r.scope === scope && r.decision === 'allow' && r.resourceType.startsWith('network'),
+    );
+  }
+
+  /** A rule that stands for exactly `resource` and that the app does not track yet. */
+  const untrackedFor = (
+    rules: readonly SbxPolicyRule[],
+    resource: string,
+    tracked: ReadonlySet<string>,
+  ): SbxPolicyRule[] =>
+    rules.filter(
+      (r) => !tracked.has(r.id) && r.resources.length === 1 && r.resources[0] === resource,
+    );
+
   async function apply(projectId: string, ops: PolicyOps): Promise<PolicyOutcome> {
-    let enforced = false;
     try {
       const record = deps.vms.get(projectId);
       if (record === undefined) return { kind: 'no-vm' };
@@ -112,30 +149,40 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
           projectId,
           failure: listed.failure,
         });
-        // Once the policy was applied, a VM whose rules cannot be read is not trusted (fail
-        // closed). Before that nothing says the global policy is deny-all, so nothing refuses.
-        const wasApplied = (applyState.get(projectId)?.appliedSha256 ?? null) !== null;
-        return failed(projectId, POLICY_UNREADABLE, wasApplied);
+        return failed(projectId, POLICY_UNREADABLE);
       }
-      if (!isGlobalDenyAll(listed.value)) {
+      const mode = sbxGlobalMode(listed.value);
+      if (mode === 'other') {
         applyState.setNotApplied(projectId);
         return { kind: 'unenforced' };
       }
-      enforced = true;
+      if (mode === 'unknown') {
+        // No global network rule says deny-all or allow: not a shape this code knows. Not claimed
+        // to be anything.
+        logger.log('warn', 'project policy: global policy not recognised', { projectId });
+        return failed(projectId, POLICY_UNREADABLE);
+      }
+      // Deny-all, and kept on record: a failure from here on never makes the project look as if
+      // it was never enforced.
+      applyState.markEnforced(projectId);
 
-      const scope = sbxSandboxScope(name);
-      const present = new Set(
-        listed.value
-          .filter(
-            (r) =>
-              r.scope === scope && r.decision === 'allow' && r.resourceType.startsWith('network'),
-          )
-          .map((r) => r.id),
-      );
+      const initial = sandboxAllows(listed.value, name);
+      const present = new Set(initial.map((r) => r.id));
+      const initiallyKnown = new Set(applyState.listRules(projectId).map((r) => r.ruleId));
+      // The journal of an earlier apply that did not finish: a rule that was asked for and exists
+      // now is ours (adopted); one that does not exist was never made. Either way the row is done.
+      for (const resource of applyState.listPending(projectId)) {
+        for (const found of untrackedFor(initial, resource, initiallyKnown)) {
+          applyState.addRule(projectId, { ruleId: found.id, resource });
+          initiallyKnown.add(found.id);
+        }
+        applyState.removePending(projectId, resource);
+      }
+
       const wanted = new Set(policy.egress.allowHosts);
       const kept = new Set<string>();
-      // Stale: a rule this added that no longer stands for a host of the policy (or stands for a
-      // host that has another rule already). A rule that is no longer there is only forgotten.
+      // Stale: a rule this added (or adopted) that no longer stands for a host of the policy, or
+      // for a host that has another rule already. A rule that is no longer there is forgotten.
       for (const mine of applyState.listRules(projectId)) {
         if (!present.has(mine.ruleId)) {
           applyState.removeRule(projectId, mine.ruleId);
@@ -157,32 +204,54 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
       }
       for (const host of [...wanted].sort()) {
         if (kept.has(host)) continue;
+        // Written before `sbx` is asked: an answer that never comes cannot lose the ownership.
+        applyState.addPending(projectId, host);
         const added = await ops.allow(name, host);
         if (!added.ok) {
           logger.log('warn', 'project policy: rule not added', {
             projectId,
             failure: added.failure,
           });
+          // The journal row stays: the rule may exist. The next apply reconciles it.
           return failed(projectId, sentenceFor('adding a network rule', added.failure));
         }
         const answer: SbxAllowAnswer = added.value;
-        // "Covered": another rule (the kit's, or this project's own wildcard) already allows it.
         if (answer.kind === 'added') {
           applyState.addRule(projectId, { ruleId: answer.ruleId, resource: host });
+        } else {
+          // "Covered": a rule already allows it. It may be one this call's earlier, unanswered
+          // attempt made, so the VM's rules are read again: a new rule for exactly this host that
+          // was not there before this apply is ours. Anything else (the kit's rule, the owner's
+          // own, a wildcard) is not touched.
+          const again = await ops.rules(name);
+          if (!again.ok) {
+            logger.log('warn', 'project policy: rules not read', {
+              projectId,
+              failure: again.failure,
+            });
+            return failed(projectId, POLICY_UNREADABLE);
+          }
+          const known = new Set(applyState.listRules(projectId).map((r) => r.ruleId));
+          const fresh = untrackedFor(sandboxAllows(again.value, name), host, known).filter(
+            (r) => !present.has(r.id),
+          );
+          for (const found of fresh) {
+            applyState.addRule(projectId, { ruleId: found.id, resource: host });
+          }
         }
+        applyState.removePending(projectId, host);
+      }
+      if (applyState.listPending(projectId).length > 0) {
+        return failed(projectId, `${POLICY_FAILED_PREFIX}A network rule could not be confirmed.`);
       }
       applyState.setApplied(projectId, sha256);
       return { kind: 'applied', sha256 };
     } catch (error) {
       logger.log('warn', 'project policy: apply failed', { projectId, ...errorFields(error) });
       try {
-        return failed(projectId, `${POLICY_FAILED_PREFIX}An internal error stopped it.`, enforced);
+        return failed(projectId, POLICY_INTERNAL);
       } catch {
-        return {
-          kind: 'failed',
-          sentence: `${POLICY_FAILED_PREFIX}An internal error stopped it.`,
-          refuse: enforced,
-        };
+        return { kind: 'failed', sentence: POLICY_INTERNAL };
       }
     }
   }
@@ -190,17 +259,35 @@ export function createPolicyEnforcer(deps: PolicyEnforcerDeps): PolicyEnforcer {
   async function mode(): Promise<GlobalMode> {
     try {
       const listed = await deps.sbx.policyRules();
-      if (!listed.ok) return 'unknown';
-      return isGlobalDenyAll(listed.value) ? 'deny-all' : 'other';
+      return listed.ok ? sbxGlobalMode(listed.value) : 'unknown';
     } catch (error) {
       logger.log('warn', 'project policy: mode not read', errorFields(error));
       return 'unknown';
     }
   }
 
+  async function holds(projectId: string, binding: PolicyBinding): Promise<boolean> {
+    try {
+      if (binding.kind === 'unenforced') return (await mode()) === 'other';
+      const saved = deps.policies.get(projectId)?.sha256 ?? policySha256(DEFAULT_PROJECT_POLICY);
+      // `appliedSha256` is set only by a successful apply, and a failed one clears it, so it also
+      // says that nothing has failed since.
+      return (
+        saved === binding.sha256 && applyState.get(projectId)?.appliedSha256 === binding.sha256
+      );
+    } catch (error) {
+      logger.log('warn', 'project policy: launch check failed', {
+        projectId,
+        ...errorFields(error),
+      });
+      return false;
+    }
+  }
+
   return {
     apply,
     mode,
+    holds,
     forget: (projectId) => applyState.clear(projectId),
   };
 }
