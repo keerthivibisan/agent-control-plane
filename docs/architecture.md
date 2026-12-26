@@ -302,7 +302,25 @@ flowchart LR
   Conversation tab. Once a routed fix of a tester's failure is merged, `nextStage` runs that tester
   again (`EngineFix.retestNodeId`; a When arrow's `retest: false` switches it off), and the
   retest's own failures keep the fix's lineage and rounds (ADR-0038 §4, amended 2026-11-14).
-- Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop".
+- **The run map (ADR-0040, RM series)** [implemented on `feature/workflow/run-map`]. The lead's
+  "Your workflow" and `view_workflow` are now its playbook (`workflowPlaybook`/`renderPlaybook`,
+  core): numbered stages in run order, each failure under its stage, then the agents; the editor's
+  "Lead's playbook" panel shows the same text (it replaces "Flow in words"). Tidy layout puts blocks
+  in stage columns (`layout.ts` `columnOf`); `routing.ts` plans on the canvas turned on its side, so
+  columns route as rows did, spreads the links meeting one side of a block into bundles and sends a
+  link that skips columns round below them. Links are coloured by family (one `EDGE_LOOK` for the
+  editor and the live graph) and every Agent block shows its "When to use" (`whenToUse`).
+- **Blocks by ticket type (ADR-0039, TT series)** [implemented on `feature/workflow/ticket-types`].
+  An Agent block may run only for some ticket types (`ticketTypes`). The ticket start runs
+  `specialiseForTicket` (core, pure) on the project's graph for the ticket's type before it
+  validates and compiles, and snapshots that graph, so the engine and the live graph see only the
+  blocks that run (skipped chain steps are stepped over; researchers and change reviewers left
+  without a role go too; without planners the plan path runs through the lead). The blocks that
+  stay lose their `ticketTypes`, so the snapshot validates and recompiles on its own (at the start
+  and after a restart). The validator refuses a graph a skipped-for type cannot run
+  (`ticket-type-breaks-workflow`).
+- Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop", "Behaviour-driven (BDD)"
+  (version 3 only: analyst and scenario tests for feature tickets, tester for every type).
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps
   onto the nearest block that accepts it, or is made by clicking a connector and then a block, or
   with "Link to…" in the block's panel or menu. Every one of these, and moving a link's end, asks

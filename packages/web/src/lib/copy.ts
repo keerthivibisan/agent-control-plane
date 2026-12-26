@@ -4120,6 +4120,9 @@ export const WORKFLOW_GRAPH_COPY = {
   readOnly: 'Read-only',
   ownCopy: 'Own copy',
   model: 'Model',
+  /** ADR-0039: a block that runs only for some ticket types, e.g. "Feature only". */
+  runsForChip: (words: readonly string[]) => `${words.join(', ')} only`,
+  runsForChipTip: 'Runs only for these ticket types; other tickets run the workflow without it.',
   projectModel: 'Project default',
   projectModelNamed: (model: string) => `${model} (default)`,
   fileModel: (model: string) => `${model} (agent file)`,
@@ -4239,12 +4242,21 @@ export const WORKFLOW_GRAPH_COPY = {
       'Ticket and run settings can only make this block more careful, never less. A block set to Full auto keeps the sandbox for its commands even then.',
     readOnlyMode:
       'This block never changes a file, so it never asks for approvals: it has no approval mode.',
-    description: 'What this helper is for',
-    descriptionHint: 'The lead and the planner read this when they hand out the plan’s steps.',
+    description: 'When to use',
+    descriptionHint:
+      'The lead and the planner read this when they pick a helper for a plan step, e.g. "UI changes and their tests".',
+    /** ADR-0040: a block that starts on its own; `trigger` is what starts it. */
+    descriptionHintAuto: (trigger: string) =>
+      `This block starts on its own: ${trigger}. Add when it matters most; the lead reads it.`,
+    descriptionHintNoRole: 'once its arrows give it a role',
     maxInstances: 'Helpers of this block at once',
     maxInstancesHint: (limit: number) =>
       `The project’s helper limit (${formatCount(limit)}) still applies on top.`,
     maxInstancesValue: (n: number) => countOf(n, 'helper', 'helpers'),
+    runsFor: 'Runs for',
+    runsForHint:
+      'The ticket types this block runs for. A ticket of another type runs the workflow without it; every type must still leave a workflow that works.',
+    runsForLast: 'A block runs for at least one ticket type.',
     canStartHelpers: 'May start its own helpers',
     canStartHelpersHint:
       'Helpers from this block may start helpers of their own, within the project’s helper depth.',
@@ -4312,6 +4324,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'todays-setup': 'A reviewer checks, the lead decides.',
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
+      bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
