@@ -588,9 +588,11 @@ runs as before.
     not `acp-p-*`.
   - **Detecting it.** On every apply, ACP reads `sbx policy ls <vm> --json` and looks at the rules
     with `scope: "global"` only: deny-all means a global network deny of `**` and no global
-    network allow. (Written against the documented shape and the `balanced` listing; confirm it
-    against a real `init deny-all` before relying on it.) The VM's own rules, the Claude kit's
-    among them, never count.
+    network allow. A global network **allow** is the one positive sign of "not deny-all"; global
+    network rules that show neither (no `**` deny and no allow) are a shape this code does not
+    know, and are treated as uncertain, not as "not enforced". (Written against the documented
+    shape and the `balanced` listing; confirm it against a real `init deny-all` before relying on
+    it.) The VM's own rules, the Claude kit's among them, never count.
   - **Enforced** (global deny-all): applying makes the VM's allow rules for the project equal its
     saved allowlist: one TCP rule per host (`sbx policy allow network --sandbox <vm> --protocol
 tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox <vm> --id`).
@@ -604,18 +606,34 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
     (the run's `prepare`: the agent's folder is not even prepared first), and on every `PUT`. All
     of it under the machine-wide lock of VM switching, so a rule is never changed behind a
     create, start or stop, or a launch. Reading the global policy for `GET` needs no lock.
-  - **Fail closed.** When the global policy is deny-all and the VM's rules cannot be made to
-    match (sbx not answering, a rule not added or removed), the agent is **not started**:
-    `vm-unavailable`, "The project's network policy could not be applied: <reason>." The same when
-    a policy that was applied can no longer be read. A failed apply after a create, start or
-    `PUT` does not fail that action; the VM stays as tight as the global policy, and the next
-    agent start applies again and is refused if it still fails.
-  - **Not enforced** (the global policy is anything else): nothing is added or removed, the state
-    is `unenforced` with "The machine's sbx network policy is not deny-all, so this allowlist
-    cannot be enforced. Run `sbx policy reset` and `sbx policy init deny-all`.", and agents are
-    **not** refused: the page warns the owner. The VM's network is then whatever the global policy
-    allows. If the global policy cannot be read at all and was never seen to be deny-all, the
-    state is `failed` ("…could not be read…") and agents are not refused either.
+  - **Fail closed, in every uncertain case.** The agent is **not started** (`vm-unavailable`,
+    "The project's network policy could not be applied: <reason>.") when the VM's rules cannot be
+    made to match (sbx not answering, a rule not added or removed), when the rule list cannot be
+    read (an error, a timeout), when the global rules have a shape this code does not know, when a
+    rule addition has no known outcome, and on any unexpected exception, whether or not the
+    project was ever seen enforced. A failed apply after a create, start or `PUT` does not fail
+    that action; the VM stays as tight as the global policy, and the next agent start applies
+    again and is refused if it still fails.
+  - **Rule journal.** A rule addition is written to `project_policy_pending` (migration 0022)
+    before `sbx` is called. If the answer is lost (a timeout, a server stop), the next apply
+    lists the VM's rules and adopts an untracked rule only when it matches a journal row for the
+    same project and host, so a created rule is never forgotten, and one the owner added by hand
+    is never taken over. Until every journal row is resolved the policy is not `applied`.
+    `project_policy_apply.enforced_since` keeps the history that the project was enforced; a
+    failure never clears it.
+  - **Not enforced** (the rules positively show a global network allow, so the global policy is
+    not deny-all): nothing is added or removed, the state is `unenforced` with "The machine's sbx
+    network policy is not deny-all, so this allowlist cannot be enforced. Run `sbx policy reset`
+    and `sbx policy init deny-all`.", and agents are **not** refused: the page warns the owner.
+    The VM's network is then whatever the global policy allows. This is the only case in which an
+    agent starts without the policy applied.
+  - **A prepared launch is checked again.** `prepare` binds the agent to the policy hash that was
+    applied (or to the positive `unenforced`). The exec gateway asks, under its launch lock and
+    right before it spawns the agent, whether the saved policy still has that hash, the apply
+    record still names it with no failure since (for `unenforced`: the global policy, read again,
+    is still not deny-all). A `PUT`, a failed apply or a switched global policy refuses the launch
+    ("…changed, or could not be confirmed, before the agent started…"); the agent is prepared
+    again on its next turn.
   - **Runs record the policy.** `orchestration_runs.policy_sha256` (migration 0021) holds the
     SHA-256 of the saved policy the run's first agent started under in its VM, written once, and
     only when the policy was applied (the VM's rules matched it). It is empty for a run on the
