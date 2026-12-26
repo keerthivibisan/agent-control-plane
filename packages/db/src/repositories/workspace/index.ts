@@ -12,6 +12,7 @@ import {
   createProjectExecutionRepository,
   type ProjectExecutionRepository,
 } from './project-execution.js';
+import { createProjectVmRepository, type ProjectVmRepository } from './project-vm.js';
 import { createProjectSetupRepository, type ProjectSetupRepository } from './project-setup.js';
 import { createTicketsRepository, type TicketsRepository } from './tickets.js';
 
@@ -20,6 +21,8 @@ export interface WorkspaceRepositories {
   projectSetup: ProjectSetupRepository;
   /** ADR-0041 (migration 0017): where setup steps and checks run; the owner's setting only. */
   projectExecution: ProjectExecutionRepository;
+  /** ADR-0043 (migration 0018): a project's Docker Sandboxes VM, as the owner asked for it. */
+  projectVm: ProjectVmRepository;
   tickets: TicketsRepository;
   plans: TicketPlansRepository;
   /** ADR-0037 §4 (migration 0016): several planners' plan options. */
@@ -43,6 +46,7 @@ export function createWorkspaceRepositories(
   return {
     projectSetup: createProjectSetupRepository(ctx),
     projectExecution: createProjectExecutionRepository(ctx),
+    projectVm: createProjectVmRepository(ctx),
     tickets: createTicketsRepository(ctx),
     plans: createTicketPlansRepository(ctx),
     planOptions: createTicketPlanOptionsRepository(ctx),
@@ -54,6 +58,8 @@ export function createWorkspaceRepositories(
 
 export type { ProjectSetupInput, ProjectSetupRepository } from './project-setup.js';
 export type { ProjectExecutionRepository, StoredExecutionSettings } from './project-execution.js';
+export { MAX_PROJECT_VM_ERROR_LENGTH } from './project-vm.js';
+export type { ProjectVmInsertInput, ProjectVmRecord, ProjectVmRepository } from './project-vm.js';
 export type {
   TicketInsertInput,
   TicketListOptions,

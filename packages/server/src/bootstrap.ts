@@ -47,6 +47,8 @@ import {
 } from './harness/index.js';
 import { createCodeHostService, type CliRunner } from './code-host/index.js';
 import { createGitRunner, createWorkspaceManager, type GitRunner } from './workspace/index.js';
+import { createSbxClient } from './vm/sbx-client.js';
+import { createProjectVmService } from './vm/project-vm-service.js';
 
 /** The demo projects live only in the separate demo database (AGENTS.md §3.9). */
 const DEMO_PROJECTS = [
@@ -388,6 +390,20 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger,
   });
 
+  // ADR-0043 (proposed): one Docker Sandboxes VM per project. `sbx` runs only on the owner's
+  // action, on removing a project, and in the reconcile after start. In demo mode there is no
+  // service at all: no VM routes, no removal step, no reconcile, so demo data never makes a VM.
+  const projectVm =
+    config.mode === 'demo'
+      ? undefined
+      : createProjectVmService({
+          repo: workspaceRepos.projectVm,
+          projects: repos.projects,
+          sbx: createSbxClient({ logger }),
+          dataDir: config.dataDir,
+          logger,
+          now,
+        });
   // ADR-0036: removing a project from ACP (its records and ACP's own folders, never the repo).
   const projectRemoval = createProjectRemovalService({
     db,
@@ -396,6 +412,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     checks,
     assistant,
     codeMap,
+    ...(projectVm !== undefined && { projectVm }),
     dataDir: config.dataDir,
     logger,
     publish: (n) => notifier.publish(n),
@@ -424,6 +441,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     agents: { agents, projectOf: (projectId) => repos.projects.getById(projectId) },
     ...(controlService.enabled && { assistant }),
     projectRemoval,
+    ...(projectVm !== undefined && { projectVm }),
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();
@@ -460,6 +478,12 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     throw error;
   }
   scheduler.start();
+  if (projectVm !== undefined) {
+    // ADR-0043 §5: project VMs a crash or a failed removal left behind. Not awaited: sbx may be slow.
+    projectVm.reconcile().catch((error: unknown) => {
+      logger.log('warn', 'project vm reconcile failed', errorFields(error));
+    });
+  }
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : config.port;
   logger.log('info', 'server listening', { host: config.host, port, mode: config.mode });

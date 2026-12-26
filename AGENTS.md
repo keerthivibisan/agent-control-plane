@@ -41,6 +41,14 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
   When arrows routing tests, checks, review, harness and conflict failures to a helper, the lead or
   the code's author, and the workflow described to the lead in words. Plan and status:
   [docs/failure-routing/](docs/failure-routing/README.md).
+- **Workflows by ticket type (TT series, ADR-0039 accepted 2026-11-15):** done 2026-11-15 on
+  `feature/workflow/ticket-types`. Agent blocks that run only for some ticket types, runs that
+  follow their ticket's type, and a behaviour-driven (BDD) template. Plan and status:
+  [docs/ticket-types/](docs/ticket-types/README.md).
+- **The run map (RM series, ADR-0040 accepted 2026-11-15):** done 2026-11-15 on
+  `feature/workflow/run-map`. The lead's playbook (the workflow in run order, in the lead's brief
+  and beside the canvas), stage columns on the canvas, link colours by family and "When to use" on
+  every block. Plan and status: [docs/run-map/](docs/run-map/README.md).
 - **How it was built:** mostly by coding agents under these rules. The plans of earlier series are
   in [docs/history/](docs/history/README.md), kept for provenance; they are not instructions.
 - **Out of scope until their phase starts** ([docs/roadmap.md](docs/roadmap.md)):
@@ -114,7 +122,8 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
        the verification route permits it. Off by default; never for an agent's own request.
    - The server binds `127.0.0.1`.
    - No shell execution from any input. Managed runs follow ADR-0013: only `git`, the SDK-spawned
-     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025) and the project's own harness setup steps and checks (ADR-0017,
+     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025), `sbx` for project
+     VMs (ADR-0043, proposed) and the project's own harness setup steps and checks (ADR-0017,
      ADR-0027), as argument arrays; no text ever reaches a shell.
 9. **Demo data stays demo.** The demo adapter runs in tests or `ACP_MODE=demo` only, against a
    separate database file. Never seed the live database.

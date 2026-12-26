@@ -9,6 +9,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The run map** (ADR-0040). The Workflow canvas reads left to right in run order: Tidy layout
+  puts each block in its numbered stage column, links are coloured by family (work, review, rework,
+  When, research and tests) with larger arrowheads, and pointing at a block or link lights its
+  links with their direction. Every block shows when it is used ("When to use", or what starts
+  it). The "Lead's playbook" below the canvas replaces Flow in words: the workflow step by step,
+  exactly what the lead reads in its brief.
+- **Workflows by ticket type and a BDD template** (ADR-0039). An Agent block can run only for
+  some ticket types ("Runs for" in its settings, shown as a chip such as "Feature only"); a
+  ticket's run uses only the blocks its type runs, and the editor refuses a workflow that a ticket
+  type could not run. New template "Behaviour-driven (BDD)": for a feature ticket a behaviour
+  analyst writes the scenarios first, then scenario tests and the code are written at the same
+  time and a tester runs everything together; bug and other tickets skip the analysis and the
+  scenario tests.
+- **Workflow canvas** labels never cover each other, and a link leaving a block never runs over
+  one arriving at the same spot.
 - **Attach files in the New ticket dialog**: a browse and drag-and-drop control. The files are
   uploaded to the ticket after it is created; the allowed types and limits are unchanged
   (ADR-0026).
@@ -72,6 +87,10 @@ and delivery. This release includes a database migration; back up before upgradi
   any skipped, unavailable, failed or stale verification.
 - Helpers report an outcome (completed, no change, blocked) that reaches the lead; repeated
   no-change attempts are bounded.
+- **`./start.sh --restart`** stops a copy of this app already running on ports 7420 and 5173
+  (SIGTERM, waits up to about 10 seconds; only processes that belong to this repository) before
+  starting. Without it, the script stops with a message naming the port and PID. `-h` and `--help`
+  print the usage.
 
 ### Fixed
 
