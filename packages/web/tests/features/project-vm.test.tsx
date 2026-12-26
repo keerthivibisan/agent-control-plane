@@ -546,9 +546,14 @@ describe('Network allowlist', () => {
       'failed',
       'The project’s network policy could not be applied: sbx did not answer.',
       'The VM did not take the allowlist.',
-      /the VM did not take it, so it is not enforced/,
+      /the VM did not take it, so it is not enforced and agents of this project will not start/,
     ],
-    ['unenforced', UNENFORCED, 'Saved, but not enforced.', /saved, but it is not enforced/],
+    [
+      'unenforced',
+      UNENFORCED,
+      'Saved, but not enforced.',
+      /saved, but it is not enforced.*Agents still start/,
+    ],
   ] as const)(
     'shows the %s apply state without claiming enforcement',
     async (state, lastError, pill, intro) => {
@@ -596,6 +601,59 @@ describe('Network allowlist', () => {
       .map((c) => c.textContent);
     expect(commands).toEqual(['sbx policy reset', 'sbx policy init deny-all']);
   });
+
+  it('failed: agents are refused, and an unchanged list can be saved again to retry', async () => {
+    const ambiguous =
+      "The project's network policy could not be applied: An earlier attempt to add a network rule has an unknown outcome, so no rule was adopted or removed. Save the project's policy again to clear it.";
+    const world: World = {
+      vm: vm(),
+      policy: policy(['github.com:443'], { applied: { state: 'failed', lastError: ambiguous } }),
+    };
+    const s = server(world, {
+      [`PUT ${POLICY}`]: (body: unknown) => {
+        const next = (body as { policy: ProjectPolicyDto['policy'] }).policy;
+        world.policy = policy(next.egress.allowHosts, { updatedAt: '2026-12-26T10:00:00.000Z' });
+        return jsonResponse(200, world.policy);
+      },
+    });
+    renderCard(s);
+    const box = await screen.findByTestId('allowlist');
+    expect(within(box).getByTestId('allowlist-apply-error').textContent).toBe(ambiguous);
+    expect(within(box).getByTestId('allowlist-failed-help').textContent).toMatch(
+      /not started.*Save again/,
+    );
+    // Nothing was edited, yet the owner can save: that is the retry.
+    const again = within(box).getByRole<HTMLButtonElement>('button', { name: 'Save again' });
+    expect(again.disabled).toBe(false);
+    fireEvent.click(again);
+    expect((await screen.findByRole('status')).textContent).toContain('Saved');
+    expect(mutations(s)).toEqual([
+      {
+        method: 'PUT',
+        path: POLICY,
+        body: {
+          policy: { version: 1, egress: { allowHosts: ['github.com:443'] } },
+          expectedSha256: HASH_A,
+        },
+      },
+    ]);
+  });
+
+  it.each(['applied', 'pending', 'no-vm', 'unenforced'] as const)(
+    'in the %s state an unchanged list cannot be saved (nothing to retry)',
+    async (state) => {
+      const s = server({
+        vm: vm(),
+        policy: policy(['github.com:443'], { applied: { state, lastError: null } }),
+      });
+      renderCard(s);
+      const box = await screen.findByTestId('allowlist');
+      expect(
+        within(box).getByRole<HTMLButtonElement>('button', { name: 'Save allowlist' }).disabled,
+      ).toBe(true);
+      expect(within(box).queryByTestId('allowlist-failed-help')).toBeNull();
+    },
+  );
 
   it('says there are no hosts when the list is empty, and promises the model hosts only once applied', async () => {
     const s = server({ vm: vm(), policy: policy([]) });

@@ -146,6 +146,9 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
   const widening = save.error?.kind === 'http' && save.error.code === 'policy_widening_during_run';
   const state = policy.applied.state;
   const explained = state === 'unenforced' || state === 'failed';
+  // A failed apply refuses every agent start, and saving is the owner's retry (and what clears a
+  // rule whose outcome was unknown), so an unchanged list can be saved again.
+  const retry = state === 'failed';
   return (
     <div className="flex flex-col gap-3" data-testid="allowlist">
       <div>
@@ -172,6 +175,11 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
         <p role="alert" className={alertClass} data-testid="allowlist-apply-error">
           <AlertIcon size={16} className="mt-0.5 shrink-0" />
           <span className="min-w-0">{policy.applied.lastError}</span>
+        </p>
+      ) : null}
+      {state === 'failed' ? (
+        <p className="text-dim" data-testid="allowlist-failed-help">
+          {A.failedHelp}
         </p>
       ) : null}
       {state === 'unenforced' ? (
@@ -277,8 +285,12 @@ function AllowlistEditor({ projectId, policy }: { projectId: string; policy: Pro
         <ActionError error={save.error} message={A.saveFailed} />
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="primary" disabled={!dirty || save.pending} onClick={() => void submit()}>
-          {save.pending ? A.saving : A.save}
+        <Button
+          variant="primary"
+          disabled={(!dirty && !retry) || save.pending}
+          onClick={() => void submit()}
+        >
+          {save.pending ? A.saving : dirty || !retry ? A.save : A.saveAgain}
         </Button>
         {dirty ? (
           <>

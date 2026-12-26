@@ -4835,7 +4835,7 @@ export const PROJECT_VM_COPY = {
     'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and once it exists, every agent of this project runs in it.',
   /** Shown with the Create explanation only when the server has the policy routes. */
   networkNote:
-    'The network allowlist below is saved with the project. It limits the VM’s network only while this computer’s Docker Sandboxes network policy is deny-all; until then the VM can reach whatever that policy allows.',
+    'The network allowlist below is saved with the project. It limits the VM’s network only while this computer’s Docker Sandboxes network policy is deny-all; until then the VM can reach whatever that policy allows. If the list cannot be applied or checked, agents of this project do not start.',
   host: {
     headline: 'On this computer',
     text: 'This project has no VM, so its agents run on this computer.',
@@ -4906,13 +4906,18 @@ export const PROJECT_VM_COPY = {
       applied:
         'ACP added an allow rule to the VM for each of these hosts. Besides them, the VM can reach the model and sign-in hosts Claude needs, the few hosts Docker Sandboxes allows every VM (such as its package mirrors), and any rule added to this VM outside ACP.',
       unenforced:
-        'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows.',
+        'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows. Agents still start.',
       pending:
         'This list is saved, but it is not enforced yet. It is added to the VM when the VM is created or started, and before an agent starts.',
-      failed: 'This list is saved, but the VM did not take it, so it is not enforced.',
+      failed:
+        'This list is saved, but the VM did not take it, so it is not enforced and agents of this project will not start until it is.',
       'no-vm':
         'This list is saved, but it is not enforced: this project has no VM yet. It is added when a VM is created, and only if this computer’s Docker Sandboxes network policy is deny-all.',
     },
+    /** The `failed` state refuses every agent start; saving again is the owner's way to retry. */
+    failedHelp:
+      'Agents of this project are not started while this is so. Save again to try once more; if the message says an earlier attempt has an unknown outcome, saving again is also what clears it.',
+    saveAgain: 'Save again',
     commandsIntro: 'To enforce it, run these two commands in a terminal on this computer:',
     commands: ['sbx policy reset', 'sbx policy init deny-all'],
     unavailable: 'This version of the app has no network allowlist to edit yet.',

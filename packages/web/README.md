@@ -69,7 +69,10 @@ main-check runs, so a create survives leaving the page; while an action runs, or
 allowlist (`GET` and `PUT …/policy`), checking each host with core's `EgressHostSchema`; a 404 from
 a server without those routes hides it with a note. It says the VM can reach only the listed
 hosts only while the state is `applied`; otherwise it says the list is saved and not enforced
-(`unenforced` shows the server's sentence and the two `sbx policy` commands). A save sends the
+(`unenforced` shows the server's sentence and the two `sbx policy` commands, and says agents still
+start). In `failed` agents of the project are refused, so the page says so and offers "Save again"
+even for an unchanged list: a save is the retry, and what clears a rule whose outcome was unknown
+(ADR-0043 §7). A save sends the
 hash the draft is based on; a stored policy that changes under a draft with edits is never
 applied over it (Reload or Keep editing), and a `409 policy_changed` shows the server's stored
 policy. `AgentTree` marks an agent whose `runsIn` is
