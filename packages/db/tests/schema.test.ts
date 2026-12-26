@@ -72,7 +72,11 @@ const PROJECT_VM_TABLES = ['project_vm'];
 const PROJECT_POLICY_TABLES = ['project_policy'];
 
 /** Added by 0021 (ADR-0043 §6: holding a project's VM to its policy). */
-const POLICY_APPLY_TABLES = ['project_policy_apply', 'project_policy_rule'];
+const POLICY_APPLY_TABLES = [
+  'project_policy_apply',
+  'project_policy_rule',
+  'project_policy_pending',
+];
 
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;

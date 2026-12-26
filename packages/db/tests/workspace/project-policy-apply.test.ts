@@ -133,7 +133,8 @@ describe('policy apply state (ADR-0043 §6, migration 0021)', () => {
     const put = (sha: string | null, error: string | null) =>
       s.db.connection
         .prepare(
-          `INSERT OR REPLACE INTO project_policy_apply VALUES (?, ?, ?, '2026-10-13T12:00:00.000Z')`,
+          `INSERT OR REPLACE INTO project_policy_apply (project_id, applied_sha256, last_error, updated_at)
+           VALUES (?, ?, ?, '2026-10-13T12:00:00.000Z')`,
         )
         .run(s.projectId, sha, error);
     put(SHA, null);
@@ -204,6 +205,7 @@ describe('migration 0021 (ADR-0043 §6, §7)', () => {
         'applied_sha256',
         'last_error',
         'updated_at',
+        'enforced_since',
       ]);
       expect(names('project_policy_rule')).toEqual(['project_id', 'rule_id', 'resource']);
       expect(names('orchestration_runs')).toContain('policy_sha256');
@@ -246,6 +248,118 @@ describe('migration 0021 (ADR-0043 §6, §7)', () => {
       expect(ws.projectPolicyApply.get('p1')?.appliedSha256).toBe(SHA);
     } finally {
       db.close();
+    }
+  });
+});
+
+describe('enforcement history and the rule journal (ADR-0043 §7, migration 0022)', () => {
+  it('records when the project was first enforced, once, and a failure never clears it', () => {
+    const s = setupWorkspace();
+    const apply = s.ws.projectPolicyApply;
+    expect(apply.get(s.projectId)).toBeUndefined();
+    apply.markEnforced(s.projectId);
+    const first = apply.get(s.projectId);
+    expect(first).toMatchObject({ appliedSha256: null, lastError: null });
+    expect(first?.enforcedSince).not.toBeNull();
+    apply.setApplied(s.projectId, SHA);
+    apply.setFailed(s.projectId, 'sbx did not answer in time.');
+    expect(apply.get(s.projectId)).toMatchObject({
+      appliedSha256: null,
+      lastError: 'sbx did not answer in time.',
+      enforcedSince: first?.enforcedSince,
+    });
+    // Marked again later: the first time stays.
+    apply.markEnforced(s.projectId);
+    expect(apply.get(s.projectId)?.enforcedSince).toBe(first?.enforcedSince);
+    // A success keeps it too.
+    apply.setApplied(s.projectId, SHA);
+    expect(apply.get(s.projectId)?.enforcedSince).toBe(first?.enforcedSince);
+  });
+
+  it('is not set by applying or failing alone, and "not applied" ends it', () => {
+    const s = setupWorkspace();
+    const apply = s.ws.projectPolicyApply;
+    apply.setFailed(s.projectId, 'sbx did not answer in time.');
+    expect(apply.get(s.projectId)?.enforcedSince).toBeNull();
+    apply.markEnforced(s.projectId);
+    expect(apply.get(s.projectId)?.enforcedSince).not.toBeNull();
+    apply.setNotApplied(s.projectId);
+    expect(apply.get(s.projectId)).toBeUndefined();
+  });
+
+  it('journals pending rule additions, one row per resource, oldest first', () => {
+    const s = setupWorkspace();
+    const apply = s.ws.projectPolicyApply;
+    expect(apply.listPending(s.projectId)).toEqual([]);
+    apply.addPending(s.projectId, 'b.example.org:443');
+    apply.addPending(s.projectId, 'c.example.org');
+    apply.addPending(s.projectId, 'a.example.org');
+    apply.addPending(s.projectId, 'a.example.org');
+    expect(apply.listPending(s.projectId)).toEqual([
+      'b.example.org:443',
+      'c.example.org',
+      'a.example.org',
+    ]);
+    expect(apply.removePending(s.projectId, 'a.example.org')).toBe(true);
+    expect(apply.removePending(s.projectId, 'a.example.org')).toBe(false);
+    expect(apply.listPending(s.projectId)).toEqual(['b.example.org:443', 'c.example.org']);
+    expect(thrown(() => apply.addPending(s.projectId, ''))).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(thrown(() => apply.addPending('no-such-project', 'a.example.org'))).toMatchObject({
+      code: 'not_found',
+    });
+  });
+
+  it('clear forgets the journal and the history of that project only; the project removes them', () => {
+    const s = setupWorkspace();
+    const other = s.repos.projects.insert({ name: 'api', rootPath: '/home/user/api' }).id;
+    const apply = s.ws.projectPolicyApply;
+    for (const id of [s.projectId, other]) {
+      apply.markEnforced(id);
+      apply.addPending(id, 'a.example.org');
+    }
+    apply.clear(s.projectId);
+    expect(apply.get(s.projectId)).toBeUndefined();
+    expect(apply.listPending(s.projectId)).toEqual([]);
+    expect(apply.listPending(other)).toEqual(['a.example.org']);
+    expect(apply.get(other)?.enforcedSince).not.toBeNull();
+    s.db.connection.prepare('DELETE FROM projects WHERE id = ?').run(other);
+    expect(count(s.db, 'project_policy_pending')).toBe(0);
+  });
+
+  it('migration 0022 ships, adds the column and the table, and upgrades a 0021 database', () => {
+    expect(loadMigrations(DEFAULT_MIGRATIONS_DIR).find((m) => m.version === 22)).toMatchObject({
+      name: 'project_policy_enforcement',
+    });
+    const dir = tempDir();
+    const old = join(dir, 'old-migrations');
+    mkdirSync(old);
+    for (const m of loadMigrations(DEFAULT_MIGRATIONS_DIR).filter((m) => m.version <= 21)) {
+      const name = `${String(m.version).padStart(4, '0')}_${m.name}.sql`;
+      copyFileSync(join(DEFAULT_MIGRATIONS_DIR, name), join(old, name));
+    }
+    const path = join(dir, 'old.sqlite');
+    const before = openDatabase(path, { migrationsDir: old });
+    before.connection
+      .prepare("INSERT INTO projects VALUES ('p9', 'old', '/home/user/old', ?, ?)")
+      .run('2026-10-13T12:00:00.000Z', '2026-10-13T12:00:00.000Z');
+    before.connection
+      .prepare(
+        `INSERT INTO project_policy_apply (project_id, applied_sha256, last_error, updated_at)
+         VALUES ('p9', ?, NULL, '2026-10-13T12:00:00.000Z')`,
+      )
+      .run(SHA);
+    before.close();
+    const after = openDatabase(path);
+    try {
+      expect(createWorkspaceRepositories(after).projectPolicyApply.get('p9')).toMatchObject({
+        appliedSha256: SHA,
+        enforcedSince: null,
+      });
+      expect(count(after, 'project_policy_pending')).toBe(0);
+    } finally {
+      after.close();
     }
   });
 });
