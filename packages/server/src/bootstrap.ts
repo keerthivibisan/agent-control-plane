@@ -348,6 +348,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const projectLeadRepos = createProjectLeadRepositories(db, { now });
   const sessions = createSessionScheduler({
     leadOn: () => projectLeadRepos.leads.anyEnabled(),
+    cap: config.maxSessions,
     logger,
   });
   const controlService = createControlService({

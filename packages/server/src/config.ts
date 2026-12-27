@@ -1,6 +1,11 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
+import {
+  MAX_CONFIGURED_SESSIONS,
+  MAX_MANAGED_SESSIONS,
+  MIN_CONFIGURED_SESSIONS,
+} from './control/session-scheduler.js';
 
 /** Runtime configuration (docs/development.md §5). Parsed once at startup; invalid values fail fast. */
 
@@ -37,10 +42,20 @@ const EnvSchema = z.object({
     )
     .default('codex'),
   // ADR-0034 CM-5: `off` keeps ticket runs from building or using a code map (measured runs).
+  // The most roots (runs, chats, lead turns) that run at once (ADR-0044 §9). A bad value stops
+  // start-up: a cap that silently fell back to the default would hide a typo.
+  ACP_MAX_SESSIONS: z.coerce
+    .number({ error: 'ACP_MAX_SESSIONS must be a number' })
+    .int('ACP_MAX_SESSIONS must be an integer')
+    .min(MIN_CONFIGURED_SESSIONS, `ACP_MAX_SESSIONS must be at least ${MIN_CONFIGURED_SESSIONS}`)
+    .max(MAX_CONFIGURED_SESSIONS, `ACP_MAX_SESSIONS must be at most ${MAX_CONFIGURED_SESSIONS}`)
+    .default(MAX_MANAGED_SESSIONS),
   ACP_CODE_MAP: z.enum(['on', 'off'], { error: 'ACP_CODE_MAP must be on or off' }).default('on'),
 });
 
 export interface ServerConfig {
+  /** The most runs, chats and lead turns that run at once (ADR-0044 §9). */
+  readonly maxSessions: number;
   /** The server only ever binds the loopback interface (AGENTS.md §3.8). */
   readonly host: '127.0.0.1';
   readonly port: number;
@@ -121,5 +136,6 @@ export function loadConfig(
     runTimeoutMs: e.ACP_RUN_TIMEOUT_MS,
     codexBin: e.ACP_CODEX_BIN,
     codeMap: e.ACP_CODE_MAP,
+    maxSessions: e.ACP_MAX_SESSIONS,
   };
 }

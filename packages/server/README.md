@@ -250,20 +250,23 @@ and only when the project VM service exists, so never in demo mode.
 
 ## The session scheduler (ADR-0044 §9)
 
-`control/session-scheduler.ts` counts and orders every managed session ACP starts: a run's agents,
-rework and follow-up turns (`control/service.ts`) and the project assistant's chats
-(`assistant/service.ts`). `bootstrap.ts` makes one and passes it to both.
+`control/session-scheduler.ts` counts and orders the managed sessions ACP starts. `bootstrap.ts`
+makes one and passes it to the control service and the assistant.
 
-- **The cap is `MAX_MANAGED_SESSIONS` (3).** One slot (`LEAD_RESERVED_SESSIONS`) is held back for a
-  standing lead's turn only while some project has its lead on (`leads.anyEnabled()`); otherwise
-  the whole cap is free. Nothing starts a lead turn yet, so this slot is held back for nothing.
-- **A launch with no free slot waits** in arrival order, `starting` to the engine, and starts when
-  a slot frees. A stop, Stop all or `close` ends the wait. A restart recovers it like a start that
+- **The cap gates roots only.** A root is a run's lead, a follow-up turn (`control/service.ts`), a
+  project assistant chat (`assistant/service.ts`) or, later, a standing lead's turn. A child (a
+  planner, researcher, helper, tester or reviewer) is admitted at once and counted for display, so
+  a tree of agents that wait for each other is never stranded by the cap.
+- **The cap is `MAX_MANAGED_SESSIONS` (3), or `ACP_MAX_SESSIONS`** (2 to 16; a bad value stops
+  start-up). One slot (`LEAD_RESERVED_SESSIONS`) is held back for a standing lead's turn only while
+  some project has its lead on (`leads.anyEnabled()`); otherwise the whole cap is free. Nothing
+  starts a lead turn yet, so this slot is held back for nothing.
+- **A root with no free slot waits** in arrival order, `starting` to the engine, and starts when a
+  slot frees. A stop, Stop all or `close` ends the wait. A restart recovers it like a start that
   never finished (`NEEDS_REVIEW`).
-- **A slot frees when the session's stop is confirmed**, so a VM agent that may still run keeps
-  counting (`releaseAndConfirm`, the assistant's `stopHold`).
-- **A change for projects without the lead:** a lead and three helpers are four sessions, so the
-  third helper waits for a slot. The engine's own limits are unchanged.
+- **A slot frees when the session has really ended**: its stream is over and, in a VM, its stop is
+  confirmed (`releaseAndConfirm`, the assistant's `endSlot` and `stopHold`).
+- **A chat has one launch.** Two first messages share it (`launching` in `assistant/service.ts`).
 
 ## Managed runs in short
 

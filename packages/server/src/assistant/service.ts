@@ -225,8 +225,12 @@ interface Session {
   vm?: AgentVmSpec | undefined;
   /** ADR-0043: set once the chat made its read checkout, which `finish` then removes. */
   checkedOut?: boolean | undefined;
-  /** ADR-0044 §8 step 3: the chat's session slot, from the first message until `finish`. */
+  /** ADR-0044 §8 step 3: the chat's session slot, from the first message until it has ended. */
   slot?: SessionSlot | undefined;
+  /** The one launch of this chat while it is starting; later first messages join it. */
+  launching?: Promise<void> | undefined;
+  /** The chat's event pump: settles when its stream has really ended (`endSlot` waits for it). */
+  pumping?: Promise<void> | undefined;
 }
 
 interface Channel {
@@ -407,13 +411,19 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     stopHold(s.id, hold);
   }
 
-  /** The chat's slot frees now, or when its agent is confirmed stopped (`stopHold`). */
+  /**
+   * The chat's slot frees when its agent has really ended: its stream is over (asking it to stop
+   * is not enough) and, in a VM, its stop is confirmed (`stopHold`).
+   */
   function endSlot(s: Session): void {
     const slot = s.slot;
     if (slot === undefined) return;
     s.slot = undefined;
-    if (unconfirmed.has(s.id)) slotsAwaitingStop.set(s.id, slot);
-    else slot.release();
+    // `pump` never rejects: it ends when the stream does, or when it failed.
+    void (s.pumping ?? Promise.resolve()).then(() => {
+      if (unconfirmed.has(s.id)) slotsAwaitingStop.set(s.id, slot);
+      else slot.release();
+    });
   }
 
   /** One attempt to stop a chat's agent and, once it is confirmed gone, drop its checkout. */
@@ -791,7 +801,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
     // ADR-0044 §8 step 3: the chat waits for a session slot, `starting`, behind older launches. Its
     // end (`finish`) cancels the wait.
-    const ticket = scheduler.acquire({ class: 'agent', key: s.id });
+    const ticket = scheduler.acquire({ class: 'root', key: s.id });
     const slot = ticket.slot ?? (await ticket.granted);
     if (slot === null || s.ending) {
       slot?.release();
@@ -815,7 +825,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       },
     });
     s.handle = handle;
-    void pump(s, handle);
+    s.pumping = pump(s, handle);
   }
 
   // ---------------------------------------------------------------- API
@@ -923,11 +933,13 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       const s = sessionOrThrow(projectId);
       const { text } = parse(AssistantMessageRequestSchema, body);
       touch(s);
-      if (s.handle === null) {
-        // The agent starts with the owner's first message, so an opened panel costs nothing.
+      if (s.handle === null && s.launching === undefined) {
+        // The agent starts with the owner's first message, so an opened panel costs nothing. One
+        // launch per chat: a message that arrives meanwhile joins it (below).
         setStatus(s, 'starting');
         try {
-          await launch(s, text);
+          s.launching = launch(s, text);
+          await s.launching;
         } catch (error) {
           logger.log('warn', 'assistant start failed', { projectId, ...errorFields(error) });
           if (error instanceof VmUnavailableError) {
@@ -937,8 +949,15 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
           }
           finish(s, 'failed', 'The assistant could not start.');
           throw new HttpError(409, 'assistant_failed', 'The assistant could not start');
+        } finally {
+          s.launching = undefined;
         }
       } else {
+        // Joins the launch under way: its own message is the first prompt, this one follows it.
+        if (s.launching !== undefined) await s.launching.catch(() => undefined);
+        if (s.ending || s.handle === null) {
+          throw new HttpError(409, 'assistant_ended', 'The assistant chat has ended');
+        }
         try {
           await s.handle.send(text);
         } catch (error) {

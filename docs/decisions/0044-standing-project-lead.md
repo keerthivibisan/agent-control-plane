@@ -158,7 +158,7 @@ step 4.
    2. The tables' transactions and crash recovery, with dispatch disabled. Done in the same pull
       request as step 1: the repositories claim, yield, interrupt and recover, and tests cover
       duplicate events, rollback, concurrent claims, restart and project removal.
-   3. One scheduler for all managed session launches, with the three-session cap and a reserved
+   3. One scheduler for all managed session launches, with the cap on roots and a reserved
       slot for the lead (§9). **Implemented**; the lead still starts nothing.
    4. Engine support for a yielded lead and for waking it, behind the opt-in.
    5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
@@ -167,36 +167,50 @@ step 4.
    Each later step is its own pull request. The owner accepted this ADR on 2026-12-24.
 
 9. **One scheduler for every managed session (step 3).**
-   - **The cap.** At most **three** managed sessions are starting, running or stopping at once on
-     the machine (`MAX_MANAGED_SESSIONS`, one constant, ADR-0043 §1). It counts a run's agents
-     (lead, planner, researcher, helpers, tester, reviewers), a rework turn, the lead's follow-up
-     turn (ADR-0020) and the project assistant's chat, for every project, with or without a VM,
-     and later a standing lead's turn. A launch counts from the moment the app starts the
-     session; a launch that has no slot waits.
-   - **Waiting, never dropping.** A launch with no slot waits in arrival order, shown to the engine
+   - **The rule.** The cap limits how many runs, chats and lead turns run at once; a running run's
+     agents are never held back. At most **three** such **roots** are starting, running or stopping
+     at once on the machine (`MAX_MANAGED_SESSIONS`, one constant, ADR-0043 §1; the owner can
+     change it, below). A root is a session that nothing else waits for and that starts a piece of
+     work: a run's lead, the lead's follow-up turn (ADR-0020), the project assistant's chat and a
+     standing lead's turn. Every other session of a run (planner, researcher, helper, tester,
+     reviewer, rework turn) is a **child**: it starts at once, whatever the roots hold, and is
+     counted for display only. The engine's own limits still bound the children (three live
+     helpers per run, the depth).
+   - **Why roots only.** A hard cap over sessions that wait for each other can always deadlock: a
+     lead with two parent helpers could fill three slots while the helpers' own children wait for a
+     slot only those helpers can free. The first version of this step counted every session and
+     tried a ceiling for the sessions that wait; a review found three ways it still stranded work
+     (the reserve switched on under running leads, parent helpers, a slot given away early). Gating
+     roots removes the cause: nothing a root waits for is ever behind the cap, so it cannot be
+     stranded by it. The price is that a run's helpers can use more memory than three sessions
+     while three runs go on; the cap bounds runs, and the helper limits bound each run.
+   - **Waiting, never dropping.** A root with no slot waits in arrival order, shown to the engine
      as `starting`, and starts when a slot frees. A stop, Stop all or a closing app ends the wait
      and the launch never starts. After a restart nothing waits: every agent that was waiting is
      recovered as one that was starting (`NEEDS_REVIEW`), nothing is relaunched (ADR-0013 §7). A
      failed or refused launch frees its slot at once.
-   - **A slot frees only when the stop is confirmed.** A session in a project VM keeps its slot
-     after its process ended until the VM runtime confirmed it gone (ADR-0043); an unconfirmed
-     stop keeps counting, and each sweep asks again.
-   - **The reserved slot.** `LEAD_RESERVED_SESSIONS` (one) of the three is held back for a
-     standing lead's turn **while some project has its lead switched on**; then everyone else
-     shares the other two. While no project has its lead on (the default), nothing is held back and
-     the whole cap is free for everyone. This was not decided by the owner; it is the smallest rule
-     that keeps projects without the lead as they were. The reserved slot is used only by a
-     standing lead's turn. Switching the lead on or off, or removing a project, takes effect at
-     once for waiting launches. In steps 1 to 3 no turn exists, so switching the lead on holds a
-     slot back for nothing yet.
-   - **No deadlock.** A session that waits for others (today's per-run lead, the follow-up turn) may
-     hold at most all but one of the open slots, so the helpers it waits for can always start.
-     A standing lead's turn is never held back by that rule.
-   - **What changes for projects without the lead.** Before this step nothing limited the number of
-     sessions. A lead with its three helpers is four sessions, so with the cap of three the third
-     helper waits for a free slot, and a third ticket running at the same time waits for its lead.
-     Nothing is dropped and the engine's own limits (three live helpers per run) are unchanged;
-     work simply starts later. The cap's value is one constant; raising it is a one-line change.
+   - **A slot frees only when the session has really ended.** A root keeps its slot after it was
+     asked to stop until its stream or process has ended. A session in a project VM keeps it until
+     the VM runtime confirmed it gone (ADR-0043); an unconfirmed stop keeps counting, and each
+     sweep asks again. This holds for the project assistant's chat too: ending a chat while its
+     agent still streams does not admit another root.
+   - **One launch per chat.** Two first messages of one assistant chat share one launch; the second
+     is sent to the agent when it has started, or is refused if the chat ended meanwhile.
+   - **The reserved slot.** `LEAD_RESERVED_SESSIONS` (one) of the roots' slots is held back for a
+     standing lead's turn **while some project has its lead switched on**; then the other roots
+     share the rest (two of three by default). While no project has its lead on (the default),
+     nothing is held back. This was not decided by the owner; it is the smallest rule that keeps
+     projects without the lead as they were. The reserved slot is used only by a standing lead's
+     turn. Switching the lead on or off, or removing a project, takes effect at once for waiting
+     roots. Switching it on never touches what already runs. In steps 1 to 3 no turn exists, so
+     switching the lead on holds a slot back for nothing yet.
+   - **`ACP_MAX_SESSIONS`.** The owner can set the cap: an integer from 2 to 16, default 3. A value
+     outside that range, or not a whole number, stops the app at start-up with a message naming
+     the variable. The cap must leave one slot that is not reserved, so 2 is the least.
+   - **What changes for projects without the lead.** Before this step nothing limited the number
+     of runs. With the cap of three, a fourth ticket running at the same time, or a fourth chat or
+     follow-up turn, waits for a free slot. Nothing is dropped, and a run that has started keeps
+     all its agents going; work simply starts later.
    - **Not a guarantee against a hostile guest.** The scheduler counts the sessions ACP starts; see
      Consequences.
 
@@ -236,8 +250,9 @@ step 4.
 - Events are never pruned in this step. They hold ids and keys only and are removed with their run,
   ticket or project, but a very long-lived project grows. A later step may prune handled events of
   finished runs.
-- The three-session guarantee covers sessions that ACP manages. With sudo in the VM and shared
-  provider access, the host cannot prove that a hostile guest started no other session (ADR-0043).
+- The cap covers the roots that ACP manages, and it does not bound a run's own agents beyond the
+  engine's helper limits. With sudo in the VM and shared provider access, the host cannot prove
+  that a hostile guest started no other session (ADR-0043).
 - Accepting this ADR needs the maintainer to reconcile it with ADR-0043 §8 (amended to point here)
   and with the safety rules of AGENTS.md §3 (the lead still never creates, switches, commits to,
   resets or pushes a branch, and never merges to a remote; only the owner's click does).

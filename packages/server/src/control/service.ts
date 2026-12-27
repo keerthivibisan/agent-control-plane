@@ -2308,7 +2308,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           void pumping.finally(() => pumps.delete(pumping));
         };
         const ticket = sessions.acquire({
-          class: 'control',
+          class: 'root',
           key: followUpKey(live),
           group: runId,
         });
@@ -3101,16 +3101,16 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   }
 
   /**
-   * ADR-0044 §8 step 3: the agent starts when the machine has a session slot for it. At once when
-   * one is free; else it waits, `starting`, behind older launches, and starts when a slot frees. A
-   * stop, a cancelled run or a closing app ends the wait (`sessions.cancel`); a launch is never
-   * dropped otherwise. The VM and the folders were prepared before this, and stay held while it
+   * ADR-0044 §8 step 3 and §9: only a run's lead is a root that may wait for a slot, `starting`,
+   * behind older launches; every other agent of a run is a child and is admitted at once, so a
+   * running run is never held back by the cap. A stop, a cancelled run or a closing app ends a
+   * wait (`sessions.cancel`); a launch is never dropped otherwise. The VM and the folders were prepared before this, and stay held while it
    * waits, so a waiting launch is also an agent in use of its VM.
    */
   function admit(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
     const { agentRunId } = input;
     const ticket = sessions.acquire({
-      class: input.kind === 'lead' ? 'control' : 'agent',
+      class: input.kind === 'lead' ? 'root' : 'child',
       key: agentRunId,
       group: live.state.run.id,
     });
