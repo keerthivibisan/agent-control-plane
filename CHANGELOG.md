@@ -9,6 +9,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
+  the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
+  (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
+  first and says the project and its repository stay). A refused action says why in plain words
+  (another project's agents are using the running VM; this project has agents running; another VM
+  action is running), and the card follows a create while it runs. The same card edits the VM's
+  network allowlist (add and remove hosts, each checked before it is added, with the apply state
+  and the short SHA); the editor appears when the server has the policy routes and is hidden
+  otherwise. It says the VM can reach only the listed hosts only while the policy is applied, and
+  says plainly when the list is saved but not enforced. A save sends the revision it started from,
+  and a change made elsewhere never overwrites a draft with unsaved edits. In a run, an agent that
+  runs in the VM carries a small "VM" badge, and an agent now says where it started (`runsIn`:
+  `host` or `vm`, recorded when the agent's `started` event arrives, left out when it never
+  started), kept in the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
+  first.
 - **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
   proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
   SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a

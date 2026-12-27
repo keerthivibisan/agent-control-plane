@@ -227,6 +227,23 @@ measured `sbx` v0.56.0. It found the following:
    planner, and a straight development, review and QA path. Codex and Linux come later. Linux needs
    a real VM backend, never plain containers in its place.
 
+10. **The owner's page.**
+    - Settings has a "Where this project runs" card: the VM's status, memory and age, and Create,
+      Start, Stop and Remove, each one blocking request that needs the CSRF token. Remove asks
+      first and says it deletes the VM only, not the project or its repository.
+    - The card shows a refusal in plain words: `vm_in_use` (another project's agents use the VM
+      that runs), `project_busy` (this project has agents), `vm_busy` (a VM action is running).
+    - The same card edits the egress allowlist of §7 (`GET` and `PUT /api/projects/:id/policy`);
+      while a run is active a widening save is refused (`policy_widening_during_run`). The page
+      hides the editor when the server answers 404 to the policy read. It claims that the VM can
+      reach only the listed hosts only while the state is `applied`; in the other states it says
+      the list is saved and not enforced, and why (for `unenforced`, the server's sentence and
+      the two commands). A save sends the hash the draft is based on (`expectedSha256`); a change
+      from elsewhere never overwrites a draft with unsaved edits.
+    - Each agent run records where it started (`agent_runs.runs_in`, migration 0020: `host` or
+      `vm`, written on the managed `started` event, left out when it never started); the run page shows a "VM" badge for `vm`. It is a
+      label for the owner, not a guard.
+
 ## Alternatives considered
 
 - **A container per agent (ADR-0042).** Rejected by the owner: one container lifecycle per agent

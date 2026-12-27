@@ -4,11 +4,12 @@ import { useState } from 'react';
 import { Button, ButtonLink } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { Details } from '../../components/Details';
+import { Badge } from '../../components/Pill';
 import { EstimatedCost } from '../../components/EstimatedCost';
 import { InfoTip } from '../../components/InfoTip';
 import { RelativeTime } from '../../components/RelativeTime';
 import { paths, schemas, stopAgent } from '../../lib/api';
-import { AGENT_STATUS_COPY, CONTROL_COPY } from '../../lib/copy';
+import { AGENT_STATUS_COPY, CONTROL_COPY, PROJECT_VM_COPY } from '../../lib/copy';
 import { formatCount } from '../../lib/format';
 import { useApiQuery } from '../../lib/query';
 import { href } from '../../lib/router';
@@ -102,6 +103,20 @@ function Task({ text }: { text: string }) {
   );
 }
 
+/**
+ * ADR-0043: this agent runs in the project's VM. Nothing is shown for an agent on the host or one
+ * from a server before it; the full words are for screen readers and the hover tip.
+ */
+function VmBadge() {
+  const B = PROJECT_VM_COPY.badge;
+  return (
+    <Badge tone="accent" title={B.tip} testId="agent-vm-badge">
+      <span aria-hidden="true">{B.text}</span>
+      <span className="sr-only">{B.label}</span>
+    </Badge>
+  );
+}
+
 function AgentCard({
   agent,
   runId,
@@ -130,9 +145,12 @@ function AgentCard({
       <header className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <div className="min-w-40 flex-1">
           <h3 className="font-medium break-words">{agent.role}</h3>
-          <span className="inline-flex items-center gap-0.5 text-caption text-dim">
-            {term.term}
-            <InfoTip tip={term.tip} label={term.term} />
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-dim">
+            <span className="inline-flex items-center gap-0.5">
+              {term.term}
+              <InfoTip tip={term.tip} label={term.term} />
+            </span>
+            {agent.runsIn === 'vm' ? <VmBadge /> : null}
           </span>
         </div>
         <StatusWord status={AGENT_STATUS_COPY[agent.status]} value={agent.status} />
