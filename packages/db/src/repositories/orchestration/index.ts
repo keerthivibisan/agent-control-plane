@@ -52,6 +52,7 @@ export function createOrchestrationRepositories(
 export type {
   OrchestrationRunsRepository,
   RunCursor,
+  RunLeadMode,
   RunInsertInput,
   RunListItem,
   RunListOptions,

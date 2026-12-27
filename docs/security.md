@@ -752,6 +752,17 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
 
+### The standing project lead's turns (ADR-0044 step 4) [implemented behind a flag, off]
+
+Behind a server-internal flag (`leadDispatch`) that no owner action can set, a standing lead's
+turn is one fresh session in the project's VM: read-only (every permission request is denied),
+with no control tools until the tool bridge exists, in a read checkout of the project, never on
+the host (a project without a VM is refused). It takes the scheduler's reserved slot, is limited
+to 5 minutes and is stopped with the app. Its events never reach the run's engine, nothing it says
+is stored (ADR-0009), and the log carries ids, counts and reasons only. A session that ends
+without an accepted yield is an interrupt, never a success; a late call from an old turn changes
+nothing. Events hold a kind, ids and a source key.
+
 ### The standing project lead's notes and questions (ADR-0044, accepted) [stored state only]
 
 Accepted by the owner on 2026-12-24. This is a narrow exception to "no conversation content stored" (ADR-0009),

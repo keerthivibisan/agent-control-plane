@@ -371,6 +371,7 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "ticket_id TEXT NULL",
       "limits TEXT NULL",
       "policy_sha256 TEXT NULL",
+      "lead_mode TEXT NULL",
     ],
     "foreignKeys": [
       "project_id -> projects(id) ON DELETE RESTRICT",

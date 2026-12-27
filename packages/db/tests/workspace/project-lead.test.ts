@@ -134,6 +134,21 @@ describe('the lead', () => {
     expect(repos.leads.anyEnabled()).toBe(false);
   });
 
+  it('lists the leads that are on, oldest first (the wake loop reads it)', () => {
+    const store = setupWorkspace();
+    const repos = leadRepos(store.db);
+    expect(repos.leads.listEnabled()).toEqual([]);
+    const first = repos.leads.setEnabled(store.projectId, true);
+    const other = anotherProject(store);
+    repos.leads.setEnabled(other, true);
+    // A lead that was made but never switched on is not listed.
+    repos.leads.ensure(store.projectId);
+    expect(repos.leads.listEnabled().map((l) => l.projectId)).toEqual([store.projectId, other]);
+    repos.leads.setEnabled(store.projectId, false);
+    expect(repos.leads.listEnabled().map((l) => l.projectId)).toEqual([other]);
+    expect(first.enabled).toBe(true);
+  });
+
   it('is refused for a project that does not exist', () => {
     const store = setupWorkspace();
     expect(code(() => leadRepos(store.db).leads.ensure('no-such-project'))).toBe('not_found');

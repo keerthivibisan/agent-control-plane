@@ -1,0 +1,366 @@
+import type { ProjectLeadRecord, ProjectLeadRepositories, ProjectLeadTurnRecord } from '@acp/db';
+import { PROJECT_LEAD_TURN_TIMEOUT_MS } from '@acp/core';
+import type { SessionScheduler, SessionSlot } from '../control/session-scheduler.js';
+import { errorFields, type Logger } from '../logger.js';
+import { leadTurnBrief } from './turn-brief.js';
+
+/**
+ * ADR-0044 §3, §6, §8 step 4: the wake loop. It claims a bounded batch of one run's queued events
+ * for a standing lead, starts a fresh short session for the turn through the session scheduler's
+ * reserved slot, and ends the turn. There is no timer here that decides anything: the loop runs
+ * when something poked it (an event was recorded, a turn ended, the lead was switched on or the
+ * owner continued), and the one timer is the turn's own time limit.
+ *
+ * **A turn ends in an interrupt until the lead can yield** (step 5 adds `yield_lead`). A session
+ * that ends, errors, times out or is refused is an interrupted turn: its events go back to the
+ * queue and a third try blocks them. Success is never inferred from a session that ended quietly.
+ * Ending a turn that already yielded does nothing (`turns.interrupt` keeps a yielded turn), so
+ * this code stays right when the yield arrives.
+ */
+
+/** What the server's control service gives the loop: one session per turn, in the project VM. */
+export interface LeadTurnStartInput {
+  projectId: string;
+  runId: string;
+  turnId: string;
+  generation: number;
+  prompt: string;
+  /** The standing-lead slot. The launcher owns it from here and releases it when the session is over. */
+  slot: SessionSlot;
+}
+
+export type LeadTurnStart =
+  | {
+      ok: true;
+      /** The engine agent id of the run's lead, whose identity the session borrows (ADR-0044 §1). */
+      agentRunId: string;
+      /** Settles when the session is over, however it ended; never rejects. */
+      ended: Promise<void>;
+      /** Asks the session to stop; the launcher confirms it in `ended`. */
+      stop(): void;
+    }
+  | { ok: false; reason: string };
+
+export interface LeadTurnLauncher {
+  start(input: LeadTurnStartInput): Promise<LeadTurnStart>;
+}
+
+export type LeadTurnEndReason =
+  | 'ended-without-yield'
+  | 'launch-refused'
+  | 'timeout'
+  | 'cancelled'
+  | 'project-removed'
+  | 'stopped';
+
+export interface LeadWakeLoopDeps {
+  repos: Pick<ProjectLeadRepositories, 'leads' | 'events' | 'notes' | 'turns'>;
+  sessions: SessionScheduler;
+  launcher: LeadTurnLauncher;
+  /** The dispatch switch (server-internal, off by default). */
+  dispatch: () => boolean;
+  logger: Logger;
+  /** Limit of one turn; default `PROJECT_LEAD_TURN_TIMEOUT_MS`. */
+  turnTimeoutMs?: number;
+  /** Injected for tests. */
+  timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
+}
+
+export interface LeadWakeLoop {
+  /**
+   * Looks at every lead that is on and starts a turn for each that has queued events and no turn.
+   * Single-flight: a call during a pass joins one follow-up pass. Resolves when the pass is done
+   * (it does not wait for the turns it started).
+   */
+  wake(): Promise<void>;
+  /** After a restart: active turns become interrupted and their leads wait for Continue. */
+  recover(): number;
+  /** True when `turnId` is the lead's active turn and `generation` is its generation. */
+  accepts(turnId: string, generation: number): boolean;
+  /**
+   * Ends the turn as interrupted, for a caller that names the turn it believes is current. A stale
+   * call (wrong generation, or a turn that already ended) changes nothing and answers false.
+   */
+  interruptTurn(turnId: string, generation: number, reason: LeadTurnEndReason): boolean;
+  /** A project was removed: its turn's session is stopped and nothing is written for it. */
+  forgetProject(projectId: string): void;
+  /** Whether a turn of the project is starting or running in this process. */
+  projectBusy(projectId: string): boolean;
+  /** Stops every session and waits for them to end; writes nothing (a restart recovers). */
+  close(): Promise<void>;
+  /** Tests: resolves when no pass and no turn is in flight. */
+  idle(): Promise<void>;
+  stats(): { passes: number; turnsStarted: number; turnsInterrupted: number };
+}
+
+interface ActiveTurn {
+  turn: ProjectLeadTurnRecord;
+  projectId: string;
+  slotKey: string;
+  stop: (() => void) | undefined;
+  timer: unknown;
+  /** Why the loop itself ended the session; absent when it ended on its own. */
+  endedBy: LeadTurnEndReason | undefined;
+  done: Promise<void>;
+}
+
+export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
+  const { repos, sessions } = deps;
+  const timers = deps.timers ?? {
+    set: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clear: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  };
+  const turnTimeoutMs = deps.turnTimeoutMs ?? PROJECT_LEAD_TURN_TIMEOUT_MS;
+  const active = new Map<string, ActiveTurn>();
+  const stats = { passes: 0, turnsStarted: 0, turnsInterrupted: 0 };
+  let closed = false;
+  let current: Promise<void> | null = null;
+  let rerun: Promise<void> | null = null;
+
+  const slotKeyOf = (turnId: string) => `lead-turn:${turnId}`;
+
+  function accepts(turnId: string, generation: number): boolean {
+    const turn = repos.turns.get(turnId);
+    if (turn === undefined || turn.generation !== generation) return false;
+    return turn.state === 'ready' || turn.state === 'running' || turn.state === 'yielding';
+  }
+
+  /** Writes the interrupt, once, unless the loop is closing or the turn is stale. */
+  function endTurn(entry: ActiveTurn, reason: LeadTurnEndReason): void {
+    if (entry.timer !== undefined) timers.clear(entry.timer);
+    entry.timer = undefined;
+    active.delete(entry.turn.id);
+    if (closed || entry.endedBy === 'project-removed') return;
+    const { id, generation } = entry.turn;
+    try {
+      if (!accepts(id, generation)) return;
+      repos.turns.interrupt(id, reason);
+      stats.turnsInterrupted++;
+      // Ids and a reason only: no text of the lead's, no event content.
+      deps.logger.log('info', 'lead turn interrupted', {
+        leadId: entry.turn.leadId,
+        turnId: id,
+        generation,
+        reason,
+      });
+    } catch (error) {
+      deps.logger.log('error', 'lead turn not ended', { turnId: id, ...errorFields(error) });
+    }
+  }
+
+  async function runTurn(
+    lead: ProjectLeadRecord,
+    turn: ProjectLeadTurnRecord,
+    entry: ActiveTurn,
+    prompt: string,
+  ): Promise<void> {
+    const runId = turn.runId;
+    // A claim names a run; a turn without one cannot exist.
+    if (runId === null) {
+      endTurn(entry, 'launch-refused');
+      return;
+    }
+    const ticket = sessions.acquire({
+      class: 'standing-lead',
+      key: entry.slotKey,
+      group: runId,
+    });
+    const slot = ticket.slot ?? (await ticket.granted);
+    if (slot === null || closed || entry.endedBy !== undefined) {
+      slot?.release();
+      endTurn(entry, entry.endedBy ?? 'cancelled');
+      return;
+    }
+    let started: LeadTurnStart;
+    try {
+      started = await deps.launcher.start({
+        projectId: lead.projectId,
+        runId,
+        turnId: turn.id,
+        generation: turn.generation,
+        prompt,
+        slot,
+      });
+    } catch (error) {
+      slot.release();
+      deps.logger.log('error', 'lead turn launch failed', {
+        turnId: turn.id,
+        ...errorFields(error),
+      });
+      endTurn(entry, 'launch-refused');
+      return;
+    }
+    if (!started.ok) {
+      slot.release();
+      deps.logger.log('info', 'lead turn not started', { turnId: turn.id, code: started.reason });
+      endTurn(entry, 'launch-refused');
+      return;
+    }
+    entry.stop = () => started.stop();
+    if (closed || entry.endedBy !== undefined) {
+      started.stop();
+    } else {
+      try {
+        repos.turns.markRunning(turn.id, started.agentRunId);
+        stats.turnsStarted++;
+      } catch (error) {
+        // The turn was ended under us (a stale or removed turn): the session must not go on.
+        deps.logger.log('warn', 'lead turn not marked running', {
+          turnId: turn.id,
+          ...errorFields(error),
+        });
+        entry.endedBy ??= 'stopped';
+        started.stop();
+      }
+      if (entry.endedBy === undefined) {
+        entry.timer = timers.set(() => {
+          entry.endedBy ??= 'timeout';
+          started.stop();
+        }, turnTimeoutMs);
+      }
+    }
+    await started.ended;
+    endTurn(entry, entry.endedBy ?? 'ended-without-yield');
+  }
+
+  /** Claims one run's batch for one lead and starts its turn. */
+  function claimFor(lead: ProjectLeadRecord): void {
+    const runId = repos.events.nextRunId(lead.id);
+    if (runId === undefined) return;
+    const claim = repos.turns.claim(lead.id, runId);
+    if (!claim.ok) return;
+    const { turn, events } = claim;
+    const ticketId = events[0]?.ticketId;
+    const prompt = leadTurnBrief({
+      runId,
+      ticketId: ticketId ?? '',
+      generation: turn.generation,
+      notes: repos.notes.list(lead.id),
+      events,
+    });
+    const entry: ActiveTurn = {
+      turn,
+      projectId: lead.projectId,
+      slotKey: slotKeyOf(turn.id),
+      stop: undefined,
+      timer: undefined,
+      endedBy: undefined,
+      done: Promise.resolve(),
+    };
+    active.set(turn.id, entry);
+    deps.logger.log('info', 'lead turn claimed', {
+      leadId: lead.id,
+      turnId: turn.id,
+      generation: turn.generation,
+      runId,
+      events: events.length,
+    });
+    entry.done = runTurn(lead, turn, entry, prompt)
+      .catch((error: unknown) => {
+        deps.logger.log('error', 'lead turn failed', { turnId: turn.id, ...errorFields(error) });
+        endTurn(entry, 'stopped');
+      })
+      // The events went back to the queue (or were blocked): the loop looks again. The tries are
+      // bounded by the claim itself, so this cannot spin.
+      .finally(() => {
+        if (!closed) {
+          pass().catch((error: unknown) => {
+            deps.logger.log('error', 'lead wake failed', errorFields(error));
+          });
+        }
+      });
+  }
+
+  async function pass(): Promise<void> {
+    if (closed) return;
+    if (current !== null) {
+      rerun ??= current.then(() => {
+        rerun = null;
+        return pass();
+      });
+      return rerun;
+    }
+    current = Promise.resolve()
+      .then(() => {
+        stats.passes++;
+        if (!deps.dispatch()) return;
+        for (const lead of repos.leads.listEnabled()) {
+          // One turn at a time per lead: a lead with a turn in this process is left alone, and the
+          // database refuses a second active turn anyway.
+          if ([...active.values()].some((a) => a.turn.leadId === lead.id)) continue;
+          try {
+            claimFor(lead);
+          } catch (error) {
+            deps.logger.log('error', 'lead wake failed', {
+              leadId: lead.id,
+              ...errorFields(error),
+            });
+          }
+        }
+      })
+      .finally(() => {
+        current = null;
+      });
+    return current;
+  }
+
+  return {
+    wake: pass,
+    recover() {
+      const turns = repos.turns.recoverInterrupted('restart');
+      if (turns > 0) deps.logger.log('info', 'lead turns interrupted by a restart', { turns });
+      return turns;
+    },
+    accepts,
+    interruptTurn(turnId, generation, reason) {
+      if (!accepts(turnId, generation)) return false;
+      const entry = active.get(turnId);
+      if (entry === undefined) {
+        repos.turns.interrupt(turnId, reason);
+        stats.turnsInterrupted++;
+        return true;
+      }
+      entry.endedBy = reason;
+      sessions.cancel(entry.slotKey);
+      if (entry.stop !== undefined) entry.stop();
+      else endTurn(entry, reason);
+      return true;
+    },
+    forgetProject(projectId) {
+      for (const entry of [...active.values()]) {
+        if (entry.projectId !== projectId) continue;
+        entry.endedBy = 'project-removed';
+        sessions.cancel(entry.slotKey);
+        entry.stop?.();
+        if (entry.timer !== undefined) timers.clear(entry.timer);
+        entry.timer = undefined;
+        active.delete(entry.turn.id);
+      }
+    },
+    projectBusy: (projectId) => [...active.values()].some((a) => a.projectId === projectId),
+    async close() {
+      closed = true;
+      const entries = [...active.values()];
+      for (const entry of entries) {
+        if (entry.timer !== undefined) timers.clear(entry.timer);
+        entry.timer = undefined;
+        sessions.cancel(entry.slotKey);
+        entry.stop?.();
+      }
+      await Promise.allSettled(entries.map((e) => e.done));
+      while (current !== null || rerun !== null) await (rerun ?? current);
+    },
+    async idle() {
+      for (let i = 0; i < 50; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (current !== null || rerun !== null) await (rerun ?? current);
+        if (active.size === 0 && current === null && rerun === null) {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (active.size === 0 && current === null && rerun === null) return;
+        }
+        await Promise.allSettled([...active.values()].map((a) => a.done));
+      }
+    },
+    stats: () => ({ ...stats }),
+  };
+}

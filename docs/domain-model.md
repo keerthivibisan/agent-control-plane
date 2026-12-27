@@ -167,7 +167,8 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   **turns** (`project_lead_turns`: `ready`, `running`, `yielding`, `yielded` or `interrupted`; one
   active turn per lead), **questions** (`project_lead_questions`) and **start requests**
   (`project_lead_start_requests`: one admitted ticket per lead, the others queued). All of it goes
-  with the project. In this version the rows are stored and shown; nothing creates events or turns
+  with the project. A ticket run also records who leads it (`orchestration_runs.lead_mode`: `run`,
+  `standing` or NULL for runs from before; written once, never changed). In this version the rows are stored and shown; nothing creates events or turns
   yet.
 
 The original Phase 3 design, kept as background:
