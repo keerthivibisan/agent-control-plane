@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { RunAgentKindSchema } from '../orchestration/orchestration.js';
-import { ProjectSchema } from '../domain/project.js';
+import { ProjectSchema, RegisterProjectInputSchema } from '../domain/project.js';
 import { ManagedProviderIdSchema, ProviderIdSchema } from '../domain/provider.js';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { IngestionChannelSchema } from '../events/source.js';
@@ -73,6 +73,21 @@ export const ProjectDtoSchema = ProjectSchema.extend({
   lastEventAt: IsoTimestampSchema.nullable(),
 });
 export type ProjectDto = z.infer<typeof ProjectDtoSchema>;
+
+/**
+ * `PATCH /api/projects/:id` body. The root is only re-pointed in the database; nothing moves on disk.
+ * `rootPath` follows the registration rule (absolute only): a relative path such as "." would be
+ * resolved against the server's own working directory, not anything the owner chose.
+ */
+export const UpdateProjectInputSchema = z
+  .object({
+    name: RegisterProjectInputSchema.shape.name.optional(),
+    rootPath: RegisterProjectInputSchema.shape.rootPath.optional(),
+  })
+  .refine((v) => v.name !== undefined || v.rootPath !== undefined, {
+    message: 'at least one of name or rootPath is required',
+  });
+export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
 
 export const SessionSummaryDtoSchema = z.object({
   id: z.string().min(1),

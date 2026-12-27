@@ -577,6 +577,18 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       if (!available.ok) {
         throw new HttpError(409, 'provider_unavailable', available.reason.slice(0, 300));
       }
+      // The awaits above leave room for a folder change (ADR-0036): its hook ends the chat that is
+      // open then, and a start still waiting has none to end. Nothing awaits from here to
+      // `sessions.set`, so a root seen now is the root this chat is installed with. A changed
+      // root is refused, not followed: the checks above were made for the old folder.
+      const latest = projectOrThrow(projectId);
+      if (latest.rootPath !== project.rootPath) {
+        throw new HttpError(
+          409,
+          'project_folder_changed',
+          "The project's folder changed while the chat was starting. Start it again.",
+        );
+      }
       const previous = sessions.get(projectId);
       if (previous !== undefined) finish(previous, 'replaced');
       const s: Session = {
