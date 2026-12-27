@@ -64,7 +64,10 @@ describe.skipIf(process.platform === 'win32')('the agent scripts under bash', ()
   it('TERM stops the group, then exits 0; a TERM-proof process needs KILL, which removes the file', async () => {
     const agentId = id();
     const ready = `${file(agentId)}.ready`;
-    const child = agent(`trap "" TERM; touch "${ready}"; sleep 60 & wait`);
+    // The shell must outlive its `sleep`: `kill(-pgid)` signals the group's members one after the
+    // other, so a shell whose only child dies first can see `wait` return and exit 0 before its own
+    // KILL arrives (seen under load). The loop starts another `sleep` instead.
+    const child = agent(`trap "" TERM; touch "${ready}"; while :; do sleep 60 & wait; done`);
     const done = exited(child);
     writeFileSync(file(agentId), `${String(child.pid)}\n`);
     // TERM must arrive after the trap is in place.
