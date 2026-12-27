@@ -752,9 +752,9 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
 
-### The standing project lead's notes and questions (ADR-0044, proposed) [stored state only]
+### The standing project lead's notes and questions (ADR-0044, accepted) [stored state only]
 
-Proposed, not accepted. This is a narrow exception to "no conversation content stored" (ADR-0009),
+Accepted by the owner on 2026-12-24. This is a narrow exception to "no conversation content stored" (ADR-0009),
 and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. In
 this version the app **stores and shows** it; no lead session starts and nothing writes a note or
 a question except the owner's own edit and delete. Switching the lead on stores a flag and

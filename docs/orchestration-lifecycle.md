@@ -227,6 +227,17 @@ adversarial F-1 to F-6). One consented real run is still to come.
 - **In memory.** Fixes and rounds live with the live run; after a restart nothing relaunches, as
   for every other turn.
 
+## 0.5 Session slots (ADR-0044 §9) [implemented]
+
+Every managed session takes a slot from one scheduler before it starts: at most three at once on
+the machine (`MAX_MANAGED_SESSIONS`), counting a run's agents, rework and follow-up turns and the
+assistant's chat. A launch with no free slot waits (the agent stays `starting`) and starts when a
+slot frees; Stop, Stop all and closing the app end the wait; a restart recovers it like a start that
+never finished. A slot frees when the session's stop is confirmed, so a VM agent that may still run
+keeps counting. While a project has its standing lead on, one slot is held back for the lead's own
+turns; no lead turn exists yet. A lead and three helpers are four sessions, so the third helper
+waits for a free slot. The engine's own limits (three live helpers) are unchanged.
+
 ## 1. Principles
 
 - The LLM plans and recommends. **The engine enforces** concurrency, budgets, permissions, workspace

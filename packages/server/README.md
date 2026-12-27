@@ -36,6 +36,7 @@ never runs in demo mode.
 - `control/`: managed runs. `service.ts` applies engine commands, persists through `store.ts`, then
   carries out the effects; plus the CSRF token, the allowlist's path resolution, review checkouts,
   the review loop's git effects, Full auto's sandbox paths, session names and run summaries.
+  `session-scheduler.ts` is the one place every managed session takes a slot (below).
 - `workspace/`: git worktrees for helpers (`<ACP_DATA_DIR>/worktrees/<run>/<agent>`), diffs,
   merges and the ticket branch. The server starts only `git`, the SDK's `claude`, the harness's
   check commands and `gh`, always as argument arrays and never through a shell (ADR-0013).
@@ -77,7 +78,7 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
   proposed; see "Project VMs" below).
 - `routes/project-lead.ts`: `GET /api/projects/:id/lead` (read-only), `PUT .../lead/settings`
   (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`;
-  all answer a `ProjectLeadDto` (ADR-0044, proposed; see "The standing project lead" below).
+  all answer a `ProjectLeadDto` (ADR-0044; see "The standing project lead" below).
 - `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
   policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
   mode too (it only stores).
@@ -229,22 +230,40 @@ the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rew
 
 A project without a VM is untouched: no `prepare`, no `spec.vm`, the same folders as before.
 
-## The standing project lead (ADR-0044, proposed)
+## The standing project lead (ADR-0044)
 
 `lead/project-lead-store.ts` is the owner's view of a project's standing lead: its on or off
 switch, its notes, its open questions and a summary of its queue. It reads and writes rows through
 `@acp/db`'s `createProjectLeadRepositories` and does nothing else. Mounted with the control panel
 and only when the project VM service exists, so never in demo mode.
 
-- **Nothing is dispatched.** No scheduler, no lead session, and no other part of the app records a
-  lead event yet. Switching the lead on stores a flag and changes no run; every answer says
-  `dispatch: "disabled"`. The later steps of ADR-0044 §8 add dispatch.
+- **Nothing is dispatched.** No lead session starts, and no other part of the app records a lead
+  event yet. Switching the lead on stores a flag and changes no run, except that it holds one
+  session slot back (see "The session scheduler" below); every answer says `dispatch: "disabled"`.
+  The later steps of ADR-0044 §8 add dispatch.
 - **Enabling is refused** with a `409` and a plain sentence when the project has no VM
   (`lead_needs_vm`) or its workflow is not the simple flow (`lead_workflow_unsupported`, from core's
   `projectLeadFlowIssues`). Turning it off always works. `GET` makes no row.
 - **Notes and questions** are the owner's to edit and delete (CSRF token). A note edit over the
   8 KiB limit is `409 lead_notes_full`; bad text is a `400`. The log carries ids and flags only,
   never this text.
+
+## The session scheduler (ADR-0044 §9)
+
+`control/session-scheduler.ts` counts and orders every managed session ACP starts: a run's agents,
+rework and follow-up turns (`control/service.ts`) and the project assistant's chats
+(`assistant/service.ts`). `bootstrap.ts` makes one and passes it to both.
+
+- **The cap is `MAX_MANAGED_SESSIONS` (3).** One slot (`LEAD_RESERVED_SESSIONS`) is held back for a
+  standing lead's turn only while some project has its lead on (`leads.anyEnabled()`); otherwise
+  the whole cap is free. Nothing starts a lead turn yet, so this slot is held back for nothing.
+- **A launch with no free slot waits** in arrival order, `starting` to the engine, and starts when
+  a slot frees. A stop, Stop all or `close` ends the wait. A restart recovers it like a start that
+  never finished (`NEEDS_REVIEW`).
+- **A slot frees when the session's stop is confirmed**, so a VM agent that may still run keeps
+  counting (`releaseAndConfirm`, the assistant's `stopHold`).
+- **A change for projects without the lead:** a lead and three helpers are four sessions, so the
+  third helper waits for a slot. The engine's own limits are unchanged.
 
 ## Managed runs in short
 

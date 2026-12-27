@@ -161,7 +161,7 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   loop and the ticket branch (ADR-0021, ADR-0025).
 - **ProjectSetup** (`project_setup`) and **ProjectWorkflow** (`project_workflow`, the workflow
   graph, ADR-0023) hold a project's settings.
-- **ProjectLead** (`project_leads`, ADR-0044 proposed): at most one per project, off until the
+- **ProjectLead** (`project_leads`, ADR-0044): at most one per project, off until the
   owner switches it on. It owns the lead's **notes** (`project_lead_notes`), **events**
   (`project_lead_events`: a kind and a source key, deduplicated, with a per-lead sequence),
   **turns** (`project_lead_turns`: `ready`, `running`, `yielding`, `yielded` or `interrupted`; one
@@ -191,7 +191,7 @@ tables invites schema drift.
   (ADR-0009). The owner's chat, plans, review findings and comments are stored because the owner
   reads them (ADR-0015, ADR-0026). The standing project lead's notes, questions and answers are
   stored for the same reason, within hard caps (8 KiB of notes, 1000 and 2000 characters for a
-  question and an answer) and with the owner able to edit and delete them (ADR-0044, proposed);
+  question and an answer) and with the owner able to edit and delete them (ADR-0044);
   its events carry a kind and a source key, never a message.
 - Monetary cost computed by the control plane. Only provider-reported cost from snapshots is shown,
   labelled _estimated_; a pricing table is **[planned, Phase 2]**.

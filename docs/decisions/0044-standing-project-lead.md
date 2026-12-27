@@ -1,8 +1,8 @@
 # ADR-0044: The standing project lead
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-24)
 - **Date:** 2026-12-24
-- **Deciders:** project owner (decisions in chat, 2026-12-24); implementing agent (draft)
+- **Deciders:** project owner (decisions in chat, 2026-12-24, who then asked the lead to proceed); implementing agent (draft)
 - **Relates to:** ADR-0043 §8 and §9 (project VMs, the standing lead), ADR-0009 (no conversation
   content stored), ADR-0013 (guardrails), ADR-0015 (the owner and lead chat), ADR-0025 (branch
   guard), ADR-0033 (lead and agent messaging), ADR-0036 (removing a project), ADR-0038 (failure
@@ -22,7 +22,9 @@ a rule for what happens when a session ends without finishing.
 
 Codex drafted the design and the owner decided on 2026-12-24 (see Decision). This ADR records the
 decisions, the one exception to ADR-0009 that they need, and the stored shapes. It is delivered in
-steps (§8). The first step stores and shows state. **Nothing in it starts a lead session.**
+steps (§8). The first step stores and shows state. **Steps 1 to 3 start no lead session**: the
+scheduler of step 3 (§9) gates the sessions ACP already starts, and the lead's own turns come with
+step 4.
 
 ## Decision
 
@@ -157,12 +159,46 @@ steps (§8). The first step stores and shows state. **Nothing in it starts a lea
       request as step 1: the repositories claim, yield, interrupt and recover, and tests cover
       duplicate events, rollback, concurrent claims, restart and project removal.
    3. One scheduler for all managed session launches, with the three-session cap and a reserved
-      slot for the lead.
+      slot for the lead (§9). **Implemented**; the lead still starts nothing.
    4. Engine support for a yielded lead and for waking it, behind the opt-in.
    5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
    6. The board and UI opt-in: queued Start, pause and continue, the notes and questions view.
 
-   Each later step is its own pull request and needs this ADR accepted first.
+   Each later step is its own pull request. The owner accepted this ADR on 2026-12-24.
+
+9. **One scheduler for every managed session (step 3).**
+   - **The cap.** At most **three** managed sessions are starting, running or stopping at once on
+     the machine (`MAX_MANAGED_SESSIONS`, one constant, ADR-0043 §1). It counts a run's agents
+     (lead, planner, researcher, helpers, tester, reviewers), a rework turn, the lead's follow-up
+     turn (ADR-0020) and the project assistant's chat, for every project, with or without a VM,
+     and later a standing lead's turn. A launch counts from the moment the app starts the
+     session; a launch that has no slot waits.
+   - **Waiting, never dropping.** A launch with no slot waits in arrival order, shown to the engine
+     as `starting`, and starts when a slot frees. A stop, Stop all or a closing app ends the wait
+     and the launch never starts. After a restart nothing waits: every agent that was waiting is
+     recovered as one that was starting (`NEEDS_REVIEW`), nothing is relaunched (ADR-0013 §7). A
+     failed or refused launch frees its slot at once.
+   - **A slot frees only when the stop is confirmed.** A session in a project VM keeps its slot
+     after its process ended until the VM runtime confirmed it gone (ADR-0043); an unconfirmed
+     stop keeps counting, and each sweep asks again.
+   - **The reserved slot.** `LEAD_RESERVED_SESSIONS` (one) of the three is held back for a
+     standing lead's turn **while some project has its lead switched on**; then everyone else
+     shares the other two. While no project has its lead on (the default), nothing is held back and
+     the whole cap is free for everyone. This was not decided by the owner; it is the smallest rule
+     that keeps projects without the lead as they were. The reserved slot is used only by a
+     standing lead's turn. Switching the lead on or off, or removing a project, takes effect at
+     once for waiting launches. In steps 1 to 3 no turn exists, so switching the lead on holds a
+     slot back for nothing yet.
+   - **No deadlock.** A session that waits for others (today's per-run lead, the follow-up turn) may
+     hold at most all but one of the open slots, so the helpers it waits for can always start.
+     A standing lead's turn is never held back by that rule.
+   - **What changes for projects without the lead.** Before this step nothing limited the number of
+     sessions. A lead with its three helpers is four sessions, so with the cap of three the third
+     helper waits for a free slot, and a third ticket running at the same time waits for its lead.
+     Nothing is dropped and the engine's own limits (three live helpers per run) are unchanged;
+     work simply starts later. The cap's value is one constant; raising it is a one-line change.
+   - **Not a guarantee against a hostile guest.** The scheduler counts the sessions ACP starts; see
+     Consequences.
 
 ## Alternatives considered
 
@@ -194,8 +230,8 @@ steps (§8). The first step stores and shows state. **Nothing in it starts a lea
 - The API gains `GET /api/projects/:id/lead`, `PUT .../lead/settings`, `PUT` and `DELETE
 .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`. The `dispatch` field of
   every answer is `"disabled"` until a later step turns dispatch on.
-- Until step 3 to 6 exist, switching the lead on has no effect on any run. The owner can see that
-  in the answer. A project's VM can be removed after the lead was switched on; the switch stays on,
+- Until steps 4 to 6 exist, switching the lead on has no effect on any run, except that it holds
+  one session slot back (§9). The owner can see that dispatch is off in the answer. A project's VM can be removed after the lead was switched on; the switch stays on,
   the answer shows `hasVm: false`, and a later dispatch step must check the VM when it claims.
 - Events are never pruned in this step. They hold ids and keys only and are removed with their run,
   ticket or project, but a very long-lived project grows. A later step may prune handled events of

@@ -68,7 +68,7 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 | `0020_agent_runs_in`              | agent_runs.runs_in: where the agent started, `host` or `vm`; NULL when it never started and for older rows (ADR-0043)                                                                                                                                                    |
 | `0021_project_policy_apply`       | project_policy_apply: the hash of the policy last applied to the VM, or the last error; project_policy_rule: the sbx rule ids ACP added; orchestration_runs.policy_sha256 (ADR-0043 §7)                                                                                  |
 | `0022_project_policy_enforcement` | project_policy_apply.enforced_since (a failure never clears it); project_policy_pending: the rule additions asked of sbx whose outcome is not known yet, with the ids of the VM's rules for the host from before the call and when recovery could not tell (ADR-0043 §7) |
-| `0023_project_lead`               | project_leads and its notes, events, turns, questions and start requests (ADR-0044, proposed).                                                                                                                                                                           |
+| `0023_project_lead`               | project_leads and its notes, events, turns, questions and start requests (ADR-0044).                                                                                                                                                                                     |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).
