@@ -71,6 +71,8 @@ async function boot(options: {
   ref.current = createStandingLead({
     repos: lead,
     modeOf: (runId) => orch.runs.getLeadMode(runId),
+    vmOf: () => true,
+    flowIssuesOf: () => [],
     dispatch: () => flag.on,
     logger: log.logger,
   });

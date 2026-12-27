@@ -5325,6 +5325,8 @@ export const LEAD_COPY = {
     /** Plain words for what changes, and what does not. */
     whatChanges:
       'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works one ticket at a time: starting another is refused until the first run is over.',
+    notWorking:
+      'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
     needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',
     settings: 'the project’s Settings',
     workflow: 'The lead does not support this project’s workflow yet:',

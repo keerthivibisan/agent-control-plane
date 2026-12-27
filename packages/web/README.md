@@ -62,7 +62,8 @@ first (`useUnsavedGuard.ts`).
 
 **Lead** (`features/lead/`, ADR-0044 step 6; the page `#/p/<project>/lead`). `LeadPage.tsx` has the
 opt-in switch (offered only for a project with a VM and a supported workflow, with the reason when
-not; the server's `409` sentences for the rest), the status with **Continue** (after a restart, or
+not; a lead that is on but lost its VM or its workflow is shown as "on but not working", with the
+reason, and can still be switched off; the server's `409` sentences for the rest), the status with **Continue** (after a restart, or
 for updates that failed three times), `LeadQuestions.tsx` (each open question with an answer box;
 checked against the 2000-character limit before it is sent), `LeadNotes.tsx` (edit, delete after
 asking, the bytes used) and `LeadTurns.tsx` (a table of the newest turns; a turn whose usage is

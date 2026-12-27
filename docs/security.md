@@ -778,8 +778,12 @@ caps; logs carry ids, tool names, refusal codes and counts only.
 **The owner's page and opt-in (ADR-0044 step 6).** The only thing that starts a lead is the owner's
 switch on the project's Lead page (`PUT .../lead/settings`, CSRF), refused for a project without a
 VM and for a workflow the lead does not support; the page does not offer it there either. A host
-project, a project without a VM and a project whose lead is off run exactly as before. With the
-lead on, a second ticket cannot start while another ticket's run follows it (`409 lead_busy`),
+project, a project without a VM and a project whose lead is off run exactly as before. A lead is
+served only while its project has a VM and a supported workflow; a lead that is on but lost either
+gets no run, and a ticket started then gets a lead of its own. Migration 0025 switches every lead
+off once, so none that was switched on before the page existed goes live on upgrade. With the
+lead on, a second ticket cannot start while another ticket's run follows it (`409 lead_busy`; a cancelled ticket's run counts until its stop is confirmed, and the check is made
+again right before the run is made),
 which removes a class of races between turns and branches; it does not change who may merge or
 publish: the lead still never creates, switches, commits to, resets or pushes a branch, and only the
 owner's click merges a ticket branch or publishes. The owner's Continue (`POST .../lead/continue`,

@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { workflowTemplateV3 } from '@acp/core';
 import { ErrorDtoSchema, TicketDetailDtoSchema } from '@acp/core/api';
 import { setupBoard } from './helpers.js';
 
@@ -8,6 +10,38 @@ import { setupBoard } from './helpers.js';
  */
 
 type Board = Awaited<ReturnType<typeof setupBoard>>;
+
+/** The project's VM record (the lead works in the VM only); `setupBoard` makes none by itself. */
+function giveVm(s: Board) {
+  s.workspace.projectVm.insert({
+    projectId: s.project.id,
+    name: `acp-p-${s.project.id}`,
+    memoryMiB: 3072,
+    workspace: join(s.dataDir, 'vm-folder'),
+  });
+}
+
+/** A workflow the standing lead supports (a planner), stored through the API like the owner would. */
+async function supportedWorkflow(s: Board, planner = true) {
+  const put = await s.send('put', `/api/projects/${s.project.id}/workflow-graph`, {
+    graph: workflowTemplateV3('todays-setup', { planner }),
+  });
+  expect(put.status, JSON.stringify(put.body).slice(0, 300)).toBe(200);
+}
+
+/** The lead is on and able to work: a VM and a supported workflow. */
+async function leadOn(s: Board) {
+  giveVm(s);
+  await supportedWorkflow(s);
+  s.lead.leads.setEnabled(s.project.id, true);
+}
+
+function leadModeOf(s: Board, runId: string | undefined) {
+  return s.db.connection
+    .prepare('SELECT lead_mode FROM orchestration_runs WHERE id = ?')
+    .pluck()
+    .get(runId);
+}
 
 /** A ticket moved to Ready; `start` is left to the test. */
 async function ready(s: Board, title: string) {
@@ -19,7 +53,7 @@ async function ready(s: Board, title: string) {
 describe('one ticket per project for the standing lead', () => {
   it('refuses a second Start while the lead works a ticket, and names the first', async () => {
     const s = await setupBoard({ standingLead: true });
-    s.lead.leads.setEnabled(s.project.id, true);
+    await leadOn(s);
     const first = await ready(s, 'Dark mode');
     const second = await ready(s, 'Light mode');
 
@@ -49,7 +83,7 @@ describe('one ticket per project for the standing lead', () => {
 
   it('lets the next ticket start once the first run is over', async () => {
     const s = await setupBoard({ standingLead: true });
-    s.lead.leads.setEnabled(s.project.id, true);
+    await leadOn(s);
     const first = await ready(s, 'Dark mode');
     const second = await ready(s, 'Light mode');
     expect((await s.post(`/api/tickets/${first.id}/start`)).status).toBe(200);
@@ -81,6 +115,8 @@ describe('one ticket per project for the standing lead', () => {
 
   it('leaves a run that has its own lead alone when the lead was switched on after it started', async () => {
     const s = await setupBoard({ standingLead: true });
+    await supportedWorkflow(s);
+    giveVm(s);
     const first = await ready(s, 'Dark mode');
     const second = await ready(s, 'Light mode');
     expect((await s.post(`/api/tickets/${first.id}/start`)).status).toBe(200);
@@ -93,7 +129,7 @@ describe('one ticket per project for the standing lead', () => {
 
   it('lifts the limit when the lead is switched off while its run is still open', async () => {
     const s = await setupBoard({ standingLead: true });
-    s.lead.leads.setEnabled(s.project.id, true);
+    await leadOn(s);
     const first = await ready(s, 'Dark mode');
     const second = await ready(s, 'Light mode');
     expect((await s.post(`/api/tickets/${first.id}/start`)).status).toBe(200);
@@ -106,7 +142,7 @@ describe('one ticket per project for the standing lead', () => {
 
   it('does not count a standing run that is over, though its ticket is still active', async () => {
     const s = await setupBoard({ standingLead: true });
-    s.lead.leads.setEnabled(s.project.id, true);
+    await leadOn(s);
     const first = await ready(s, 'Dark mode');
     const second = await ready(s, 'Light mode');
     const started = await s.post(`/api/tickets/${first.id}/start`);
@@ -116,6 +152,94 @@ describe('one ticket per project for the standing lead', () => {
     // A stopped run leaves the card in place (its ticket is not cancelled): the run is over.
     expect((await s.detail(first.id)).currentRun?.status).toMatch(/CANCEL/);
     expect(s.board.standingTicketOf(s.project.id)).toBeNull();
+    expect((await s.post(`/api/tickets/${second.id}/start`)).status).toBe(200);
+  });
+
+  // Review fix (P2): the start awaits the git checks, so two Starts can both pass the first look.
+  it('lets only one of two Starts that overlap work with the standing lead', async () => {
+    const s = await setupBoard({ standingLead: true });
+    await leadOn(s);
+    const first = await ready(s, 'Dark mode');
+    const second = await ready(s, 'Light mode');
+
+    // Straight to the service, so both calls pass their first look before either one has awaited.
+    const results = await Promise.allSettled([
+      s.board.startTicket(first.id, {}),
+      s.board.startTicket(second.id, {}),
+    ]);
+
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const refusal = results.find((r) => r.status === 'rejected');
+    expect(refusal?.status === 'rejected' && refusal.reason).toMatchObject({
+      status: 409,
+      code: 'lead_busy',
+    });
+    const standing = s.db.connection
+      .prepare("SELECT COUNT(*) FROM orchestration_runs WHERE lead_mode = 'standing'")
+      .pluck()
+      .get();
+    expect(standing).toBe(1);
+    expect(s.db.connection.prepare('SELECT COUNT(*) FROM orchestration_runs').pluck().get()).toBe(
+      1,
+    );
+  });
+
+  // Review fix (P2): a lead that is on but cannot work must not take a run it cannot serve.
+  it('gives a run its own lead when the project has lost its VM', async () => {
+    const s = await setupBoard({ standingLead: true });
+    await leadOn(s);
+    expect(s.workspace.projectVm.remove(s.project.id)).toBe(true);
+    const first = await ready(s, 'Dark mode');
+    const second = await ready(s, 'Light mode');
+
+    const started = await s.post(`/api/tickets/${first.id}/start`);
+    expect(started.status).toBe(200);
+    const run = TicketDetailDtoSchema.parse(started.body).currentRun;
+    expect(leadModeOf(s, run?.id)).not.toBe('standing');
+    // Nothing standing, so a second Start is not held back either.
+    expect(s.board.standingTicketOf(s.project.id)).toBeNull();
+    expect((await s.post(`/api/tickets/${second.id}/start`)).status).toBe(200);
+  });
+
+  it('gives a run its own lead when the workflow is one the standing lead cannot run', async () => {
+    const s = await setupBoard({ standingLead: true });
+    await leadOn(s);
+    // The owner edits the workflow after switching the lead on: the planner goes.
+    await supportedWorkflow(s, false);
+    const first = await ready(s, 'Dark mode');
+
+    const started = await s.post(`/api/tickets/${first.id}/start`);
+    expect(started.status).toBe(200);
+    const run = TicketDetailDtoSchema.parse(started.body).currentRun;
+    expect(leadModeOf(s, run?.id)).not.toBe('standing');
+    expect(s.board.standingTicketOf(s.project.id)).toBeNull();
+  });
+
+  // Review fix (P3): a cancelled ticket's run is still open until the stop is confirmed.
+  it("keeps the limit while a cancelled ticket's run is still winding down", async () => {
+    const s = await setupBoard({ standingLead: true });
+    await leadOn(s);
+    const first = await ready(s, 'Dark mode');
+    const second = await ready(s, 'Light mode');
+    const started = await s.post(`/api/tickets/${first.id}/start`);
+    const runId = TicketDetailDtoSchema.parse(started.body).currentRun?.id ?? '';
+
+    expect((await s.post(`/api/tickets/${first.id}/move`, { status: 'CANCELLED' })).status).toBe(
+      200,
+    );
+    // The fake agents stop at once. Put the run back in the state a real stop passes through, with
+    // its ticket already cancelled and the agents' exit not yet confirmed.
+    s.db.connection
+      .prepare("UPDATE orchestration_runs SET status = 'CANCELLING' WHERE id = ?")
+      .run(runId);
+    expect((await s.detail(first.id)).ticket.status).toBe('CANCELLED');
+    const refused = await s.post(`/api/tickets/${second.id}/start`);
+    expect(refused.status).toBe(409);
+    expect(ErrorDtoSchema.parse(refused.body).error.code).toBe('lead_busy');
+
+    s.db.connection
+      .prepare("UPDATE orchestration_runs SET status = 'CANCELLED' WHERE id = ?")
+      .run(runId);
     expect((await s.post(`/api/tickets/${second.id}/start`)).status).toBe(200);
   });
 });

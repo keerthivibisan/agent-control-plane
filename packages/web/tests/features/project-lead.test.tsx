@@ -126,11 +126,42 @@ describe('the opt-in', () => {
     );
   });
 
-  it('still lets the owner switch off a lead whose project lost its VM', async () => {
-    const s = server({ lead: leadOn({ hasVm: false, flowIssues: ['x'] }) });
+  it('says a lead that is on but lost its VM is not working, and still lets the owner switch it off', async () => {
+    const s = server({ lead: leadOn({ hasVm: false }) });
     renderPage(s);
     const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Switch off' });
     expect(button.disabled).toBe(false);
+    const note = screen.getByTestId('lead-not-working');
+    expect(note.textContent).toContain(
+      'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
+    );
+    expect(note.textContent).toContain('Create the VM first, in the project’s Settings.');
+    expect(within(note).getByRole('link').getAttribute('href')).toBe(`#/p/${PROJECT_ID}/settings`);
+    // Not the "cannot switch on" block: the lead is on.
+    expect(screen.queryByTestId('lead-blocked')).toBeNull();
+  });
+
+  it('lists why a lead that is on cannot work with the workflow as it is now', async () => {
+    const s = server({
+      lead: leadOn({ flowIssues: ['The workflow has no planner; the standing lead needs one.'] }),
+    });
+    renderPage(s);
+    const note = await screen.findByTestId('lead-not-working');
+    expect(
+      within(note)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['The workflow has no planner; the standing lead needs one.']);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Switch off' }).disabled).toBe(
+      false,
+    );
+  });
+
+  it('shows no "not working" note for a lead that is on and able to work', async () => {
+    const s = server({ lead: leadOn() });
+    renderPage(s);
+    await screen.findByRole('button', { name: 'Switch off' });
+    expect(screen.queryByTestId('lead-not-working')).toBeNull();
     expect(screen.queryByTestId('lead-blocked')).toBeNull();
   });
 

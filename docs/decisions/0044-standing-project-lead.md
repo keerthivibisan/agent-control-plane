@@ -327,9 +327,12 @@ step 4.
   does the simpler, safer thing: while the project's lead is on and **another ticket's open run is
   a standing run**, `POST /api/tickets/:id/start` is refused with `409 lead_busy` and the sentence
   "The project lead is working on <key>. Start this ticket when that run is over." Nothing is made
-  for the refused ticket. The rule is stateless: it reads the project's active tickets, their runs'
-  stored mode and whether the run is still open, so it survives a restart and needs no new table.
-  Runs that began with their own lead never count, and switching the lead off lifts the limit.
+  for the refused ticket. The rule is stateless: it reads the project's open runs (not terminal) and
+  their stored mode, whatever column their ticket is in, so a cancelled ticket's run still counts
+  until its stop is confirmed; it survives a restart and needs no new table. The rule is checked
+  twice in `startTicket`: early, for a fast refusal, and again in the same synchronous step as
+  `createTicketRun`, so two Starts that overlap cannot both make a standing run. Runs that began
+  with their own lead never count, and switching the lead off lifts the limit.
   The `project_lead_start_requests` table and its repository (step 1) stay unused; the view's
   `queue.queuedTickets` is always 0 and `queue.admittedTicketId` is the ticket the lead works.
   A queue can be added later without a change of shape. The owner's pause is switching the lead
@@ -392,8 +395,14 @@ step 4.
   live server and `"disabled"` where no lead session can start (demo mode).
 - With step 6, switching the lead on makes new ticket runs of that project follow it, on a server
   that dispatches (a live one); where dispatch is off the switch has no effect on a run, except
-  that it holds one session slot back (§9), and the answer says so. A project's VM can be removed after the lead was switched on; the switch stays on,
-  the answer shows `hasVm: false`, and a later dispatch step must check the VM when it claims.
+  that it holds one session slot back (§9), and the answer says so. A project's VM can be removed,
+  or its workflow edited, after the lead was switched on; the switch stays on and the answer shows
+  `hasVm: false` or `flowIssues`. From step 6 the lead then serves nothing: `serves(projectId)`
+  needs a VM row and a workflow with no issues at the moment a run is made, so a Start gets a lead
+  of its own (the safe side), and the page says the lead is on but not working, with the reason.
+- **Consent after upgrade.** Migration 0025 sets every lead's `enabled` to 0 once. Before step 6 a
+  lead could be switched on only through the API; none goes live on upgrade without the owner
+  turning it on in the page that shows what it does. Notes, questions, events and turns are kept.
 - Events are never pruned in this step. They hold ids and keys only and are removed with their run,
   ticket or project, but a very long-lived project grows. A later step may prune handled events of
   finished runs.

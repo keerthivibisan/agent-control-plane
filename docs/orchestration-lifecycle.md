@@ -256,7 +256,10 @@ release of the rest in one transaction and ends the turn `yielded`. Every other 
 interrupt: its events go back to the queue and the third try blocks them. A restart makes running
 turns `interrupted` and the lead waits for the owner's Continue (step 6: the button on the Lead
 page, `POST /api/projects/:id/lead/continue`). The lead works one ticket per project: while another
-ticket's run is a standing run and open, a Start is refused (`409 lead_busy`), not queued. With
+ticket's run is a standing run and open (whatever its ticket's column, so a cancelled ticket counts
+until its stop is confirmed), a Start is refused (`409 lead_busy`), not queued; the check is made
+again right before the run is made. The lead serves a run only while the project has its VM and a
+supported workflow. With
 the flag off, or the project's lead off, none of this runs and a run starts exactly as in §0.5.
 
 ## 1. Principles

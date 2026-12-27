@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MIGRATIONS_DIR,
   createProjectLeadRepositories,
+  createRepositories,
   loadMigrations,
   openDatabase,
   type AcpDatabase,
@@ -1400,6 +1401,60 @@ describe('round 2: updates are held to the rules of inserts', () => {
         ).toThrow(/cannot move/);
       }
     });
+  });
+});
+
+describe('migration 0025 switches every lead off once (ADR-0044 step 6)', () => {
+  it('upgrades a 0024 database with a lead on to the same lead off, and keeps its rows', () => {
+    const dir = join(tempDir(), 'upto-24');
+    mkdirSync(dir);
+    for (const m of loadMigrations(DEFAULT_MIGRATIONS_DIR).filter((m) => m.version <= 24)) {
+      const name = `${String(m.version).padStart(4, '0')}_${m.name}.sql`;
+      copyFileSync(join(DEFAULT_MIGRATIONS_DIR, name), join(dir, name));
+    }
+    const path = join(tempDir(), 'old.sqlite');
+    const old = openDatabase(path, { migrationsDir: dir });
+    const first = old.connection;
+    const ids: string[] = [];
+    const oldRepos = leadRepos(old);
+    for (const [name, on] of [
+      ['one', true],
+      ['two', false],
+    ] as const) {
+      const projectId = createRepositories(old).projects.insert({
+        name,
+        rootPath: `/home/user/${name}`,
+      }).id;
+      const lead = oldRepos.leads.setEnabled(projectId, on);
+      ids.push(projectId);
+      if (on) oldRepos.notes.add(lead.id, { text: 'Prefer small changes.', author: 'lead' });
+    }
+    expect(
+      first.prepare('SELECT enabled FROM project_leads ORDER BY created_at, id').pluck().all(),
+    ).toEqual([1, 0]);
+    old.close();
+
+    const migrated = openDatabase(path);
+    try {
+      const repos = leadRepos(migrated);
+      // Off for both: the owner switches a lead on again on the Lead page.
+      expect(ids.map((id) => repos.leads.get(id)?.enabled)).toEqual([false, false]);
+      // Nothing else is lost.
+      const lead = repos.leads.get(ids[0] ?? '');
+      expect(repos.notes.list(lead?.id ?? '').map((n) => n.text)).toEqual([
+        'Prefer small changes.',
+      ]);
+      // Once: switching a lead on afterwards sticks, and reopening does not undo it.
+      repos.leads.setEnabled(ids[0] ?? '', true);
+    } finally {
+      migrated.close();
+    }
+    const again = openDatabase(path);
+    try {
+      expect(leadRepos(again).leads.get(ids[0] ?? '')?.enabled).toBe(true);
+    } finally {
+      again.close();
+    }
   });
 });
 

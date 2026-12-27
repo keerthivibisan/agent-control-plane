@@ -14,6 +14,7 @@ import {
   createCodeMapRepositories,
   createOrchestrationRepositories,
   createProjectLeadRepositories,
+  createRedesignRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -24,6 +25,7 @@ import { createApp } from './app.js';
 import { createCheckService } from './board/checks.js';
 import { createProjectHarness } from './board/harness.js';
 import { createBoardService } from './board/service.js';
+import { createLeadFlowIssues } from './lead/flow-issues.js';
 import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
@@ -367,10 +369,18 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const wakeLead = { current: (): Promise<void> => Promise.resolve() };
   // An accepted `yield_lead` tells the loop, which is made after the control service.
   const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
+  const redesignRepos = createRedesignRepositories(db, { now });
+  const leadFlowIssues = createLeadFlowIssues({
+    workflow: redesignRepos.workflow,
+    setup: workspaceRepos.projectSetup,
+    logger,
+  });
   const standingLead = leadDispatch
     ? createStandingLead({
         repos: projectLeadRepos,
         modeOf: (runId) => orchestrationRepos.runs.getLeadMode(runId),
+        vmOf: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+        flowIssuesOf: (projectId) => leadFlowIssues(projectId),
         dispatch: () => leadDispatch,
         onRecorded: () => void wakeLead.current(),
         logger,

@@ -20,7 +20,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ticket's key (not queued), and switching the lead off lifts the limit. New:
   `POST /api/projects/:id/lead/continue`; the lead's view gains `needsContinue`, `turns` and a
   `dispatch` that can be `enabled`. Adds database migration 0025 (a turn's provider session id);
-  back up first. Tested with fake agents only: no real run with a real lead yet.
+  back up first. **Migration 0025 also switches every project lead off, once:** a lead switched on
+  earlier through the API does not go live on upgrade, and the owner switches it on again on the
+  Lead page (its notes, questions, events and turns are kept). The lead serves a run only while
+  the project still has its VM and a workflow the lead supports; if the VM is removed or the
+  workflow is edited after the switch, the page says "on, but not working" with the reason, and
+  tickets started then get a lead of their own. A cancelled ticket's run still counts as the
+  lead's open run until its stop is confirmed, and two Starts that overlap cannot both take the
+  lead. Tested with fake agents only: no real run with a real lead yet.
 - **The standing lead's tool bridge, switched off** (ADR-0044 §8 step 5). Behind the same
   server-internal flag, a standing lead's turn gets its own tools: the lead's ticket tools with a
   required `runId` (a call without it, naming another run or from an old turn is refused before

@@ -42,7 +42,11 @@ const STATE_TONE: Record<Lead['state'], PillTone> = {
 /** The opt-in: refused in the UI where the server would refuse too (no VM, unsupported workflow). */
 function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
   const O = C.optIn;
-  const blocked = !lead.enabled && (!lead.hasVm || lead.flowIssues.length > 0);
+  // What stops the lead working: the same two reasons the server checks before it serves a run.
+  const cannotWork = !lead.hasVm || lead.flowIssues.length > 0;
+  const blocked = !lead.enabled && cannotWork;
+  // On, but unable to work: new runs get their own lead, and the owner is told why.
+  const notWorking = lead.enabled && cannotWork;
   const switching = actions.pending === 'switch';
   const failed = actions.failed?.key === 'switch' ? actions.failed : null;
   return (
@@ -55,7 +59,7 @@ function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
           <Button
             variant={lead.enabled ? 'secondary' : 'primary'}
             disabled={actions.pending !== null || blocked}
-            aria-describedby={blocked ? 'lead-opt-in-blocked' : undefined}
+            aria-describedby={cannotWork ? 'lead-opt-in-blocked' : undefined}
             onClick={() =>
               void actions.run('switch', (client) =>
                 setProjectLeadEnabled(client, lead.projectId, !lead.enabled),
@@ -66,8 +70,13 @@ function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
           </Button>
         </div>
         <p className="text-dim">{O.whatChanges}</p>
-        {blocked ? (
-          <div id="lead-opt-in-blocked" className="flex flex-col gap-1" data-testid="lead-blocked">
+        {cannotWork ? (
+          <div
+            id="lead-opt-in-blocked"
+            className="flex flex-col gap-1"
+            data-testid={notWorking ? 'lead-not-working' : 'lead-blocked'}
+          >
+            {notWorking ? <p className="text-warning">{O.notWorking}</p> : null}
             {!lead.hasVm ? (
               <p>
                 {O.needsVm}{' '}

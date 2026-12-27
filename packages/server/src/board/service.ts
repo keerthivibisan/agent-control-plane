@@ -3,6 +3,7 @@ import {
   HARNESS_TICKET_TEMPLATE,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_TICKET,
+  RunStatusSchema,
   TICKET_STAGES,
   WorkflowGraphInvalidError,
   approvalsOf,
@@ -593,13 +594,38 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     return run !== null && !TERMINAL_RUN.has(run.status);
   }
 
-  /** The ticket whose open run was made for the standing lead. */
-  function standingTicket(projectId: string): Ticket | undefined {
+  /**
+   * The open run the standing lead serves in this project, whatever its ticket's column: a ticket
+   * that was cancelled leaves its run open until the stop is confirmed, and the lead is still on
+   * it (ADR-0044 step 6). Read from the runs table, not from the tickets.
+   */
+  function standingRun(projectId: string): { runId: string; ticketId: string | null } | undefined {
     const standing = deps.standingLead;
     if (standing === undefined) return undefined;
-    return ws.tickets
-      .listForProject(projectId, { statuses: ['ACTIVE'] })
-      .find((t) => t.currentRunId !== null && standing.isStanding(t.currentRunId) && isRunOpen(t));
+    const open = RunStatusSchema.options.filter((status) => !TERMINAL_RUN.has(status));
+    const run = orch.runs
+      .listByStatus(open)
+      .find((r) => r.projectId === projectId && standing.isStanding(r.id));
+    return run === undefined ? undefined : { runId: run.id, ticketId: run.ticketId };
+  }
+
+  /**
+   * Refuses a Start while the standing lead works another run of the project (409 `lead_busy`).
+   * Called early, for a fast refusal, and again in the same synchronous step as run creation, so
+   * two Starts that both passed the early check cannot both make a standing run.
+   */
+  function refuseWhileLeadBusy(ticket: Ticket): void {
+    if (deps.standingLead?.serves(ticket.projectId) !== true) return;
+    const busy = standingRun(ticket.projectId);
+    if (busy === undefined) return;
+    const working = busy.ticketId === null ? undefined : ws.tickets.getById(busy.ticketId);
+    throw new HttpError(
+      409,
+      'lead_busy',
+      working === undefined
+        ? 'The project lead is working on another ticket. Start this ticket when that run is over.'
+        : `The project lead is working on ${working.key}. Start this ticket when that run is over.`,
+    );
   }
 
   // ------------------------------------------------------------------ run start (ADR-0023)
@@ -1032,7 +1058,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     },
 
     standingTicketOf(projectId) {
-      return standingTicket(projectId)?.id ?? null;
+      return standingRun(projectId)?.ticketId ?? null;
     },
 
     async startTicket(ticketId, body) {
@@ -1048,16 +1074,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       }
       // ADR-0044 §8 step 6: the standing lead works one ticket per project at a time. A second
       // Start is refused, not queued: the owner starts it when the first run is over.
-      if (deps.standingLead?.serves(ticket.projectId) === true) {
-        const busy = standingTicket(ticket.projectId);
-        if (busy !== undefined) {
-          throw new HttpError(
-            409,
-            'lead_busy',
-            `The project lead is working on ${busy.key}. Start this ticket when that run is over.`,
-          );
-        }
-      }
+      refuseWhileLeadBusy(ticket);
       const setup = await setupFor(ticket.projectId);
       if (deps.legacyTicketRuns !== true) await checkBranchPlan(ticket, setup);
       const { limits, budget } = runSettingsFromSetup(setup);
@@ -1088,6 +1105,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
         const prompts = ticketRunPrompts(ticket, limits, workflow.v1, { fullAuto: false });
         checkUnchanged(ticket);
+        // The checks above awaited: look again, with nothing awaited before the run is made.
+        refuseWhileLeadBusy(ticket);
         run = deps.control.createTicketRun({
           ...runBase(ticket, prompts, limits, budget),
           workflow: workflow.v1,
@@ -1135,6 +1154,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           }),
         };
         checkUnchanged(ticket);
+        // The checks above awaited: look again, with nothing awaited before the run is made.
+        refuseWhileLeadBusy(ticket);
         run = deps.control.createTicketRun({
           ...runBase(ticket, prompts, limits, budget),
           // A version 1 project's runs keep its workflow too, for the version 1 live view.

@@ -8,6 +8,7 @@ import {
   createHarnessRepositories,
   createOrchestrationRepositories,
   createProjectLeadRepositories,
+  createRedesignRepositories,
   createReviewLoopRepositories,
   createWorkspaceRepositories,
   openDatabase,
@@ -15,6 +16,7 @@ import {
 } from '@acp/db';
 import { createApp } from '../../src/app.js';
 import { createCheckService, type CheckService } from '../../src/board/checks.js';
+import { createLeadFlowIssues } from '../../src/lead/flow-issues.js';
 import { createStandingLead } from '../../src/lead/standing-lead.js';
 import { createProjectHarness } from '../../src/board/harness.js';
 import { createBoardService } from '../../src/board/service.js';
@@ -178,6 +180,14 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
       ? createStandingLead({
           repos: leadRepos,
           modeOf: (runId) => createOrchestrationRepositories(db).runs.getLeadMode(runId),
+          // As bootstrap wires them: the project's VM row and its workflow, read now.
+          vmOf: (projectId) =>
+            createWorkspaceRepositories(db).projectVm.get(projectId) !== undefined,
+          flowIssuesOf: createLeadFlowIssues({
+            workflow: createRedesignRepositories(db, { now }).workflow,
+            setup: createWorkspaceRepositories(db, { now }).projectSetup,
+            logger,
+          }),
           dispatch: () => true,
           logger,
         })

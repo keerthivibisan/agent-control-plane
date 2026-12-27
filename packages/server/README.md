@@ -249,9 +249,10 @@ and only when the project VM service exists, so never in demo mode.
   `queue.admittedTicketId`, the ticket the lead works.
 - **Continue.** `POST .../lead/continue` (CSRF) clears the wait after a restart and requeues the
   lead's blocked events; `409 lead_off` while the lead is off.
-- **One ticket at a time.** With the lead on, `BoardService.startTicket` refuses a second Start
-  with `409 lead_busy` while another ticket's open run is a standing run
-  (`standingTicketOf`); it is not queued, and the rule reads stored state only.
+- **One ticket at a time.** With the lead on (and serving), `BoardService.startTicket` refuses a
+  second Start with `409 lead_busy` while an open run of the project is a standing run (read from
+  the runs table, whatever its ticket's column; `standingTicketOf`); it is not queued. The check is
+  made early and again in the same synchronous step as `createTicketRun`.
 - **Enabling is refused** with a `409` and a plain sentence when the project has no VM
   (`lead_needs_vm`) or its workflow is not the simple flow (`lead_workflow_unsupported`, from core's
   `projectLeadFlowIssues`). Turning it off always works. `GET` makes no row.
@@ -265,8 +266,11 @@ and only when the project VM service exists, so never in demo mode.
 tests pass it explicitly; not an environment variable or a setting). It starts nothing for a
 project whose owner has not switched the lead on. Off, none of the three modules below is even made, and a run starts as before.
 
+- `lead/flow-issues.ts`: reads, without waiting, why the project's workflow is not one the lead
+  supports (`projectLeadFlowIssues` of the stored graph); `undefined` when it cannot be read.
 - `lead/standing-lead.ts`: decides at run creation whether the standing lead serves a run (the
-  project's lead is on; recorded once in `orchestration_runs.lead_mode`) and turns engine
+  project's lead is on, the project has its VM row and its workflow has no issues; recorded once
+  in `orchestration_runs.lead_mode`) and turns engine
   transitions into lead events (`milestonesOf`, pure). The control service calls it after each
   committed transition and for the owner's chat message; a failure is logged, never thrown. A
   standing run's own lead session is skipped (`startAgent`).
