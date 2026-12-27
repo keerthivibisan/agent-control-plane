@@ -2530,19 +2530,27 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         inVm: true,
       };
       const ended = (async () => {
-        const record = usageRecorder(runId, usage);
         try {
+          const record = usageRecorder(runId, usage);
           for await (const event of handle.events) {
             if (closed) break;
             record(event);
           }
         } catch (error) {
           logger.log('warn', 'lead turn stream failed', { runId, ...errorFields(error) });
+        } finally {
+          // The turn is over: its VM process group and read checkout go, then its slot frees.
+          // Each step runs even if an earlier one throws; the run's count is released last.
+          try {
+            releaseVm(lead.id);
+          } finally {
+            try {
+              endSession(slot, lead.id);
+            } finally {
+              leave();
+            }
+          }
         }
-        // The turn is over: its VM process group and read checkout go, then its slot frees.
-        releaseVm(lead.id);
-        endSession(slot, lead.id);
-        leave();
       })().catch((error: unknown) => {
         logger.log('error', 'lead turn pump failed', errorFields(error));
       });
@@ -2735,7 +2743,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (stopped) {
         unconfirmed.delete(agentRunId);
         // ADR-0044 §8 step 3: sessions of this agent whose stop was not confirmed count no more.
-        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) slot.release();
+        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) freeSlot(slot);
         slotsAwaitingStop.delete(agentRunId);
       } else {
         countDiagnostic('vm-agent-not-stopped');
@@ -3350,18 +3358,27 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function endSession(slot: SessionSlot, agentRunId: string): void {
     const gone = releases.get(agentRunId);
     if (gone === undefined) {
-      slot.release();
+      freeSlot(slot);
       return;
     }
     void gone.then((stopped) => {
       if (stopped || !unconfirmed.has(agentRunId)) {
-        slot.release();
+        freeSlot(slot);
         return;
       }
       const held = slotsAwaitingStop.get(agentRunId) ?? [];
       held.push(slot);
       slotsAwaitingStop.set(agentRunId, held);
     });
+  }
+
+  /** Frees a session slot; a release that throws is logged, never left to reject unhandled. */
+  function freeSlot(slot: SessionSlot): void {
+    try {
+      slot.release();
+    } catch (error) {
+      logger.log('warn', 'session slot release failed', { key: slot.key, ...errorFields(error) });
+    }
   }
 
   function launchOn(

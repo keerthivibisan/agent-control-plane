@@ -353,6 +353,34 @@ describe('a standing-lead turn through the control service', () => {
     expect(b.leadAgents()).toHaveLength(0);
   }, 30_000);
 
+  it('a turn that ends still frees the run even if its slot release throws', async () => {
+    const b = await turnSetup();
+    b.control.stopRun(b.runId);
+    await b.settle();
+    const released = vi.fn(() => {
+      throw new Error('the scheduler is gone');
+    });
+    const slot = { class: 'standing-lead' as const, key: 'throwing-release', release: released };
+    const outcome = await b.control.startLeadTurn({
+      projectId: b.project.id,
+      runId: b.runId,
+      turnId: 'turn-1',
+      generation: 1,
+      prompt: 'Look at the run.',
+      slot,
+    });
+    expect(outcome).toMatchObject({ ok: true });
+    const agent = await nextLeadAgent(b, 1);
+    expect(b.control.activeRuns(b.project.id).map((r) => r.runId)).toEqual([b.runId]);
+    agent.finish('success');
+    await b.settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await b.settle();
+    expect(released).toHaveBeenCalledTimes(1);
+    // The run's count is released last, even though the slot release before it threw.
+    expect(b.control.activeRuns(b.project.id)).toEqual([]);
+  }, 30_000);
+
   it('a VM that fails to prepare refuses the turn and releases the hold', async () => {
     const b = await turnSetup();
     b.control.stopRun(b.runId);
