@@ -666,6 +666,8 @@ describe('the dependency cache of setup steps (ADR-0045)', { timeout: 30_000 }, 
     expect(cacheMounts(args)).toEqual([`type=volume,source=${volume},target=/acp-cache`]);
     const env = args.filter((_, i) => args[i - 1] === '--env');
     expect(env).toEqual(['HOME=/tmp', ...DEP_CACHE_ENV.map(([n, v]) => `${n}=${v}`)]);
+    // Yarn Berry's own cacheFolder (zero-installs) stays as the project set it.
+    expect(args.some((a) => a.startsWith('YARN_CACHE_FOLDER'))).toBe(false);
     // Every one of those is its own argument, before the image; the step's argv is last.
     expect(args.slice(args.indexOf(IMAGE))).toEqual([IMAGE, 'pnpm', 'pass']);
   });

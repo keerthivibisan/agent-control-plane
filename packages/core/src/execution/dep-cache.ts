@@ -19,7 +19,6 @@ export const DEP_CACHE_ENV: readonly (readonly [name: string, value: string])[] 
   ['npm_config_cache', `${DEP_CACHE_MOUNT}/npm`],
   ['npm_config_store_dir', `${DEP_CACHE_MOUNT}/pnpm-store`],
   ['PIP_CACHE_DIR', `${DEP_CACHE_MOUNT}/pip`],
-  ['YARN_CACHE_FOLDER', `${DEP_CACHE_MOUNT}/yarn`],
   ['CARGO_HOME', `${DEP_CACHE_MOUNT}/cargo`],
   ['GOMODCACHE', `${DEP_CACHE_MOUNT}/go`],
 ];
@@ -153,7 +152,9 @@ export interface DepCacheInitInput {
  * The one container that runs as root (ADR-0045 §4): a new named volume is owned by root, and the
  * setup step runs as the server's own user, so something has to hand the folder over. It has no
  * network, no capability but CHOWN, no project files and no access to anything but the volume, and
- * runs `chown <uid>:<gid> /acp-cache` (not recursive).
+ * runs `chown <uid>:<gid> /acp-cache` (not recursive). The image's own ENTRYPOINT is replaced with
+ * `chown` (`--entrypoint`, before the image), so an image that sets one never runs it as root and
+ * never receives these arguments.
  */
 export function depCacheInitArgv(input: DepCacheInitInput): string[] {
   const { uid, gid } = input.user;
@@ -199,8 +200,10 @@ export function depCacheInitArgv(input: DepCacheInitInput): string[] {
     '0.5',
     '--mount',
     `type=volume,source=${input.volume},target=${DEP_CACHE_MOUNT}`,
-    input.image,
+    // The image's ENTRYPOINT would otherwise run as root and get `chown …` as its arguments.
+    '--entrypoint',
     'chown',
+    input.image,
     `${uid}:${gid}`,
     DEP_CACHE_MOUNT,
   ];

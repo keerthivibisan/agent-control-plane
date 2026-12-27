@@ -393,13 +393,14 @@ boundary:
   or checks. The owner can switch the cache off ("Cache dependencies between setup runs", on the
   Harness page) or remove the volumes with Docker at any time.
 - **Argument arrays only.** The mount (`--mount type=volume,source=<name>,target=/acp-cache`) and
-  the seven cache variables (`XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
-  `PIP_CACHE_DIR`, `YARN_CACHE_FOLDER`, `CARGO_HOME`, `GOMODCACHE`) are fixed in core and each is
-  its own argument; no text reaches a shell. The builders refuse a volume that is not exactly the
+  the six cache variables (`XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
+  `PIP_CACHE_DIR`, `CARGO_HOME`, `GOMODCACHE`) are fixed in core and each is its own argument
+  (`YARN_CACHE_FOLDER` is deliberately not set, so a Yarn Berry project keeps the cache folder it
+  chose); no text reaches a shell. The builders refuse a volume that is not exactly the
   project's own, and a hostile project id or path throws instead of being quoted.
 - **One narrow root container.** A new volume belongs to root and the step runs as the server's
-  user, so one short container runs `chown <uid>:<gid> /acp-cache` first, in the project's own image:
-  no network, `--cap-drop ALL --cap-add CHOWN`, `no-new-privileges`, a read-only root filesystem,
+  user, so one short container runs `chown <uid>:<gid> /acp-cache` first, in the project's own image,
+  started with `--entrypoint chown` (the image's own ENTRYPOINT never runs as root): no network, `--cap-drop ALL --cap-add CHOWN`, `no-new-privileges`, a read-only root filesystem,
   small limits, no checkout, only the volume. It is the only container the app starts as root, and
   it is named `acp-check-<id>` with the `acp.project` label, so a stop and the startup sweep find it.
 - **The sweep removes only the project's own volumes.** After a setup run it keeps the two newest by

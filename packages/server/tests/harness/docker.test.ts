@@ -398,7 +398,16 @@ describe('prepareDepVolume (ADR-0045)', { timeout: 30_000 }, () => {
         '--',
         input.volume,
       ],
-      expect.arrayContaining(['run', '--user', '0:0', '--cap-add', 'CHOWN', 'chown', '501:20']),
+      expect.arrayContaining([
+        'run',
+        '--user',
+        '0:0',
+        '--cap-add',
+        'CHOWN',
+        '--entrypoint',
+        'chown',
+        '501:20',
+      ]),
     ]);
     for (const call of calls) expect(call.file).toBe('docker');
     expect(calls.every((c) => c.options.shell === false)).toBe(true);

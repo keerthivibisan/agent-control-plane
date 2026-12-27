@@ -237,11 +237,15 @@ describe('depCacheInitArgv', () => {
       '0.5',
       '--mount',
       `type=volume,source=acp-deps-proj-1-${KEY},target=${DEP_CACHE_MOUNT}`,
-      'node:22',
+      '--entrypoint',
       'chown',
+      'node:22',
       '501:20',
       DEP_CACHE_MOUNT,
     ]);
+    // The entrypoint is docker's own option, before the image; only the two chown arguments follow it.
+    expect(argv.indexOf('--entrypoint')).toBeLessThan(argv.indexOf('node:22'));
+    expect(argv.slice(argv.indexOf('node:22') + 1)).toEqual(['501:20', DEP_CACHE_MOUNT]);
     // No bind mount of any checkout, and no environment.
     expect(argv.join(' ')).not.toContain('type=bind');
     expect(argv).not.toContain('--env');
@@ -286,11 +290,13 @@ describe('dockerRunArgv with a dependency cache (setup steps)', () => {
       'npm_config_cache=/acp-cache/npm',
       'npm_config_store_dir=/acp-cache/pnpm-store',
       'PIP_CACHE_DIR=/acp-cache/pip',
-      'YARN_CACHE_FOLDER=/acp-cache/yarn',
       'CARGO_HOME=/acp-cache/cargo',
       'GOMODCACHE=/acp-cache/go',
     ]);
-    expect(DEP_CACHE_ENV).toHaveLength(7);
+    expect(DEP_CACHE_ENV).toHaveLength(6);
+    // Yarn Berry's own cacheFolder (zero-installs) must stay as the project sets it.
+    expect(DEP_CACHE_ENV.map(([name]) => name)).not.toContain('YARN_CACHE_FOLDER');
+    expect(argv.join(' ')).not.toContain('YARN');
     // Everything docker reads comes before the image; the step's own argv is untouched after it.
     expect(mountAt).toBeLessThan(image);
     expect(argv.slice(image)).toEqual(['node:22', 'pnpm', 'install']);

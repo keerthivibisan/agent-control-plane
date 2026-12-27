@@ -35,8 +35,8 @@ is exactly that, so it must be narrow, owned by the app, and never reachable by 
 3. **Mount and environment.** The volume is mounted at `/acp-cache`, and the step gets
    `XDG_CACHE_HOME=/acp-cache/xdg`, `npm_config_cache=/acp-cache/npm`,
    `npm_config_store_dir=/acp-cache/pnpm-store`, `PIP_CACHE_DIR=/acp-cache/pip`,
-   `YARN_CACHE_FOLDER=/acp-cache/yarn`, `CARGO_HOME=/acp-cache/cargo` and
-   `GOMODCACHE=/acp-cache/go`. The names and values are fixed in core; a project cannot choose
+   `CARGO_HOME=/acp-cache/cargo` and `GOMODCACHE=/acp-cache/go`. `YARN_CACHE_FOLDER` is not set
+   (see Consequences). The names and values are fixed in core; a project cannot choose
    them. Each is its own `--env NAME=value` argument and the volume is one `--mount` argument, all
    before the image, from core's pure `dockerRunArgv`; no shell is involved. The builder refuses a
    volume that is not exactly `acp-deps-<this project's id>-<16 hex>`.
@@ -45,7 +45,10 @@ is exactly that, so it must be narrow, owned by the app, and never reachable by 
    volume's top folder to that user: `docker run --rm` with no network, `--cap-drop ALL`
    `--cap-add CHOWN`, `no-new-privileges`, a read-only root filesystem, small limits, no checkout,
    only the volume mounted, running `chown <uid>:<gid> /acp-cache` (not recursive) in the project's
-   own image. This is the only container the app starts as root, and it is what makes the cache
+   own image. The command is set with `--entrypoint chown` before the image, then the two
+   arguments, so an image that has its own ENTRYPOINT never runs it as root and does not receive
+   `chown` as its arguments (without it, such an image would fail the step silently, and the cache
+   would never be used). This is the only container the app starts as root, and it is what makes the cache
    writable. It runs once per setup call that uses a cache, so a volume a crash left half-made
    still works. It carries the `acp.project` label and a `acp-check-<id>` name, so a stop and the
    startup sweep treat it like any other container.
@@ -94,7 +97,8 @@ is exactly that, so it must be narrow, owned by the app, and never reachable by 
   reaches a check (`node_modules`, ADR-0041 Consequences) is unchanged, as before this ADR.
 - **The root container is narrow.** It has no network, no checkout, one capability and no way to
   pick its command: the argument array is fixed by core and only the user ids, the volume and the
-  image vary, all validated. It runs the image's own `chown`.
+  image vary, all validated. It runs the image's own `chown` binary, started as the container's
+  entrypoint (`--entrypoint chown`), not through the image's ENTRYPOINT.
 - Nothing about the cache is read from `.acp/harness.json`: the switch and the image are the
   owner's.
 
@@ -120,6 +124,12 @@ is exactly that, so it must be narrow, owned by the app, and never reachable by 
   is as slow as before.
 - Docker holds up to two cache volumes per project at a time (more briefly), as large as the
   project's downloads. The owner can remove them with Docker.
+- Yarn: `YARN_CACHE_FOLDER` is not set. It would override Yarn Berry's `cacheFolder` from
+  `.yarnrc.yml` (the environment wins over the rc file), so a project with `enableGlobalCache:
+false` and a committed `.yarn/cache` (zero-installs) would fill the volume instead of its
+  checkout, and a check, which has no cache, could not resolve its packages. Yarn 1 still benefits
+  from `XDG_CACHE_HOME`, which it reads for its cache; Yarn Berry keeps the cache location the
+  project chose, so it gets no download cache from this ADR.
 - `CARGO_HOME` and `GOMODCACHE` as set here replace the image's own locations. An image that keeps
   its Rust toolchain in `CARGO_HOME` (such as the official `rust` image, where it is
   `/usr/local/cargo`) will not find its tools in the cache folder. Such a project switches the
