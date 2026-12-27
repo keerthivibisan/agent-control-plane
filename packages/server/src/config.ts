@@ -41,7 +41,6 @@ const EnvSchema = z.object({
       'ACP_CODEX_BIN must be one program name or path',
     )
     .default('codex'),
-  // ADR-0034 CM-5: `off` keeps ticket runs from building or using a code map (measured runs).
   // The most roots (runs, chats, lead turns) that run at once (ADR-0044 §9). A bad value stops
   // start-up: a cap that silently fell back to the default would hide a typo.
   ACP_MAX_SESSIONS: z.coerce
@@ -50,6 +49,7 @@ const EnvSchema = z.object({
     .min(MIN_CONFIGURED_SESSIONS, `ACP_MAX_SESSIONS must be at least ${MIN_CONFIGURED_SESSIONS}`)
     .max(MAX_CONFIGURED_SESSIONS, `ACP_MAX_SESSIONS must be at most ${MAX_CONFIGURED_SESSIONS}`)
     .default(MAX_MANAGED_SESSIONS),
+  // ADR-0034 CM-5: `off` keeps ticket runs from building or using a code map (measured runs).
   ACP_CODE_MAP: z.enum(['on', 'off'], { error: 'ACP_CODE_MAP must be on or off' }).default('on'),
 });
 

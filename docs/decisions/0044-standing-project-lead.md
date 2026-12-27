@@ -174,7 +174,7 @@ step 4.
      work: a run's lead, the lead's follow-up turn (ADR-0020), the project assistant's chat and a
      standing lead's turn. Every other session of a run (planner, researcher, helper, tester,
      reviewer, rework turn) is a **child**: it starts at once, whatever the roots hold, and is
-     counted for display only. The engine's own limits still bound the children (three live
+     counted, but not limited (the count is not shown anywhere yet). The engine's own limits still bound the children (three live
      helpers per run, the depth).
    - **Why roots only.** A hard cap over sessions that wait for each other can always deadlock: a
      lead with two parent helpers could fill three slots while the helpers' own children wait for a

@@ -31,7 +31,7 @@ export const LEAD_RESERVED_SESSIONS = 1;
  * - `standing-lead`: a standing lead's turn (ADR-0044), a root. The only class that may use the
  *   reserved slot.
  * - `root`: a run's lead, a follow-up turn or an assistant chat. Waits for a slot.
- * - `child`: every other session of a run. Never waits; counted for display only.
+ * - `child`: every other session of a run. Never waits; counted, but not limited (the count is not shown anywhere yet).
  */
 export type SessionClass = 'standing-lead' | 'root' | 'child';
 

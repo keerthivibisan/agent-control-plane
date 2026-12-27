@@ -255,7 +255,7 @@ makes one and passes it to the control service and the assistant.
 
 - **The cap gates roots only.** A root is a run's lead, a follow-up turn (`control/service.ts`), a
   project assistant chat (`assistant/service.ts`) or, later, a standing lead's turn. A child (a
-  planner, researcher, helper, tester or reviewer) is admitted at once and counted for display, so
+  planner, researcher, helper, tester or reviewer) is admitted at once and counted but not limited (the count is not shown anywhere yet), so
   a tree of agents that wait for each other is never stranded by the cap.
 - **The cap is `MAX_MANAGED_SESSIONS` (3), or `ACP_MAX_SESSIONS`** (2 to 16; a bad value stops
   start-up). One slot (`LEAD_RESERVED_SESSIONS`) is held back for a standing lead's turn only while
