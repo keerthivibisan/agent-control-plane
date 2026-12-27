@@ -10,7 +10,8 @@ export type DbErrorCode =
   | 'invalid_stored_value'
   | 'not_found'
   | 'conflict'
-  | 'open_failed';
+  | 'open_failed'
+  | 'backup_failed';
 
 export class DbError extends Error {
   readonly code: DbErrorCode;
@@ -37,6 +38,18 @@ export class MigrationError extends DbError {
     super(code, message, options);
     this.name = 'MigrationError';
     this.version = version;
+  }
+}
+
+/**
+ * The backup made before a migration could not be made, so nothing was migrated. The message is
+ * written for the owner: it names the backups folder and the free space needed (a path of the
+ * owner's own data folder, never a secret), so the server prints it at start-up.
+ */
+export class BackupError extends DbError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super('backup_failed', message, options);
+    this.name = 'BackupError';
   }
 }
 

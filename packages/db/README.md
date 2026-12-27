@@ -10,6 +10,7 @@ schemas. `@acp/server` is the only package that uses it.
 | Path (under `src/`)           | What it does                                                                       | Key exports                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `database.ts`                 | Opens the database: WAL, `foreign_keys=ON`, `busy_timeout` 5000 ms, file mode 0600 | `openDatabase`, `AcpDatabase`, `OpenDatabaseOptions`                      |
+| `backup.ts`                   | The backup made before pending migrations change an existing database              | `backupBeforeMigration`, `listBackups`, `BackupOptions`                   |
 | `migrations.ts`               | Loads, verifies and applies `migrations/NNNN_name.sql`                             | `runMigrations`, `loadMigrations`, `checksumOf`, `DEFAULT_MIGRATIONS_DIR` |
 | `transaction.ts`              | One synchronous write transaction (`BEGIN IMMEDIATE`); nested calls are savepoints | `withTransaction`                                                         |
 | `errors.ts`                   | Typed errors with a `code` (`not_found`, `conflict`, `invalid_input`, ...)         | `DbError`, `MigrationError`, `StoredValueError`                           |
@@ -38,6 +39,22 @@ withTransaction(db, () => {
 });
 const sessions = createQueries(db).listSessions({ topLevelOnly: true }, { limit: 50 });
 ```
+
+## Backup before migrating
+
+`openDatabase(path, { backup: { dir } })` writes a consistent copy of an **existing** database to
+`<dir>/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (NNNN: the first pending migration, time in UTC)
+before it applies anything. The copy is SQLite's `VACUUM INTO`, never a file copy of the live WAL
+database. The folder is 0700 and the file 0600; the newest 5 matching files are kept and nothing
+else in the folder is touched. No backup is made for a new or empty file, an in-memory database,
+`migrate: false`, or when no migration is pending (`runMigrations`' `beforeApply` hook is only
+called when something is pending, after the applied migrations were verified).
+
+Free space is checked first (the database and its `-wal` plus at least 16 MiB, or 10%). When the
+copy cannot be made the open throws `BackupError` (`code: 'backup_failed'`), whose message names the
+folder and the space needed, before any migration runs and with the database unchanged. The
+server passes `backup` for the live database only (never demo mode) and logs the path and size
+(`onBackup`).
 
 ## Schema conventions
 

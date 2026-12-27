@@ -1,5 +1,7 @@
 export * from './errors.js';
 export * from './database.js';
+export { DEFAULT_BACKUPS_KEPT, backupBeforeMigration, listBackups } from './backup.js';
+export type { BackupOptions } from './backup.js';
 export * from './migrations.js';
 export * from './transaction.js';
 export * from './repositories/index.js';

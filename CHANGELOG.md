@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Automatic database backup before a migration.** When the app starts with an existing database
+  that needs a newer schema, it first writes a consistent copy to
+  `<ACP_DATA_DIR>/backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (folder 0700, file 0600), keeps
+  the newest 5 and leaves other files in that folder alone. No backup for a new database, demo mode
+  or an ordinary start. If the backup cannot be made (low disk space, folder not writable) the app
+  does not migrate and does not start, and says which folder and how much space it needs. See
+  [START.md](START.md) for how to restore.
 - **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and
   turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is

@@ -97,6 +97,12 @@
   system only and only inside the data directory; no git command runs on the repository and its
   folder is never touched. Its sessions, events and usage are kept, detached; a purge of those is
   **[planned, Phase 2]**.
+- **Backups:** before applying a migration to an existing database, the server writes a copy to
+  `<ACP_DATA_DIR>/backups/` (SQLite's online backup; folder 0700, files 0600), keeps the newest 5
+  automatic ones and never touches other files there. It holds exactly what the database holds, so
+  it has the same sensitivity and the same rule: nothing else is stored in it. A failed backup
+  stops start-up before any migration. The log gets the backup's path and size only. The backups
+  are not purged by the app beyond that retention; remove them with the data folder.
 - The database never stores credentials.
 
 ## 4. Managed runs (ADR-0013)
