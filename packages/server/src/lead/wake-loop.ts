@@ -191,9 +191,10 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
       return;
     }
     if (!started.ok) {
-      slot.release();
+      // The launcher owns the slot and has freed it (after the VM's stop is confirmed, when it
+      // held one): releasing it here would free it too early.
       deps.logger.log('info', 'lead turn not started', { turnId: turn.id, code: started.reason });
-      endTurn(entry, 'launch-refused');
+      endTurn(entry, entry.endedBy ?? 'launch-refused');
       return;
     }
     entry.stop = () => started.stop();
@@ -320,10 +321,11 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
         stats.turnsInterrupted++;
         return true;
       }
+      // The entry stays in `active` until `runTurn` is over, so no second session for this lead
+      // can start beside a launch still under way; `runTurn` writes the interrupt itself.
       entry.endedBy = reason;
       sessions.cancel(entry.slotKey);
-      if (entry.stop !== undefined) entry.stop();
-      else endTurn(entry, reason);
+      entry.stop?.();
       return true;
     },
     forgetProject(projectId) {

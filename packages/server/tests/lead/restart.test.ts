@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 /** A data folder whose database has a lead with a turn that was running when the app stopped. */
-function seed() {
+function seed(options: { turn?: boolean } = {}) {
   const dataDir = tempDir('acp-lead-restart-');
   const claudeDir = tempDir('acp-lead-restart-claude-');
   const config = loadConfig({
@@ -77,11 +77,15 @@ function seed() {
     kind: 'run_started',
     sourceKey: `run:${run.id}:started`,
   });
-  const claim = lead.turns.claim(record.id, run.id);
-  if (!claim.ok) throw new Error('the seed turn was not claimed');
-  lead.turns.markRunning(claim.turn.id, agent.id);
+  let turnId = '';
+  if (options.turn ?? true) {
+    const claim = lead.turns.claim(record.id, run.id);
+    if (!claim.ok) throw new Error('the seed turn was not claimed');
+    lead.turns.markRunning(claim.turn.id, agent.id);
+    turnId = claim.turn.id;
+  }
   db.close();
-  return { config, leadId: record.id, turnId: claim.turn.id, projectId: project.id };
+  return { config, leadId: record.id, turnId, projectId: project.id };
 }
 
 async function boot(config: ReturnType<typeof loadConfig>, leadDispatch: boolean) {
@@ -126,6 +130,21 @@ describe('a restart with the standing lead', () => {
     expect(after.needsContinue).toBe(true);
     // Nothing woke: the event is queued, not claimed again, until the owner continues.
     expect(after.events).toEqual({ queued: 1, claimed: 0, blocked: 0 });
+  });
+
+  it('looks once at events queued before the stop, without waiting for another poke', async () => {
+    // A lead that was not interrupted, with an event nobody claimed before the app stopped.
+    const s = seed({ turn: false });
+    await boot(s.config, true);
+    let turn: ReturnType<typeof inspect>['turn'];
+    const until = Date.now() + 10_000;
+    while (turn === undefined && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      turn = inspect(s.config, s.leadId, s.projectId).turn;
+    }
+    // Refused for want of a VM, each try is quick: the first turn is enough to show it woke.
+    expect(turn?.generation).toBeGreaterThanOrEqual(1);
+    expect(inspect(s.config, s.leadId, s.projectId).needsContinue).toBe(false);
   });
 
   it('touches nothing about the lead while dispatch is off (the default)', async () => {

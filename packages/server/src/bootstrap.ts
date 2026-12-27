@@ -421,6 +421,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   if (leadWake !== undefined) {
     wakeLead.current = () => leadWake.wake();
     leadWake.recover();
+    // A lead that was not interrupted may have events queued before the stop: look once.
+    leadWake.wake().catch((error: unknown) => {
+      logger.log('error', 'lead wake failed', errorFields(error));
+    });
   }
   logger.log('info', 'managed agents', { enabled: controlService.enabled });
   const requestPoll = () => {

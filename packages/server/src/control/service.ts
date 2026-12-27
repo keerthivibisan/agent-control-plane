@@ -2411,7 +2411,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   async function startLeadTurn(input: LeadTurnStartInput): Promise<LeadTurnStart> {
     const { runId, slot } = input;
     let held = false;
+    // The run counts as at work from here to the end of the session (or the refusal), so a
+    // project is not removed under a turn that is still preparing its checkout or VM.
+    leadTurnRuns.set(runId, (leadTurnRuns.get(runId) ?? 0) + 1);
+    let counted = true;
+    const leave = (): void => {
+      if (!counted) return;
+      counted = false;
+      const left = (leadTurnRuns.get(runId) ?? 1) - 1;
+      if (left <= 0) leadTurnRuns.delete(runId);
+      else leadTurnRuns.set(runId, left);
+    };
     const refuse = (code: string): LeadTurnStart => {
+      leave();
       // Whatever was prepared for this turn goes with it; the slot frees once the VM is clear.
       if (held) {
         const leadId = leadOf(runId);
@@ -2504,7 +2516,6 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return refuse('start-failed');
     }
     logger.log('info', 'lead turn session started', { runId, turnId: input.turnId });
-    leadTurnRuns.set(runId, (leadTurnRuns.get(runId) ?? 0) + 1);
     const usage = {
       provider: adapter.provider,
       cwd: spec.cwd,
@@ -2524,9 +2535,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       // The turn is over: its VM process group and read checkout go, then its slot frees.
       releaseVm(lead.id);
       endSession(slot, lead.id);
-      const left = (leadTurnRuns.get(runId) ?? 1) - 1;
-      if (left <= 0) leadTurnRuns.delete(runId);
-      else leadTurnRuns.set(runId, left);
+      leave();
     })().catch((error: unknown) => {
       logger.log('error', 'lead turn pump failed', errorFields(error));
     });

@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never text), and a wake loop starts a fresh, read-only lead session in the project's VM through
   the reserved slot. Until the lead can yield (step 5), every turn ends as an interrupt, and the
   third try blocks the events. A restart interrupts running turns and the lead waits for Continue.
-  Nothing an owner does starts a turn yet. Adds database migration 0025
+  Nothing an owner does starts a turn yet. Adds database migration 0024
   (`orchestration_runs.lead_mode`); back up first.
 - **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and

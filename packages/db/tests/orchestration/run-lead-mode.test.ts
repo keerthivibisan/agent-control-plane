@@ -1,4 +1,4 @@
-// Synthetic data only (ADR-0044 §6, migration 0025): who leads a run.
+// Synthetic data only (ADR-0044 §6, migration 0024): who leads a run.
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -22,9 +22,9 @@ function runIn(db: ReturnType<typeof openDatabase>) {
   return { orch, run };
 }
 
-describe('migration 0025 (ADR-0044 §6)', () => {
-  it('ships as 0025_run_lead_mode and upgrades a 0023 database in place', () => {
-    expect(loadMigrations(DEFAULT_MIGRATIONS_DIR).find((m) => m.version === 25)).toMatchObject({
+describe('migration 0024 (ADR-0044 §6)', () => {
+  it('ships as 0024_run_lead_mode and upgrades a 0023 database in place', () => {
+    expect(loadMigrations(DEFAULT_MIGRATIONS_DIR).find((m) => m.version === 24)).toMatchObject({
       name: 'run_lead_mode',
     });
     const dir = join(tempDir(), 'upto-23');
@@ -40,7 +40,7 @@ describe('migration 0025 (ADR-0044 §6)', () => {
     const migrated = openDatabase(path);
     try {
       const orch = createOrchestrationRepositories(migrated);
-      // A run stored before 0025 had its own lead: never read as standing.
+      // A run stored before 0024 had its own lead: never read as standing.
       expect(orch.runs.getLeadMode(run.id)).toBeNull();
     } finally {
       migrated.close();

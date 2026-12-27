@@ -224,7 +224,7 @@ step 4.
   no lead turn starts, no run changes mode, and the code paths are the ones of before (the existing
   suites pass unchanged).
 - **The run's mode.** A ticket run created while the flag is on and the project's lead is on is a
-  **standing** run: migration 0025 adds `orchestration_runs.lead_mode` (`run` or `standing`; NULL
+  **standing** run: migration 0024 adds `orchestration_runs.lead_mode` (`run` or `standing`; NULL
   for every run before it, which is never read as standing), written once in the run's creating
   transaction, and a database trigger refuses any later change. A standing run does not start a
   lead session of its own: its lead's `start-agent` is skipped and counted
@@ -284,7 +284,7 @@ step 4.
   answers above. docs/security.md and docs/domain-model.md say so, with the caps. Nothing else
   about conversation content changes: the owner and lead chat (ADR-0015), plans and comments keep
   their own rules.
-- Migration 0025 adds `orchestration_runs.lead_mode` (step 4); 0024 is used on another branch.
+- Migration 0024 adds `orchestration_runs.lead_mode` (step 4).
 - Migration 0023 adds six tables. Migrations 0019 to 0022 are used on other branches (vm-policy
   and vm-ui); the runner allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
   both are shared contracts and change only in their own pull request.

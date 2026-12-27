@@ -159,16 +159,28 @@ function stateOf(work: { run: { id: string }; agent: { id: string } }, projectId
 }
 
 describe('the standing lead’s recorder', () => {
-  it('records nothing and reads nothing while dispatch is off', () => {
+  it('records nothing while dispatch is off, and serves no new run', () => {
     const s = engineSetup();
     const work = s.ticketRun();
     const { standing, woke } = standingOver(s, { dispatch: false });
     expect(standing.serves(s.project.id)).toBe(false);
-    expect(standing.isStanding(work.run.id)).toBe(false);
+    // A run already made as standing stays standing; the flag only gates recording.
+    expect(standing.isStanding(work.run.id)).toBe(true);
     standing.observe(null, stateOf(work, s.project.id));
     standing.ownerMessage(work.run, 'm1');
     expect(s.lead.events.counts(s.record.id)).toEqual({ queued: 0, claimed: 0, blocked: 0 });
     expect(woke.count).toBe(0);
+  });
+
+  it('reads a run’s stored mode without the flag: a standing run never gets a lead of its own', () => {
+    const s = engineSetup();
+    const standing = s.ticketRun('Standing', true);
+    const own = s.ticketRun('Own', false);
+    const off = standingOver(s, { dispatch: false }).standing;
+    expect(off.isStanding(standing.run.id)).toBe(true);
+    expect(off.isStanding(own.run.id)).toBe(false);
+    // The flag still decides only for runs not yet made.
+    expect(off.serves(s.project.id)).toBe(false);
   });
 
   it('serves a run only when dispatch is on and the project’s lead is on', () => {

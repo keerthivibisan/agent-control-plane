@@ -104,6 +104,8 @@ function loopOver(
   return { loop, sessions, log };
 }
 
+const settle2 = () => new Promise((resolve) => setImmediate(resolve));
+
 const settle = async (loop: { idle(): Promise<void> }) => {
   await new Promise((resolve) => setImmediate(resolve));
   await loop.idle();
@@ -265,6 +267,79 @@ describe('the wake loop', () => {
     expect(sessions.stats().running['standing-lead']).toBe(0);
     // Three refusals block the event: a refusal cannot spin the loop.
     expect(s.lead.events.counts(s.record.id).blocked).toBe(1);
+  });
+
+  it('leaves the slot to the launcher after a refusal: it frees when the launcher says so', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    // A launcher that held a VM: it refuses now and frees the slot only after its stop is confirmed.
+    const held: SessionSlot[] = [];
+    const launcher: LeadTurnLauncher = {
+      start(input) {
+        held.push(input.slot);
+        return Promise.resolve({ ok: false, reason: 'vm-unavailable' });
+      },
+    };
+    const { loop, sessions } = loopOver(s, { launcher });
+    await loop.wake();
+    await settle(loop);
+    expect(held.length).toBeGreaterThan(0);
+    // Every refused turn still holds its slot: the loop did not free it behind the launcher.
+    expect(sessions.stats().running['standing-lead']).toBe(held.length);
+    for (const slot of held) slot.release();
+    expect(sessions.stats().running['standing-lead']).toBe(0);
+  });
+
+  it('keeps a turn that is still launching in the loop when it is interrupted, so no second session starts', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    // The launch is under way (the VM is being prepared) until the test finishes it.
+    const calls: LeadTurnStartInput[] = [];
+    let finishLaunch!: (start: LeadTurnStart) => void;
+    const launcher: LeadTurnLauncher = {
+      start(input) {
+        calls.push(input);
+        // Later tries (after the interrupt) are refused at once, so the loop can close.
+        if (calls.length > 1) {
+          input.slot.release();
+          return Promise.resolve({ ok: false, reason: 'later' });
+        }
+        return new Promise<LeadTurnStart>((resolve) => (finishLaunch = resolve));
+      },
+    };
+    const { loop } = loopOver(s, { launcher });
+    await loop.wake();
+    for (let i = 0; i < 20 && calls.length === 0; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const input = calls[0];
+    if (input === undefined) throw new Error('the launch did not begin');
+    expect(loop.interruptTurn(input.turnId, input.generation, 'stopped')).toBe(true);
+    // The turn is not over: the launch is still going, and so is the loop's hold on the project.
+    expect(loop.projectBusy(s.project.id)).toBe(true);
+    expect(s.lead.turns.get(input.turnId)?.state).toBe('ready');
+    // New events and wake-ups cannot start a second session for this lead beside it.
+    s.queue(s.ticketRun('Other'));
+    await loop.wake();
+    await settle2();
+    expect(calls).toHaveLength(1);
+    // The launch ends; the loop stops the session it did not want, and writes the interrupt then.
+    const session = new FakeSession(input);
+    const agentRunId = s.orch.agentRuns.listForRun(input.runId).find((a) => a.kind === 'lead')?.id;
+    if (agentRunId === undefined) throw new Error('no lead agent');
+    void session.ended.then(() => input.slot.release());
+    finishLaunch({ ok: true, agentRunId, ended: session.ended, stop: () => session.stop() });
+    for (let i = 0; i < 20 && session.stopped === 0; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(session.stopped).toBe(1);
+    expect(s.lead.turns.get(input.turnId)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'stopped',
+    });
+    await loop.close();
   });
 
   it('stops a turn that runs past its limit and interrupts it as a timeout', async () => {

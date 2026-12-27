@@ -110,7 +110,7 @@ export interface StandingLead {
    * the project's lead is on. Decided once, at creation; the run keeps the answer (ADR-0044 §6).
    */
   serves(projectId: string): boolean;
-  /** Whether the run was created in standing mode (a stored fact, not a live setting). */
+  /** Whether the run was created in standing mode (a stored fact, read without the flag). */
   isStanding(runId: string): boolean;
   /** Records the milestones of one engine transition. Never throws. */
   observe(prev: RunState | null, next: RunState): void;
@@ -153,8 +153,10 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
       if (!deps.dispatch()) return false;
       return deps.repos.leads.get(projectId)?.enabled === true;
     },
+    // The stored mode, not the flag: a run never changes mode (ADR-0044 §6), so a standing run
+    // never gets a lead of its own, even if dispatch is later off.
     isStanding(runId) {
-      return deps.dispatch() && deps.modeOf(runId) === 'standing';
+      return deps.modeOf(runId) === 'standing';
     },
     observe(prev, next) {
       if (!deps.dispatch()) return;

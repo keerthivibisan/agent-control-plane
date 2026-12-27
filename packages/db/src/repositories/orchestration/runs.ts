@@ -98,8 +98,8 @@ export interface OrchestrationRunsRepository {
    */
   setPolicySha256(id: string, sha256: string): boolean;
   /**
-   * ADR-0044 §6 (migration 0025): who leads the run. `null`: its own per-run lead (every run made
-   * without the standing lead, and every run from before 0025). `undefined` for an unknown run.
+   * ADR-0044 §6 (migration 0024): who leads the run. `null`: its own per-run lead (every run made
+   * without the standing lead, and every run from before 0024). `undefined` for an unknown run.
    */
   getLeadMode(id: string): RunLeadMode | null | undefined;
   /**
