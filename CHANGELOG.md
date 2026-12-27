@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
+  record with short notes the lead keeps, open questions and their answers, a queue of events and
+  turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is
+  a narrow, capped exception to "no conversation content stored": at most 8 KiB of notes, 1000
+  characters a question and 2000 an answer, never a transcript, and you can read, edit and delete
+  it. New API: `GET /api/projects/:id/lead`, `PUT .../lead/settings` (needs a project VM and the
+  simple planner, helper, review workflow), note edit and delete, and question delete.
+  **Nothing starts a lead session yet**: switching it on only stores the setting, and every answer
+  says dispatch is disabled. Adds database migration 0023; back up first.
 - **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
   the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
   the folder stays editable. A new folder waits while the project has runs that have not ended or

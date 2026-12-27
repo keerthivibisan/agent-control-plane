@@ -1,0 +1,182 @@
+import {
+  PROJECT_LEAD_MAX_NOTES_BYTES,
+  leadStateOf,
+  projectLeadFlowIssues,
+  projectLeadFlowRefusal,
+  type WorkflowGraphV3,
+} from '@acp/core';
+import type { ProjectLeadDto } from '@acp/core/api';
+import {
+  DbError,
+  type ProjectLeadRecord,
+  type ProjectLeadRepositories,
+  type ProjectVmRepository,
+} from '@acp/db';
+import { HttpError, notFound } from '../errors.js';
+import { errorFields, type Logger } from '../logger.js';
+
+/**
+ * ADR-0044 (proposed), first slice: the standing project lead's stored state, for the owner to see
+ * and edit. This store reads and writes rows. It starts nothing: no scheduler, no lead session,
+ * no event is recorded by any other part of the app yet. Switching the lead on therefore has no
+ * effect on a run, and every view says so (`dispatch: 'disabled'`).
+ */
+export interface ProjectLeadStore {
+  /** The lead as the owner sees it. Reading makes no row. `404` for an unknown project. */
+  view(projectId: string): Promise<ProjectLeadDto>;
+  /**
+   * Turns the lead on or off. Turning it on is refused with a `409` and a plain sentence when the
+   * project has no VM, or its workflow is not the simple flow the lead supports. Turning it off is
+   * always allowed.
+   */
+  setEnabled(projectId: string, enabled: boolean): Promise<ProjectLeadDto>;
+  /** The owner rewrites a note; it becomes theirs. `404` for an unknown note, `409` over the cap. */
+  editNote(projectId: string, noteId: string, text: string): Promise<ProjectLeadDto>;
+  /** The owner deletes a note. `404` for an unknown note. */
+  removeNote(projectId: string, noteId: string): Promise<ProjectLeadDto>;
+  /** The owner deletes a stored question. `404` for an unknown question. */
+  removeQuestion(projectId: string, questionId: string): Promise<ProjectLeadDto>;
+}
+
+export interface ProjectLeadStoreDeps {
+  repos: ProjectLeadRepositories;
+  /** A project that has a record here has a VM. */
+  vm: Pick<ProjectVmRepository, 'get'>;
+  projects: { getById(projectId: string): unknown };
+  /** The project's effective workflow graph (`WorkflowService.effective`). */
+  workflowOf(projectId: string): Promise<{ graph: WorkflowGraphV3 }>;
+  logger: Logger;
+}
+
+export const LEAD_NEEDS_VM = "The project lead works inside the project's VM. Create the VM first.";
+
+function conflict(code: string, message: string): HttpError {
+  return new HttpError(409, code, message);
+}
+
+export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadStore {
+  const { repos } = deps;
+
+  function requireProject(projectId: string): void {
+    if (deps.projects.getById(projectId) === undefined) {
+      throw notFound(`Project ${projectId} not found`);
+    }
+  }
+
+  async function flowIssues(projectId: string): Promise<readonly string[]> {
+    return projectLeadFlowIssues((await deps.workflowOf(projectId)).graph);
+  }
+
+  async function build(projectId: string, lead: ProjectLeadRecord | undefined) {
+    const issues = await flowIssues(projectId);
+    const view: ProjectLeadDto = {
+      projectId,
+      enabled: lead?.enabled ?? false,
+      dispatch: 'disabled',
+      state: 'idle',
+      flowIssues: [...issues],
+      hasVm: deps.vm.get(projectId) !== undefined,
+      notes: [],
+      notesBytes: 0,
+      notesMaxBytes: PROJECT_LEAD_MAX_NOTES_BYTES,
+      openQuestions: [],
+      queue: {
+        queuedEvents: 0,
+        claimedEvents: 0,
+        blockedEvents: 0,
+        queuedTickets: 0,
+        admittedTicketId: null,
+      },
+      latestTurn: null,
+    };
+    if (lead === undefined) return view;
+    const turn = repos.turns.latest(lead.id);
+    const counts = repos.events.counts(lead.id);
+    return {
+      ...view,
+      state: leadStateOf(turn?.state ?? null),
+      notes: repos.notes.list(lead.id),
+      notesBytes: repos.notes.usage(lead.id).bytes,
+      openQuestions: repos.questions.list(lead.id, { state: 'open' }),
+      queue: {
+        queuedEvents: counts.queued,
+        claimedEvents: counts.claimed,
+        blockedEvents: counts.blocked,
+        queuedTickets: repos.startRequests.list(lead.id, { states: ['queued'] }).length,
+        admittedTicketId: repos.startRequests.admitted(lead.id)?.ticketId ?? null,
+      },
+      latestTurn:
+        turn === undefined
+          ? null
+          : {
+              id: turn.id,
+              state: turn.state,
+              runId: turn.runId,
+              startedAt: turn.startedAt,
+              endedAt: turn.endedAt,
+              interruptReason: turn.interruptReason,
+            },
+    } satisfies ProjectLeadDto;
+  }
+
+  /** A note edit over the 8 KiB cap is a conflict with what is stored, said in plain words. */
+  function mapDbError(error: unknown): never {
+    if (error instanceof DbError && error.code === 'invalid_input') {
+      deps.logger.log('info', 'project lead write refused', errorFields(error));
+      throw conflict(
+        'lead_notes_full',
+        'The notes would be over their size limit. Shorten them first.',
+      );
+    }
+    throw error;
+  }
+
+  return {
+    async view(projectId) {
+      requireProject(projectId);
+      return build(projectId, repos.leads.get(projectId));
+    },
+    async setEnabled(projectId, enabled) {
+      requireProject(projectId);
+      if (enabled) {
+        if (deps.vm.get(projectId) === undefined) throw conflict('lead_needs_vm', LEAD_NEEDS_VM);
+        const issues = await flowIssues(projectId);
+        if (issues.length > 0) {
+          throw conflict('lead_workflow_unsupported', projectLeadFlowRefusal(issues));
+        }
+      }
+      const lead = repos.leads.setEnabled(projectId, enabled);
+      // Ids and a flag only: no text of the lead's goes to the log.
+      deps.logger.log('info', 'project lead switched', { projectId, enabled });
+      return build(projectId, lead);
+    },
+    async editNote(projectId, noteId, text) {
+      requireProject(projectId);
+      const lead = repos.leads.get(projectId);
+      let edited;
+      try {
+        edited = lead === undefined ? undefined : repos.notes.edit(lead.id, noteId, text, 'owner');
+      } catch (error) {
+        mapDbError(error);
+      }
+      if (edited === undefined) throw notFound('Note not found');
+      return build(projectId, repos.leads.get(projectId));
+    },
+    async removeNote(projectId, noteId) {
+      requireProject(projectId);
+      const lead = repos.leads.get(projectId);
+      if (lead === undefined || !repos.notes.remove(lead.id, noteId)) {
+        throw notFound('Note not found');
+      }
+      return build(projectId, lead);
+    },
+    async removeQuestion(projectId, questionId) {
+      requireProject(projectId);
+      const lead = repos.leads.get(projectId);
+      if (lead === undefined || !repos.questions.remove(lead.id, questionId)) {
+        throw notFound('Question not found');
+      }
+      return build(projectId, lead);
+    },
+  };
+}

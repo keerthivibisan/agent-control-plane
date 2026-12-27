@@ -1,0 +1,421 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { workflowTemplateV3, type WorkflowGraphV3 } from '@acp/core';
+import { CSRF_HEADER, ErrorDtoSchema, ProjectLeadDtoSchema } from '@acp/core/api';
+import {
+  createProjectLeadRepositories,
+  createRepositories,
+  createWorkspaceRepositories,
+  openDatabase,
+  type AcpDatabase,
+} from '@acp/db';
+import { createApp } from '../../src/app.js';
+import { errorHandler, notFoundHandler, requestId } from '../../src/http/middleware.js';
+import { createProjectLeadStore } from '../../src/lead/project-lead-store.js';
+import type { LogFields, Logger } from '../../src/logger.js';
+import { silentLogger } from '../../src/logger.js';
+import { createProjectLeadRouter } from '../../src/routes/project-lead.js';
+import { setupControl } from '../control/helpers.js';
+
+/*
+ * ADR-0044 (proposed), first slice: the standing project lead's routes over the real store and a
+ * real temp-file database. Nothing starts a lead session. Synthetic data only.
+ */
+
+const TOKEN = 'd'.repeat(64);
+const dirs: string[] = [];
+const dbs: AcpDatabase[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-lead-test-'));
+  dirs.push(dir);
+  const db = openDatabase(join(dir, 'acp.sqlite'));
+  dbs.push(db);
+  const repos = createRepositories(db);
+  const ws = createWorkspaceRepositories(db);
+  const lead = createProjectLeadRepositories(db);
+  const project = repos.projects.insert({ name: 'web', rootPath: '/home/user/web' });
+  if (options.vm ?? true) {
+    ws.projectVm.insert({
+      projectId: project.id,
+      name: `acp-p-${project.id}`,
+      memoryMiB: 3072,
+      workspace: join(dir, 'projects', project.id),
+    });
+  }
+  const state = { graph: options.graph ?? workflowTemplateV3('todays-setup', { planner: true }) };
+  const logged: { message: string; fields: LogFields | undefined }[] = [];
+  const logger: Logger = { log: (_level, message, fields) => logged.push({ message, fields }) };
+  const store = createProjectLeadStore({
+    repos: lead,
+    vm: ws.projectVm,
+    projects: repos.projects,
+    workflowOf: () => Promise.resolve({ graph: state.graph }),
+    logger,
+  });
+  const app = express();
+  app.use(requestId);
+  app.use('/api', createProjectLeadRouter(store, TOKEN));
+  app.use('/api', notFoundHandler);
+  app.use(errorHandler(silentLogger));
+  const url = `/api/projects/${project.id}/lead`;
+  return { db, repos, ws, lead, project, state, logged, app, url };
+}
+
+function expectError(res: { status: number; body: unknown }, status: number, code: string) {
+  expect(res.status).toBe(status);
+  const error = ErrorDtoSchema.parse(res.body).error;
+  expect(error.code).toBe(code);
+  return error;
+}
+
+const rows = (db: AcpDatabase, table: string) =>
+  db.connection.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get() as number;
+
+describe('GET /projects/:id/lead', () => {
+  it('shows an idle lead that is off, and says nothing is dispatched, without making a row', async () => {
+    const s = setup();
+    const res = await request(s.app).get(s.url);
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body)).toEqual({
+      projectId: s.project.id,
+      enabled: false,
+      dispatch: 'disabled',
+      state: 'idle',
+      flowIssues: [],
+      hasVm: true,
+      notes: [],
+      notesBytes: 0,
+      notesMaxBytes: 8192,
+      openQuestions: [],
+      queue: {
+        queuedEvents: 0,
+        claimedEvents: 0,
+        blockedEvents: 0,
+        queuedTickets: 0,
+        admittedTicketId: null,
+      },
+      latestTurn: null,
+    });
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+
+  it('is a 404 for an unknown project', async () => {
+    const s = setup();
+    expectError(await request(s.app).get('/api/projects/nope/lead'), 404, 'not_found');
+  });
+
+  it('reports why the workflow is not supported, and whether the project has a VM', async () => {
+    const s = setup({ vm: false, graph: workflowTemplateV3('todays-setup', { planner: false }) });
+    const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
+    expect(body.hasVm).toBe(false);
+    expect(body.flowIssues).toEqual(['The workflow has no planner; the standing lead needs one.']);
+  });
+
+  it('shows the notes, open questions, queue counts and the latest turn', async () => {
+    const s = setup();
+    const lead = s.lead.leads.ensure(s.project.id);
+    s.lead.notes.add(lead.id, { text: 'Use pnpm.', author: 'lead' });
+    s.lead.questions.add(lead.id, { recipient: 'owner', question: 'Which database?' });
+    const closed = s.lead.questions.add(lead.id, { recipient: 'owner', question: 'Old one?' });
+    s.lead.questions.answer(lead.id, closed.id, 'Done.');
+    const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
+    expect(body.notes.map((n) => n.text)).toEqual(['Use pnpm.']);
+    expect(body.notesBytes).toBe(9);
+    expect(body.openQuestions.map((q) => q.question)).toEqual(['Which database?']);
+  });
+});
+
+describe('PUT /projects/:id/lead/settings', () => {
+  const put = (s: ReturnType<typeof setup>, body: unknown, token: string | null = TOKEN) => {
+    const r = request(s.app).put(`${s.url}/settings`);
+    if (token !== null) r.set(CSRF_HEADER, token);
+    return r.send(body as object);
+  };
+
+  it('needs the CSRF token and changes nothing without it', async () => {
+    const s = setup();
+    expect(expectError(await put(s, { enabled: true }, null), 403, 'csrf_missing').code).toBe(
+      'csrf_missing',
+    );
+    expectError(await put(s, { enabled: true }, 'x'.repeat(64)), 403, 'csrf_invalid');
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+
+  it('turns the lead on for a VM project with the simple flow; nothing is dispatched', async () => {
+    const s = setup();
+    const res = await put(s, { enabled: true });
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body)).toMatchObject({
+      enabled: true,
+      dispatch: 'disabled',
+      state: 'idle',
+      hasVm: true,
+    });
+    expect(s.lead.leads.get(s.project.id)?.enabled).toBe(true);
+    // A switch is a setting: no event, no turn, no run.
+    expect(rows(s.db, 'project_lead_events')).toBe(0);
+    expect(rows(s.db, 'project_lead_turns')).toBe(0);
+    expect(rows(s.db, 'orchestration_runs')).toBe(0);
+  });
+
+  it('refuses a project without a VM, with a plain sentence, and makes no lead', async () => {
+    const s = setup({ vm: false });
+    const error = expectError(await put(s, { enabled: true }), 409, 'lead_needs_vm');
+    expect(error.message).toBe(
+      "The project lead works inside the project's VM. Create the VM first.",
+    );
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+
+  it('refuses a workflow the lead does not support, and names the first reason', async () => {
+    const s = setup({ graph: workflowTemplateV3('todays-setup', { planner: false }) });
+    const error = expectError(await put(s, { enabled: true }), 409, 'lead_workflow_unsupported');
+    expect(error.message).toBe(
+      "This project's workflow is not the simple flow the project lead supports yet. " +
+        'The workflow has no planner; the standing lead needs one.',
+    );
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+
+  it('always lets the owner turn it off, whatever the VM and the workflow are now', async () => {
+    const s = setup();
+    await put(s, { enabled: true });
+    s.ws.projectVm.remove(s.project.id);
+    s.state.graph = workflowTemplateV3('todays-setup', { planner: false });
+    const res = await put(s, { enabled: false });
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body)).toMatchObject({ enabled: false, hasVm: false });
+    expect(s.lead.leads.get(s.project.id)?.enabled).toBe(false);
+  });
+
+  it('is a 404 for an unknown project and a 400 for a body that is not the setting', async () => {
+    const s = setup();
+    const res = await request(s.app)
+      .put('/api/projects/nope/lead/settings')
+      .set(CSRF_HEADER, TOKEN)
+      .send({ enabled: true });
+    expectError(res, 404, 'not_found');
+    for (const body of [{}, { enabled: 'yes' }, { enabled: true, paused: false }, []]) {
+      expectError(await put(s, body), 400, 'invalid_request');
+    }
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+});
+
+describe('the owner edits and deletes what the lead stored', () => {
+  function withNote(text = 'Use pnpm.') {
+    const s = setup();
+    const lead = s.lead.leads.ensure(s.project.id);
+    const note = s.lead.notes.add(lead.id, { text, author: 'lead', sources: [{ ticketId: 't1' }] });
+    return { ...s, leadId: lead.id, note, noteUrl: `${s.url}/notes/${note.id}` };
+  }
+
+  it('a note edit needs the CSRF token', async () => {
+    const s = withNote();
+    const res = await request(s.app).put(s.noteUrl).send({ text: 'changed' });
+    expectError(res, 403, 'csrf_missing');
+    expect(s.lead.notes.get(s.leadId, s.note.id)?.text).toBe('Use pnpm.');
+  });
+
+  it("a note edit becomes the owner's text and keeps the note's sources", async () => {
+    const s = withNote();
+    const res = await request(s.app)
+      .put(s.noteUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'Use pnpm 10.' });
+    expect(res.status).toBe(200);
+    const body = ProjectLeadDtoSchema.parse(res.body);
+    expect(body.notes).toHaveLength(1);
+    expect(body.notes[0]).toMatchObject({
+      text: 'Use pnpm 10.',
+      author: 'owner',
+      sources: [{ ticketId: 't1' }],
+    });
+    expect(body.notesBytes).toBe(12);
+  });
+
+  it('a note edit refuses bad text with a 400 and an unknown note with a 404', async () => {
+    const s = withNote();
+    for (const text of ['', '   ', 'x'.repeat(1001), 'a\u001bb']) {
+      const res = await request(s.app).put(s.noteUrl).set(CSRF_HEADER, TOKEN).send({ text });
+      expectError(res, 400, 'invalid_request');
+    }
+    const extra = await request(s.app)
+      .put(s.noteUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'ok', author: 'lead' });
+    expectError(extra, 400, 'invalid_request');
+    const missing = await request(s.app)
+      .put(`${s.url}/notes/no-such-note`)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'ok' });
+    expectError(missing, 404, 'not_found');
+    expect(s.lead.notes.get(s.leadId, s.note.id)?.text).toBe('Use pnpm.');
+  });
+
+  it('a note edit that would put the notes over 8 KiB is a 409 with a plain sentence', async () => {
+    const s = withNote();
+    for (let i = 0; i < 8; i += 1)
+      s.lead.notes.add(s.leadId, { text: 'x'.repeat(1000), author: 'lead' });
+    const res = await request(s.app)
+      .put(s.noteUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'y'.repeat(1000) });
+    const error = expectError(res, 409, 'lead_notes_full');
+    expect(error.message).toBe('The notes would be over their size limit. Shorten them first.');
+    expect(s.lead.notes.get(s.leadId, s.note.id)?.text).toBe('Use pnpm.');
+  });
+
+  it('a note of a project that has no lead yet is a 404, and makes no lead', async () => {
+    const s = setup();
+    const res = await request(s.app)
+      .put(`${s.url}/notes/n1`)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'ok' });
+    expectError(res, 404, 'not_found');
+    const del = await request(s.app).delete(`${s.url}/notes/n1`).set(CSRF_HEADER, TOKEN);
+    expectError(del, 404, 'not_found');
+    expect(rows(s.db, 'project_leads')).toBe(0);
+  });
+
+  it('a note delete needs the CSRF token, removes the note and answers the lead', async () => {
+    const s = withNote();
+    expectError(await request(s.app).delete(s.noteUrl), 403, 'csrf_missing');
+    expect(s.lead.notes.list(s.leadId)).toHaveLength(1);
+    const res = await request(s.app).delete(s.noteUrl).set(CSRF_HEADER, TOKEN);
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body).notes).toEqual([]);
+    expectError(await request(s.app).delete(s.noteUrl).set(CSRF_HEADER, TOKEN), 404, 'not_found');
+  });
+
+  it('cannot reach a note of another project', async () => {
+    const s = withNote();
+    const other = s.repos.projects.insert({ name: 'api', rootPath: '/home/user/api' });
+    const otherLead = s.lead.leads.ensure(other.id);
+    const theirs = s.lead.notes.add(otherLead.id, { text: 'Theirs.', author: 'lead' });
+    const res = await request(s.app).delete(`${s.url}/notes/${theirs.id}`).set(CSRF_HEADER, TOKEN);
+    expectError(res, 404, 'not_found');
+    const edit = await request(s.app)
+      .put(`${s.url}/notes/${theirs.id}`)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'hijacked' });
+    expectError(edit, 404, 'not_found');
+    expect(s.lead.notes.get(otherLead.id, theirs.id)?.text).toBe('Theirs.');
+  });
+
+  it('a question delete needs the CSRF token and removes the stored question', async () => {
+    const s = withNote();
+    const question = s.lead.questions.add(s.leadId, { recipient: 'owner', question: 'Why?' });
+    const url = `${s.url}/questions/${question.id}`;
+    expectError(await request(s.app).delete(url), 403, 'csrf_missing');
+    expect(s.lead.questions.get(s.leadId, question.id)).toBeDefined();
+    const res = await request(s.app).delete(url).set(CSRF_HEADER, TOKEN);
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body).openQuestions).toEqual([]);
+    expectError(await request(s.app).delete(url).set(CSRF_HEADER, TOKEN), 404, 'not_found');
+  });
+});
+
+describe('the log', () => {
+  it('records ids and flags only, never a note or a question', async () => {
+    const s = setup();
+    const lead = s.lead.leads.ensure(s.project.id);
+    const note = s.lead.notes.add(lead.id, { text: 'Secret plan text.', author: 'lead' });
+    await request(s.app).put(`${s.url}/settings`).set(CSRF_HEADER, TOKEN).send({ enabled: true });
+    await request(s.app)
+      .put(`${s.url}/notes/${note.id}`)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ text: 'Another secret.' });
+    expect(s.logged.length).toBeGreaterThan(0);
+    const all = JSON.stringify(s.logged);
+    expect(all).not.toContain('Secret plan text');
+    expect(all).not.toContain('Another secret');
+    expect(s.logged.find((l) => l.message === 'project lead switched')?.fields).toEqual({
+      projectId: s.project.id,
+      enabled: true,
+    });
+  });
+});
+
+describe('createApp mounts the project lead routes', () => {
+  async function common() {
+    const c = await setupControl();
+    return {
+      c,
+      deps: {
+        config: c.config,
+        logger: silentLogger,
+        services: c.services,
+        stream: { repos: c.repos, notifier: c.notifier, heartbeatMs: 20 },
+        hooks: {
+          token: c.hookToken,
+          adapter: undefined,
+          pipeline: c.pipeline,
+          hookState: c.hookState,
+          requestPoll: () => {},
+          logger: silentLogger,
+          now: () => new Date(),
+        },
+      },
+    };
+  }
+
+  it('with the control panel and the store, behind the same CSRF token', async () => {
+    const { c, deps } = await common();
+    const store = createProjectLeadStore({
+      repos: createProjectLeadRepositories(c.db),
+      vm: { get: () => undefined },
+      projects: c.repos.projects,
+      workflowOf: () =>
+        Promise.resolve({ graph: workflowTemplateV3('todays-setup', { planner: true }) }),
+      logger: silentLogger,
+    });
+    const app = createApp({ ...deps, control: c.control, projectLead: store });
+    const url = `/api/projects/${c.project.id}/lead`;
+    const res = await request(app).get(url);
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body).dispatch).toBe('disabled');
+    expectError(
+      await request(app).put(`${url}/settings`).send({ enabled: true }),
+      403,
+      'csrf_missing',
+    );
+    expectError(
+      await request(app).put(`${url}/settings`).set(CSRF_HEADER, c.token).send({ enabled: true }),
+      409,
+      'lead_needs_vm',
+    );
+  });
+
+  it('is not mounted without the store, or without the control panel', async () => {
+    const { c, deps } = await common();
+    const store = createProjectLeadStore({
+      repos: createProjectLeadRepositories(c.db),
+      vm: { get: () => undefined },
+      projects: c.repos.projects,
+      workflowOf: () =>
+        Promise.resolve({ graph: workflowTemplateV3('todays-setup', { planner: true }) }),
+      logger: silentLogger,
+    });
+    const url = `/api/projects/${c.project.id}/lead`;
+    expectError(
+      await request(createApp({ ...deps, control: c.control })).get(url),
+      404,
+      'unknown_route',
+    );
+    expectError(
+      await request(createApp({ ...deps, projectLead: store })).get(url),
+      404,
+      'unknown_route',
+    );
+  });
+});

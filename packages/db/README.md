@@ -19,6 +19,7 @@ schemas. `@acp/server` is the only package that uses it.
 | `repositories/redesign/`      | Project workflow (graph) and run audit columns                                     | `createRedesignRepositories`                                              |
 | `repositories/review-loop/`   | Ticket branches, change reviews, and review, approval and run-option columns       | `createReviewLoopRepositories`                                            |
 | `repositories/harness/`       | Harness setup runs                                                                 | `createHarnessRepositories`                                               |
+| `repositories/project-lead/`  | The standing project lead's notes, events, turns, questions, start requests        | `createProjectLeadRepositories`                                           |
 | `queries/`                    | Session list, session tree, usage sums and summaries, stats, project tokens        | `createQueries`, `createTokenQueries`, `MAX_PAGE_SIZE`                    |
 
 Each `create*` factory takes an `AcpDatabase` and, for repositories, optional `now` and `newId`
@@ -67,6 +68,7 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 | `0020_agent_runs_in`              | agent_runs.runs_in: where the agent started, `host` or `vm`; NULL when it never started and for older rows (ADR-0043)                                                                                                                                                    |
 | `0021_project_policy_apply`       | project_policy_apply: the hash of the policy last applied to the VM, or the last error; project_policy_rule: the sbx rule ids ACP added; orchestration_runs.policy_sha256 (ADR-0043 §7)                                                                                  |
 | `0022_project_policy_enforcement` | project_policy_apply.enforced_since (a failure never clears it); project_policy_pending: the rule additions asked of sbx whose outcome is not known yet, with the ids of the VM's rules for the host from before the call and when recovery could not tell (ADR-0043 §7) |
+| `0023_project_lead`               | project_leads and its notes, events, turns, questions and start requests (ADR-0044, proposed).                                                                                                                                                                           |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).
