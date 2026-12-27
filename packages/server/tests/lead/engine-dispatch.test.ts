@@ -1,6 +1,6 @@
 // Fake VM runtime, scripted fake adapter, temp git repository: never sbx, claude or the Agent SDK.
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PROJECT_LEAD_MAX_EVENT_ATTEMPTS, defaultProjectWorkflow, isPathInside } from '@acp/core';
 import { createOrchestrationRepositories, createProjectLeadRepositories } from '@acp/db';
 import { setupBoard } from '../board/helpers.js';
@@ -22,7 +22,10 @@ async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean
   const vm = fakeVmRuntime();
   /** The flag, as a build would fix it; a test flips it to model a later start with it off. */
   const flag = { on: options.dispatch === 'on' };
-  const ref: { current: StandingLead | undefined } = { current: undefined };
+  const ref: {
+    current: StandingLead | undefined;
+    orch?: ReturnType<typeof createOrchestrationRepositories>;
+  } = { current: undefined };
   // The board makes the database; the standing lead reads it once it exists.
   const late: StandingLead = {
     serves: (id) => ref.current?.serves(id) ?? false,
@@ -32,11 +35,18 @@ async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean
   };
   const s = await setupBoard({
     vm,
-    ...(options.dispatch !== 'absent' && { control: { standingLead: late } }),
+    ...(options.dispatch !== 'absent' && {
+      control: {
+        standingLead: late,
+        // As the composition root wires it: the stored mode, with the flag on or off.
+        isStandingRun: (id: string) => ref.orch?.runs.getLeadMode(id) === 'standing',
+      },
+    }),
   });
   const folder = s.enableVm();
   const lead = createProjectLeadRepositories(s.db);
   const orch = createOrchestrationRepositories(s.db);
+  ref.orch = orch;
   const log = collectingLogger();
   ref.current = createStandingLead({
     repos: lead,
@@ -313,6 +323,58 @@ describe('a standing-lead turn through the control service', () => {
     await b.loop.close();
     await b.settle();
     expect(b.control.activeRuns(b.project.id)).toEqual([]);
+  }, 30_000);
+
+  it('a throw while preparing a turn refuses it: no count, no slot, no VM hold is left behind', async () => {
+    const b = await turnSetup();
+    b.control.stopRun(b.runId);
+    await b.settle();
+    const released = vi.fn();
+    const slot = { class: 'standing-lead' as const, key: 'throwing-turn', release: released };
+    const input = {
+      projectId: b.project.id,
+      runId: b.runId,
+      turnId: 'turn-1',
+      generation: 1,
+      prompt: 'Look at the run.',
+      slot,
+    };
+    const read = vi.spyOn(b.repos.projects, 'getById').mockImplementation(() => {
+      throw new Error('the database is gone');
+    });
+    try {
+      const outcome = b.control.startLeadTurn(input);
+      expect(await outcome).toEqual({ ok: false, reason: 'start-failed' });
+    } finally {
+      read.mockRestore();
+    }
+    expect(b.control.activeRuns(b.project.id)).toEqual([]);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(b.leadAgents()).toHaveLength(0);
+  }, 30_000);
+
+  it('a VM that fails to prepare refuses the turn and releases the hold', async () => {
+    const b = await turnSetup();
+    b.control.stopRun(b.runId);
+    await b.settle();
+    const released = vi.fn();
+    const slot = { class: 'standing-lead' as const, key: 'throwing-turn', release: released };
+    b.vm.prepare = () => {
+      throw new Error('sbx exploded');
+    };
+    const outcome = await b.control.startLeadTurn({
+      projectId: b.project.id,
+      runId: b.runId,
+      turnId: 'turn-1',
+      generation: 1,
+      prompt: 'Look at the run.',
+      slot,
+    });
+    expect(outcome).toMatchObject({ ok: false });
+    expect(b.control.activeRuns(b.project.id)).toEqual([]);
+    await b.settle();
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(b.leadAgents()).toHaveLength(0);
   }, 30_000);
 
   it('refuses a turn for a project without a VM, on the host never', async () => {

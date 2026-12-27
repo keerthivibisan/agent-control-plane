@@ -228,7 +228,9 @@ step 4.
   for every run before it, which is never read as standing), written once in the run's creating
   transaction, and a database trigger refuses any later change. A standing run does not start a
   lead session of its own: its lead's `start-agent` is skipped and counted
-  (`lead-served-by-standing-lead`), and the lead's turns serve it. A run made earlier, or while the
+  (`lead-served-by-standing-lead`), and the lead's turns serve it. The control service reads the
+  stored mode itself, with the flag on or off, so a server started with the flag off still gives a
+  stored standing run no lead of its own. A run made earlier, or while the
   lead was off, keeps its own lead whatever is switched later (§6); a standing run whose lead is
   switched off waits and hears nothing new until the lead is switched on again.
 - **Events, in one place.** `lead/standing-lead.ts` turns an engine transition into lead events:

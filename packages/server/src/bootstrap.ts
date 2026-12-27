@@ -378,6 +378,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     db,
     sessions,
     ...(standingLead !== undefined && { standingLead }),
+    // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
+    isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,

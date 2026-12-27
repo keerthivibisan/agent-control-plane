@@ -444,6 +444,11 @@ export interface ControlServiceDeps {
    * events). Omitted, or with dispatch off, every run keeps its own lead exactly as before.
    */
   standingLead?: StandingLead;
+  /**
+   * Whether a run was made for the standing lead (its stored mode), whatever the dispatch flag says:
+   * such a run never gets a lead of its own. Omitted, no run is.
+   */
+  isStandingRun?: (runId: string) => boolean;
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
   /** Reads a stage's project agent file (ADR-0019 §6); injected so tests use a temp home. */
@@ -1482,7 +1487,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
     // ADR-0044 §6, §8 step 4: a run made for the standing lead has no session of its own for the
     // lead; the standing lead's turns serve it (`startLeadTurn`). The run keeps this mode.
-    if (effect.kind === 'lead' && deps.standingLead?.isStanding(runId) === true) {
+    if (effect.kind === 'lead' && deps.isStandingRun?.(runId) === true) {
       countDiagnostic('lead-served-by-standing-lead');
       logger.log('info', 'run lead served by the standing lead', { runId, agentRunId });
       return;
@@ -2438,115 +2443,121 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     };
     const leadOf = (id: string): string | undefined =>
       runs.get(id)?.state.agents.find((a) => a.kind === 'lead')?.id;
-    if (closed) return refuse('closing');
-    let live: LiveRun;
+    // Anything below that throws instead of refusing would leak the run's count and a VM hold.
     try {
-      live = get(runId);
-    } catch {
-      return refuse('run-gone');
-    }
-    const lead = live.state.agents.find((a) => a.kind === 'lead');
-    const project = deps.repos.projects.getById(live.state.run.projectId);
-    if (lead === undefined || project === undefined) return refuse('unavailable');
-    const adapter = adapterOf(live, lead.id);
-    if (adapter === undefined) return refuse('provider-unavailable');
-    // The standing lead works in the project's VM only (ADR-0044 §6): never on the host.
-    if (!projectUsesVm(project.id)) return refuse('no-vm');
-    const available = await checkAvailability(adapter);
-    if (!available.ok) return refuse('provider-unavailable');
-    const setup = await setupFor(live);
-    let node: { model: string | null; agent: string | null; effort?: AgentEffort | undefined };
-    try {
-      node = programOf(live.state).lead;
-    } catch (error) {
-      logger.log('warn', 'lead node unavailable', { runId, ...errorFields(error) });
-      return refuse('unavailable');
-    }
-    const agentFile = await agentFileFor(live, project.rootPath, {
-      agentRunId: lead.id,
-      ...(node.agent !== null && { agent: node.agent }),
-    });
-    const denied = adapter.capabilities.denyRead ? await loadDenyReadList() : null;
-    if (denied === undefined) return refuse('deny-read');
-    if (closed) return refuse('closing');
-    held = true;
-    const checkout = await readCheckoutFor(live, project, lead.id);
-    if ('reason' in checkout) return refuse('vm-unavailable');
-    const placed = await vmFor(live, lead.id, checkout.cwd, true);
-    if (placed === undefined || !placed.ok) return refuse('vm-unavailable');
-    const spec: ManagedAgentSpec = {
-      agentRunId: lead.id,
-      kind: 'lead',
-      cwd: checkout.cwd,
-      prompt: input.prompt,
-      // The lead node's model settings, as for its own turns (the agent file's, then the project's).
-      model: resolveAgentModel({
-        stage: node.model ?? undefined,
-        agentFile: agentFile?.model,
-        project: setup.model,
-        provider: adapter.provider,
-      }),
-      vm: placed.vm,
-    };
-    if (setup.context.trim() !== '') spec.context = setup.context;
-    const repoMap = repoMapFor(live);
-    if (repoMap !== undefined) spec.repoMap = repoMap;
-    if (node.effort !== undefined) spec.effort = node.effort;
-    if (agentFile !== undefined) spec.profile = agentFile.profile;
-    if (denied !== null) spec.denyRead = [...denied];
-    if (adapter.capabilities.leadTools) {
-      spec.leadTools = () => Promise.reject(new Error(LEAD_TURN_NO_TOOLS_MESSAGE));
-    }
-    const refusal = capabilityRefusal(spec, adapter.capabilities, adapter.provider);
-    if (refusal !== null) {
-      countDiagnostic(`capability-refused-${refusal.code}`);
-      return refuse('capability');
-    }
-    if (vmPlacementChanged(project.id, true) || closed) return refuse('vm-unavailable');
-    let handle: ManagedAgentHandle;
-    try {
-      handle = adapter.start(spec, {
-        requestPermission: () => {
-          countDiagnostic('lead-turn-tool-denied');
-          return Promise.resolve({ allow: false, message: LEAD_READ_ONLY_MESSAGE });
-        },
+      if (closed) return refuse('closing');
+      let live: LiveRun;
+      try {
+        live = get(runId);
+      } catch {
+        return refuse('run-gone');
+      }
+      const lead = live.state.agents.find((a) => a.kind === 'lead');
+      const project = deps.repos.projects.getById(live.state.run.projectId);
+      if (lead === undefined || project === undefined) return refuse('unavailable');
+      const adapter = adapterOf(live, lead.id);
+      if (adapter === undefined) return refuse('provider-unavailable');
+      // The standing lead works in the project's VM only (ADR-0044 §6): never on the host.
+      if (!projectUsesVm(project.id)) return refuse('no-vm');
+      const available = await checkAvailability(adapter);
+      if (!available.ok) return refuse('provider-unavailable');
+      const setup = await setupFor(live);
+      let node: { model: string | null; agent: string | null; effort?: AgentEffort | undefined };
+      try {
+        node = programOf(live.state).lead;
+      } catch (error) {
+        logger.log('warn', 'lead node unavailable', { runId, ...errorFields(error) });
+        return refuse('unavailable');
+      }
+      const agentFile = await agentFileFor(live, project.rootPath, {
+        agentRunId: lead.id,
+        ...(node.agent !== null && { agent: node.agent }),
       });
+      const denied = adapter.capabilities.denyRead ? await loadDenyReadList() : null;
+      if (denied === undefined) return refuse('deny-read');
+      if (closed) return refuse('closing');
+      held = true;
+      const checkout = await readCheckoutFor(live, project, lead.id);
+      if ('reason' in checkout) return refuse('vm-unavailable');
+      const placed = await vmFor(live, lead.id, checkout.cwd, true);
+      if (placed === undefined || !placed.ok) return refuse('vm-unavailable');
+      const spec: ManagedAgentSpec = {
+        agentRunId: lead.id,
+        kind: 'lead',
+        cwd: checkout.cwd,
+        prompt: input.prompt,
+        // The lead node's model settings, as for its own turns (the agent file's, then the project's).
+        model: resolveAgentModel({
+          stage: node.model ?? undefined,
+          agentFile: agentFile?.model,
+          project: setup.model,
+          provider: adapter.provider,
+        }),
+        vm: placed.vm,
+      };
+      if (setup.context.trim() !== '') spec.context = setup.context;
+      const repoMap = repoMapFor(live);
+      if (repoMap !== undefined) spec.repoMap = repoMap;
+      if (node.effort !== undefined) spec.effort = node.effort;
+      if (agentFile !== undefined) spec.profile = agentFile.profile;
+      if (denied !== null) spec.denyRead = [...denied];
+      if (adapter.capabilities.leadTools) {
+        spec.leadTools = () => Promise.reject(new Error(LEAD_TURN_NO_TOOLS_MESSAGE));
+      }
+      const refusal = capabilityRefusal(spec, adapter.capabilities, adapter.provider);
+      if (refusal !== null) {
+        countDiagnostic(`capability-refused-${refusal.code}`);
+        return refuse('capability');
+      }
+      if (vmPlacementChanged(project.id, true) || closed) return refuse('vm-unavailable');
+      let handle: ManagedAgentHandle;
+      try {
+        handle = adapter.start(spec, {
+          requestPermission: () => {
+            countDiagnostic('lead-turn-tool-denied');
+            return Promise.resolve({ allow: false, message: LEAD_READ_ONLY_MESSAGE });
+          },
+        });
+      } catch (error) {
+        logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
+        return refuse('start-failed');
+      }
+      logger.log('info', 'lead turn session started', { runId, turnId: input.turnId });
+      const usage = {
+        provider: adapter.provider,
+        cwd: spec.cwd,
+        model: spec.model,
+        inVm: true,
+      };
+      const ended = (async () => {
+        const record = usageRecorder(runId, usage);
+        try {
+          for await (const event of handle.events) {
+            if (closed) break;
+            record(event);
+          }
+        } catch (error) {
+          logger.log('warn', 'lead turn stream failed', { runId, ...errorFields(error) });
+        }
+        // The turn is over: its VM process group and read checkout go, then its slot frees.
+        releaseVm(lead.id);
+        endSession(slot, lead.id);
+        leave();
+      })().catch((error: unknown) => {
+        logger.log('error', 'lead turn pump failed', errorFields(error));
+      });
+      pumps.add(ended);
+      void ended.finally(() => pumps.delete(ended));
+      return {
+        ok: true,
+        agentRunId: lead.id,
+        ended,
+        stop: () => handle.abort(),
+      };
     } catch (error) {
       logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
       return refuse('start-failed');
     }
-    logger.log('info', 'lead turn session started', { runId, turnId: input.turnId });
-    const usage = {
-      provider: adapter.provider,
-      cwd: spec.cwd,
-      model: spec.model,
-      inVm: true,
-    };
-    const ended = (async () => {
-      const record = usageRecorder(runId, usage);
-      try {
-        for await (const event of handle.events) {
-          if (closed) break;
-          record(event);
-        }
-      } catch (error) {
-        logger.log('warn', 'lead turn stream failed', { runId, ...errorFields(error) });
-      }
-      // The turn is over: its VM process group and read checkout go, then its slot frees.
-      releaseVm(lead.id);
-      endSession(slot, lead.id);
-      leave();
-    })().catch((error: unknown) => {
-      logger.log('error', 'lead turn pump failed', errorFields(error));
-    });
-    pumps.add(ended);
-    void ended.finally(() => pumps.delete(ended));
-    return {
-      ok: true,
-      agentRunId: lead.id,
-      ended,
-      stop: () => handle.abort(),
-    };
   }
 
   /** ADR-0022: the run's sandbox temp folder goes when the run ends. */
