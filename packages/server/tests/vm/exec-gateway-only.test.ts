@@ -26,9 +26,13 @@ describe('the exec gateway is the only way to run `sbx exec` (ADR-0043 §6)', ()
     const client = readFileSync(join(SRC, 'vm', 'sbx-client.ts'), 'utf8');
     // The client's argv builders: `exec` appears only through `sbxStartArgv` (under the lock).
     const builders = [...client.matchAll(/sbx[A-Z][A-Za-z]*Argv/g)].map((m) => m[0]);
+    // The `sbx policy` builders (ADR-0043 §7) build `policy ls|allow|rm`, never `exec`.
     expect([...new Set(builders)].sort()).toEqual([
       'sbxCreateArgv',
       'sbxListArgv',
+      'sbxPolicyAllowArgv',
+      'sbxPolicyListArgv',
+      'sbxPolicyRemoveArgv',
       'sbxRemoveArgv',
       'sbxStartArgv',
       'sbxStopArgv',

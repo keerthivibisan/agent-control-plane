@@ -16,7 +16,9 @@ import { createAgentsRouter, type AgentsRouterDeps } from './routes/agents.js';
 import { createCodeMapRouter } from './routes/code-map.js';
 import { createAssistantRouter } from './routes/assistant.js';
 import { createProjectRemovalRouter } from './routes/project-removal.js';
+import { createProjectPolicyRouter } from './routes/project-policy.js';
 import { createProjectVmRouter } from './routes/project-vm.js';
+import type { ProjectPolicyService } from './vm/project-policy-service.js';
 import type { ProjectVmService } from './vm/types.js';
 import type { ProjectRemovalService } from './projects/removal.js';
 import type { AssistantService } from './assistant/index.js';
@@ -62,6 +64,11 @@ export interface AppDeps {
   projectRemoval?: ProjectRemovalService;
   /** The project's VM (ADR-0043, proposed); mounted with the control panel (CSRF token). */
   projectVm?: ProjectVmService;
+  /**
+   * The project's saved policy (ADR-0043 §7, proposed); mounted with the control panel (CSRF
+   * token). Present in demo mode too: it only stores the policy.
+   */
+  projectPolicy?: ProjectPolicyService;
   /** Built web UI directory; omitted in tests and when the web package has not been built. */
   staticDir?: string;
 }
@@ -103,6 +110,9 @@ export function createApp(deps: AppDeps): Express {
   }
   if (deps.control !== undefined && deps.projectVm !== undefined) {
     app.use('/api', createProjectVmRouter(deps.projectVm, deps.control.csrfToken));
+  }
+  if (deps.control !== undefined && deps.projectPolicy !== undefined) {
+    app.use('/api', createProjectPolicyRouter(deps.projectPolicy, deps.control.csrfToken));
   }
   if (deps.control !== undefined && deps.assistant !== undefined) {
     app.use(
