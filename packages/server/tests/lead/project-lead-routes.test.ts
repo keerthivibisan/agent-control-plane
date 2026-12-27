@@ -54,11 +54,13 @@ function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
   const state = { graph: options.graph ?? workflowTemplateV3('todays-setup', { planner: true }) };
   const logged: { message: string; fields: LogFields | undefined }[] = [];
   const logger: Logger = { log: (_level, message, fields) => logged.push({ message, fields }) };
+  const switched = { count: 0 };
   const store = createProjectLeadStore({
     repos: lead,
     vm: ws.projectVm,
     projects: repos.projects,
     workflowOf: () => Promise.resolve({ graph: state.graph }),
+    onSwitch: () => switched.count++,
     logger,
   });
   const app = express();
@@ -67,7 +69,7 @@ function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
   app.use('/api', notFoundHandler);
   app.use(errorHandler(silentLogger));
   const url = `/api/projects/${project.id}/lead`;
-  return { db, repos, ws, lead, project, state, logged, app, url };
+  return { db, repos, ws, lead, project, state, logged, switched, app, url };
 }
 
 function expectError(res: { status: number; body: unknown }, status: number, code: string) {
@@ -165,6 +167,19 @@ describe('PUT /projects/:id/lead/settings', () => {
     expect(rows(s.db, 'project_lead_events')).toBe(0);
     expect(rows(s.db, 'project_lead_turns')).toBe(0);
     expect(rows(s.db, 'orchestration_runs')).toBe(0);
+  });
+
+  it('tells the session scheduler when the switch changes, and not when it is refused', async () => {
+    const s = setup();
+    await put(s, { enabled: true });
+    expect(s.switched.count).toBe(1);
+    expect(s.lead.leads.anyEnabled()).toBe(true);
+    await put(s, { enabled: false });
+    expect(s.switched.count).toBe(2);
+    expect(s.lead.leads.anyEnabled()).toBe(false);
+    const refused = setup({ vm: false });
+    await put(refused, { enabled: true });
+    expect(refused.switched.count).toBe(0);
   });
 
   it('refuses a project without a VM, with a plain sentence, and makes no lead', async () => {

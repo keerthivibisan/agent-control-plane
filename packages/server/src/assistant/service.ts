@@ -31,6 +31,11 @@ import type { UsageLedger } from '@acp/orchestrator';
 import { vmProviderLine } from '../control/capabilities.js';
 import { codeMapToolReply, repoMapText, type RunCodeMapSource } from '../control/code-map.js';
 import {
+  createSessionScheduler,
+  type SessionScheduler,
+  type SessionSlot,
+} from '../control/session-scheduler.js';
+import {
   managedSessionEvents,
   managedUsageEvent,
   SELF_RECORDED_USAGE,
@@ -99,6 +104,11 @@ export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills
   denyRead: () => Promise<readonly string[]>;
   /** ADR-0043: chats of a project with a VM run inside it. */
   vm?: AssistantVm;
+  /**
+   * ADR-0044 §8 step 3: the machine's one session scheduler, shared with the control service. A
+   * chat holds a slot from its first message until it ends. Omitted: the service makes its own.
+   */
+  sessions?: SessionScheduler;
   /** ADR-0032 §5: usage of a provider ACP does not observe from files (Codex). */
   ingestManaged?: (events: readonly NormalizedEvent[]) => void;
   now: () => Date;
@@ -215,6 +225,8 @@ interface Session {
   vm?: AgentVmSpec | undefined;
   /** ADR-0043: set once the chat made its read checkout, which `finish` then removes. */
   checkedOut?: boolean | undefined;
+  /** ADR-0044 §8 step 3: the chat's session slot, from the first message until `finish`. */
+  slot?: SessionSlot | undefined;
 }
 
 interface Channel {
@@ -241,6 +253,9 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
    * (`vmInUse`) and its checkout, and is stopped again on every sweep until it is confirmed.
    */
   const unconfirmed = new Map<string, UnconfirmedStop>();
+  const scheduler = deps.sessions ?? createSessionScheduler({ logger });
+  /** Slots of chats that ended while their agent was not confirmed stopped, by chat id. */
+  const slotsAwaitingStop = new Map<string, SessionSlot>();
   const channels = new Map<string, Channel>();
   let seq = 0;
   let closed = false;
@@ -326,6 +341,10 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
     // ADR-0043: the chat's agent in the VM is stopped and its checkout removed, once.
     releaseVm(s);
+    // ADR-0044 §8 step 3: a chat still waiting for a slot never starts; one that has a slot gives
+    // it back once its stop is confirmed.
+    scheduler.cancel(s.id);
+    endSlot(s);
     s.failure = failure;
     setStatus(s, failure !== null ? 'failed' : 'ended');
     emit(s.project.id, { type: 'ended', reason, message: failure ?? END_MESSAGES[reason] });
@@ -388,6 +407,15 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     stopHold(s.id, hold);
   }
 
+  /** The chat's slot frees now, or when its agent is confirmed stopped (`stopHold`). */
+  function endSlot(s: Session): void {
+    const slot = s.slot;
+    if (slot === undefined) return;
+    s.slot = undefined;
+    if (unconfirmed.has(s.id)) slotsAwaitingStop.set(s.id, slot);
+    else slot.release();
+  }
+
   /** One attempt to stop a chat's agent and, once it is confirmed gone, drop its checkout. */
   function stopHold(chatId: string, hold: UnconfirmedStop): void {
     const vm = deps.vm;
@@ -414,6 +442,8 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       }
       // Files under an agent that may still run stay until it is confirmed gone.
       unconfirmed.delete(chatId);
+      slotsAwaitingStop.get(chatId)?.release();
+      slotsAwaitingStop.delete(chatId);
       if (hold.checkedOut) await vm.dropCheckout(hold.project);
     });
   }
@@ -759,6 +789,16 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       releaseVm(s);
       return;
     }
+    // ADR-0044 §8 step 3: the chat waits for a session slot, `starting`, behind older launches. Its
+    // end (`finish`) cancels the wait.
+    const ticket = scheduler.acquire({ class: 'agent', key: s.id });
+    const slot = ticket.slot ?? (await ticket.granted);
+    if (slot === null || s.ending) {
+      slot?.release();
+      releaseVm(s);
+      return;
+    }
+    s.slot = slot;
     // ADR-0043: the placement was decided before several awaits. A VM that appeared or went
     // meanwhile must not leave the chat on the host: the start is refused instead.
     if (vmPlacementChanged(s.project.id, s.vm !== undefined)) {

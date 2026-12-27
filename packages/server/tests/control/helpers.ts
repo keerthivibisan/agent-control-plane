@@ -12,7 +12,12 @@ import {
 import { createGitRunner, createWorkspaceManager } from '../../src/workspace/index.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
-import { createFakeManagedAdapter, type FakeManagedAdapter } from './fake-adapter.js';
+import {
+  createFakeManagedAdapter,
+  type FakeAdapterOptions,
+  type FakeManagedAdapter,
+} from './fake-adapter.js';
+import { roomySessions } from './roomy-sessions.js';
 import type { FakeVmRuntime } from './vm-helpers.js';
 import { emulatedVm } from '../workspace/vm-reach.js';
 
@@ -44,6 +49,8 @@ export interface ControlSetupOptions {
    * test gives a VM (`enableVm`), and the fake Claude adapter can run in a VM.
    */
   vm?: FakeVmRuntime;
+  /** Options of the fake managed adapter (an availability check, say). */
+  adapter?: FakeAdapterOptions;
   overrides?: Partial<ControlServiceDeps>;
 }
 
@@ -63,9 +70,10 @@ export async function setupControl(options: ControlSetupOptions = {}) {
   const dataDir = options.dataDir ?? tempDir('acp-control-data-');
   const git = createGitRunner({ env: GIT_TEST_ENV });
   const vm = options.vm;
-  const fake: FakeManagedAdapter = createFakeManagedAdapter(
-    vm === undefined ? {} : { projectVm: true },
-  );
+  const fake: FakeManagedAdapter = createFakeManagedAdapter({
+    ...options.adapter,
+    ...(vm !== undefined && { projectVm: true }),
+  });
   // ADR-0043 §6: the VM side of the VM folder, emulated on the host (tests/workspace/vm-reach.ts).
   const vmReach = vm === undefined ? undefined : emulatedVm(vm.projectRootOf);
   const workspaces = createWorkspaceManager({
@@ -87,6 +95,8 @@ export async function setupControl(options: ControlSetupOptions = {}) {
     now: () => clock.now,
     publish: base.publish,
     sweepIntervalMs: null,
+    // See `roomySessions`; a test of the cap passes its own in `overrides`.
+    sessions: roomySessions(),
     ...options.overrides,
   });
   open.push(control);

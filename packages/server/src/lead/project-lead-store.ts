@@ -45,6 +45,8 @@ export interface ProjectLeadStoreDeps {
   projects: { getById(projectId: string): unknown };
   /** The project's effective workflow graph (`WorkflowService.effective`). */
   workflowOf(projectId: string): Promise<{ graph: WorkflowGraphV3 }>;
+  /** Called after the lead was switched on or off (the session scheduler's reserved slot). */
+  onSwitch?: () => void;
   logger: Logger;
 }
 
@@ -148,6 +150,7 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
       const lead = repos.leads.setEnabled(projectId, enabled);
       // Ids and a flag only: no text of the lead's goes to the log.
       deps.logger.log('info', 'project lead switched', { projectId, enabled });
+      deps.onSwitch?.();
       return build(projectId, lead);
     },
     async editNote(projectId, noteId, text) {

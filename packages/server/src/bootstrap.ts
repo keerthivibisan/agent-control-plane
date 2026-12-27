@@ -63,6 +63,7 @@ import { createPolicyEnforcer } from './vm/policy-enforcer.js';
 import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
+import { createSessionScheduler } from './control/session-scheduler.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
 
@@ -342,8 +343,16 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger,
     now,
   });
+  // ADR-0044 §8 step 3: every managed session of the machine, a run's agents and the assistant's
+  // chats, takes a slot here. One slot is held back while any project has its lead on.
+  const projectLeadRepos = createProjectLeadRepositories(db, { now });
+  const sessions = createSessionScheduler({
+    leadOn: () => projectLeadRepos.leads.anyEnabled(),
+    logger,
+  });
   const controlService = createControlService({
     db,
+    sessions,
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,
@@ -494,7 +503,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     projectVm === undefined
       ? undefined
       : createProjectLeadStore({
-          repos: createProjectLeadRepositories(db, { now }),
+          repos: projectLeadRepos,
+          // The reserved slot appears or goes with the switch.
+          onSwitch: () => sessions.poke(),
           vm: workspaceRepos.projectVm,
           projects: repos.projects,
           workflowOf: (projectId) => workflow.effective(projectId),
@@ -517,6 +528,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
 
   // ADR-0035: the project assistant, a read-only chat session per project, in memory only.
   const assistant = createAssistantService({
+    sessions,
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),
@@ -567,7 +579,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   assistantRef.current = assistant;
 
   // ADR-0036: removing a project from ACP (its records and ACP's own folders, never the repo).
-  const projectRemoval = createProjectRemovalService({
+  const removal = createProjectRemovalService({
     db,
     repos,
     control: controlService,
@@ -579,6 +591,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger,
     publish: (n) => notifier.publish(n),
   });
+  const projectRemoval: typeof removal = {
+    preview: (projectId) => removal.preview(projectId),
+    // A removed project's lead no longer holds a slot back.
+    remove: async (projectId) => {
+      try {
+        return await removal.remove(projectId);
+      } finally {
+        sessions.poke();
+      }
+    },
+  };
 
   // ADR-0043 §7 (proposed): the saved policy, and its apply to a project VM (an enforcer only where
   // the VM service is: demo mode stores the policy and has no VM to hold to it).
