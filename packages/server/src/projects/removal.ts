@@ -55,6 +55,14 @@ export interface ProjectRemovalDeps {
   assistant?: { end(projectId: string): void };
   /** ADR-0034: the project's code map builds, dropped first. */
   codeMap?: { forget(projectId: string): void };
+  /**
+   * ADR-0043 (proposed): the project's VM and its project folder, removed with the project. It
+   * never throws; a leftover is removed by the startup reconcile. `protect` is the same list of
+   * paths no folder removal may touch.
+   */
+  projectVm?: {
+    removeForProject(projectId: string, protect: readonly string[]): Promise<void>;
+  };
   dataDir: string;
   logger: Logger;
   publish: (notice: StreamNoticeDto) => void;
@@ -195,6 +203,12 @@ export function createProjectRemovalService(deps: ProjectRemovalDeps): ProjectRe
         projectIds: [projectId],
       });
 
+      // The VM mounts the project's folder under the data dir: it goes first, then that folder.
+      try {
+        await deps.projectVm?.removeForProject(projectId, protect);
+      } catch (error) {
+        logger.log('warn', 'project vm not removed', errorFields(error));
+      }
       const folders = await removeFolders(removal, protect);
       const attachmentFiles = await removeAttachmentFiles(removal.attachmentSha256s, protect);
       const result: ProjectRemovalResult = {

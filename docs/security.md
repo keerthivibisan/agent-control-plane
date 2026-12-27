@@ -373,4 +373,24 @@ project's checkout. Tests: the "Project assistant" section of the
   chat or a server stop). Nothing about the chat reaches the database or the logs: logs carry ids,
   codes and counts only. Usage is recorded as for any managed session.
 
+### Project VMs with Docker Sandboxes (ADR-0043, proposed) [phase 2a: substrate only]
+
+Proposed, not accepted. This is the substrate of one Docker Sandboxes microVM per project; no
+agent runs in it yet.
+
+- **One more process.** The server runs `sbx` (argument arrays from `@acp/core`, `shell: false`,
+  its own process group, the filtered environment and a time limit), only on the owner's create,
+  start, stop or remove of the VM, when a project is removed, and in a reconcile after start. A VM
+  is always named `acp-p-<project id>`; no other sandbox is ever stopped or removed. `sbx` output
+  is never logged or stored: logs carry the project id, a failure kind and counts.
+- **The one workspace is the project's own folder** `<data dir>/projects/<project id>`, made 0700.
+  A symlink there, or at `projects/`, is refused (`lstat`). Removing the project deletes that
+  folder only when it is a real directory whose real path is strictly inside `projects/`; a
+  symlink is never followed.
+- **The reconcile** removes an `acp-p-*` sandbox only when it has no `project_vm` record and a
+  workspace inside this data folder's `projects/`; another data folder's VMs and sandboxes of other
+  tools are left alone.
+- **Limits.** One action per project at a time (`vm_busy`); at most one project VM runs at a time;
+  a create needs 10 GiB free where the data folder is.
+
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).

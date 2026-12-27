@@ -72,11 +72,34 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
   With managed runs off these answer `404 managed_disabled`.
 - `routes/board.ts`: projects (new, delete, setup), harness, code host, branches, board, tickets,
   comments, attachments, activity, pull requests, plan decisions, checks.
+- `routes/project-vm.ts`: `GET /api/projects/:id/vm` and `POST` (create, 201), `POST .../start`,
+  `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
+  proposed; see "Project VMs" below).
 - `routes/workflow.ts`, `routes/skills.ts`, `routes/agents.ts`, `routes/tokens.ts`: project
   workflows and graphs, skills, agent files, and token usage.
 
 Route handlers only parse input and call a service: `routes → services → repositories`. Business
 logic lives in the services (`board/`, `control/`, `workflow/`, ...), never in a route.
+
+## Project VMs (ADR-0043, proposed)
+
+`vm/` holds one Docker Sandboxes VM per project; no agent runs in it yet. `vm/sbx-client.ts` runs
+`sbx` (argument arrays, `shell: false`, own process group, filtered environment, time limit) and
+`vm/project-vm-service.ts` decides when. Mounted with the control panel.
+
+- Create, start, stop and remove are the owner's actions. One action per project at a time
+  (`409 vm_busy`); `GET` is never blocked and shows `busy`. A create or start also refuses while
+  another project's create or start runs, and stops every other running project VM first: at most
+  one runs at a time.
+- Create needs `sbx` (`503 sbx_unavailable`), 10 GiB free in the data folder (`409 vm_disk_low`)
+  and a real `<data dir>/projects/<project id>` folder, made 0700 (`409 vm_folder_unsafe` for a
+  symlink). A failed create leaves **no record**: the half-made VM is removed on a best effort and
+  the answer is `502 vm_create_failed` with a fixed sentence. A failed start, stop or remove is a
+  `502` and sets the record's `lastError` to the app's own sentence.
+- Removing a project removes its VM and its `projects/<id>` folder (never the repository), and the
+  reconcile after start removes `acp-p-*` VMs of this data folder that have no record. Not in demo
+  mode.
+- `sbx` output is never logged or stored: logs carry project ids, failure kinds and counts.
 
 ## Managed runs in short
 

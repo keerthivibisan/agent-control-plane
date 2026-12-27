@@ -65,6 +65,9 @@ const PLAN_OPTION_TABLES = ['ticket_plan_options'];
 /** Added by 0017 (ADR-0041 D1: where setup steps and checks run). */
 const EXECUTION_TABLES = ['project_execution'];
 
+/** Added by 0018 (ADR-0043: a project's Docker Sandboxes VM). */
+const PROJECT_VM_TABLES = ['project_vm'];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -156,6 +159,7 @@ describe('0001_observability schema (B3)', () => {
         ...CODE_MAP_TABLES,
         ...PLAN_OPTION_TABLES,
         ...EXECUTION_TABLES,
+        ...PROJECT_VM_TABLES,
       ].sort(),
     );
   });

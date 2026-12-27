@@ -4,6 +4,7 @@ import { IsoTimestampSchema } from '../domain/time.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { RunStatusSchema } from '../orchestration/orchestration.js';
 import { TokenCountsSchema } from '../usage/usage.js';
+import { ProjectVmSettingsSchema, ProjectVmStatusSchema } from '../execution/project-vm.js';
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
 import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
@@ -275,3 +276,28 @@ export const ProjectRemovalPreviewDtoSchema = z.object({
   folderExists: z.boolean(),
 });
 export type ProjectRemovalPreviewDto = z.infer<typeof ProjectRemovalPreviewDtoSchema>;
+
+/**
+ * ADR-0043 (proposed): a project's VM as the owner's page shows it. `sbx` says whether Docker
+ * Sandboxes can be asked at all; `busy` is true while a create, start, stop or remove is running.
+ * `lastError` is the app's own sentence, never sbx's output.
+ */
+export const ProjectVmDtoSchema = z.object({
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  status: ProjectVmStatusSchema,
+  memoryMiB: z.number().int().positive().nullable(),
+  createdAt: IsoTimestampSchema.nullable(),
+  lastError: z.string().max(500).nullable(),
+  busy: z.boolean(),
+  sbx: z.object({
+    available: z.boolean(),
+    version: z.string().max(100).nullable(),
+    problem: z.string().max(500).nullable(),
+  }),
+});
+export type ProjectVmDto = z.infer<typeof ProjectVmDtoSchema>;
+
+/** `POST /api/projects/:id/vm`: create the project's VM; the memory defaults to 3 GiB. */
+export const CreateProjectVmRequestSchema = ProjectVmSettingsSchema.partial().strict();
+export type CreateProjectVmRequest = z.infer<typeof CreateProjectVmRequestSchema>;
