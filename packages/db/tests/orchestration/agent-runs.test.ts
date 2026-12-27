@@ -19,6 +19,7 @@ describe('agent runs repository (P3-C)', () => {
       budgetTokensLimit: BUDGET.maxTokensPerAgent,
       provider: 'claude-code',
       toolCounts: null,
+      runsIn: null,
       createdAt: lead.createdAt,
       endedAt: null,
     });
@@ -33,6 +34,26 @@ describe('agent runs repository (P3-C)', () => {
       'Worker 2',
     ]);
     expect(store.orch.agentRuns.getById('missing')).toBeUndefined();
+  });
+
+  it('records where an agent started and reads it back (ADR-0043, migration 0020)', () => {
+    const store = setupOrchestration();
+    const { lead, workers } = runWithAgents(store, 1);
+    const worker = workers[0]!;
+    // Never started: unknown, not `host`.
+    expect(store.orch.agentRuns.getById(lead.id)?.runsIn).toBeNull();
+    expect(store.orch.agentRuns.setRunsIn(lead.id, 'vm')?.runsIn).toBe('vm');
+    expect(store.orch.agentRuns.setRunsIn(worker.id, 'host')?.runsIn).toBe('host');
+    expect(store.orch.agentRuns.getById(lead.id)?.runsIn).toBe('vm');
+    expect(store.orch.agentRuns.listForRun(lead.runId).map((a) => a.runsIn)).toEqual([
+      'vm',
+      'host',
+    ]);
+    expect(store.orch.agentRuns.setRunsIn('missing', 'vm')).toBeUndefined();
+    expect(thrown(() => store.orch.agentRuns.setRunsIn(lead.id, 'cloud' as 'vm'))).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(store.orch.agentRuns.getById(lead.id)?.runsIn).toBe('vm');
   });
 
   it('stores tool-call counts as validated JSON (CM-2, migration 0015)', () => {
