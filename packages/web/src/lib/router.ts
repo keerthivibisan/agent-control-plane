@@ -19,6 +19,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 export const PROJECT_PAGE_IDS = [
   'board',
   'workflow',
+  'lead',
   'skills',
   'harness',
   'code-map',

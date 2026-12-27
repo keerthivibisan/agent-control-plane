@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The project lead: the owner's page and opt-in** (ADR-0044 §8 step 6, planned for 0.6.0). A new
+  **Lead** page on every project: switch the lead on (only for a project with a VM and a supported
+  workflow; the page says why when it cannot), answer the questions the lead asks, read, edit and
+  delete its notes, see its turns with their state and the tokens each turn's own session used
+  ("Not available" is never shown as 0), and **Continue** it after a restart. The dispatch flag is
+  now on for a live server, and does nothing for a project until its owner switches the lead on;
+  host projects and projects not opted in behave as before. With the lead on, a second ticket
+  cannot start while another ticket's run follows the lead: **Start is refused** with the working
+  ticket's key (not queued), and switching the lead off lifts the limit. New:
+  `POST /api/projects/:id/lead/continue`; the lead's view gains `needsContinue`, `turns` and a
+  `dispatch` that can be `enabled`. Adds database migration 0025 (a turn's provider session id);
+  back up first. Tested with fake agents only: no real run with a real lead yet.
 - **The standing lead's tool bridge, switched off** (ADR-0044 §8 step 5). Behind the same
   server-internal flag, a standing lead's turn gets its own tools: the lead's ticket tools with a
   required `runId` (a call without it, naming another run or from an old turn is refused before

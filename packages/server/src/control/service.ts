@@ -2559,6 +2559,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           const record = usageRecorder(runId, usage);
           for await (const event of handle.events) {
             if (closed) break;
+            // The owner's view of the lead reads this turn's usage through its own session.
+            if (event.type === 'started') noteTurnSession(input.turnId, adapter.provider, event);
             record(event);
           }
         } catch (error) {
@@ -2590,6 +2592,20 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     } catch (error) {
       logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
       return refuse('start-failed');
+    }
+  }
+
+  /** Notes the provider session of a lead turn. Never throws: a turn works without its usage view. */
+  function noteTurnSession(
+    turnId: string,
+    provider: string,
+    event: Extract<ManagedAgentEvent, { type: 'started' }>,
+  ): void {
+    try {
+      deps.leadTurnTools?.repos.turns.recordSession(turnId, provider, event.providerSessionId);
+    } catch (error) {
+      countDiagnostic('lead-turn-session-not-noted');
+      logger.log('warn', 'lead turn session not noted', { turnId, ...errorFields(error) });
     }
   }
 

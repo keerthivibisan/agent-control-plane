@@ -6,6 +6,8 @@ import {
   createQueries,
   createRepositories,
   createHarnessRepositories,
+  createOrchestrationRepositories,
+  createProjectLeadRepositories,
   createReviewLoopRepositories,
   createWorkspaceRepositories,
   openDatabase,
@@ -13,6 +15,7 @@ import {
 } from '@acp/db';
 import { createApp } from '../../src/app.js';
 import { createCheckService, type CheckService } from '../../src/board/checks.js';
+import { createStandingLead } from '../../src/lead/standing-lead.js';
 import { createProjectHarness } from '../../src/board/harness.js';
 import { createBoardService } from '../../src/board/service.js';
 import { createWorkflowService } from '../../src/workflow/service.js';
@@ -114,6 +117,12 @@ export interface BoardSetupOptions {
    */
   vm?: FakeVmRuntime;
   claudeProjectVm?: boolean;
+  /**
+   * ADR-0044: the real standing lead (dispatch on) over this database, so a project whose lead is
+   * on gets standing runs. No lead session starts: there is no wake loop. The repositories are in
+   * the result as `lead`.
+   */
+  standingLead?: boolean;
 }
 
 export async function setupBoard(options: BoardSetupOptions = {}) {
@@ -163,9 +172,23 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
       vmSweepable: (projectId: string) => options.control?.vmSweep?.sweepable(projectId) === true,
     }),
   });
+  const leadRepos = createProjectLeadRepositories(db, { now });
+  const standingLead =
+    options.standingLead === true
+      ? createStandingLead({
+          repos: leadRepos,
+          modeOf: (runId) => createOrchestrationRepositories(db).runs.getLeadMode(runId),
+          dispatch: () => true,
+          logger,
+        })
+      : undefined;
   const control = createControlService({
     db,
     repos,
+    ...(standingLead !== undefined && {
+      standingLead,
+      isStandingRun: (runId: string) => standingLead.isStanding(runId),
+    }),
     adapters: new Map([
       [fake.adapter.provider, fake.adapter],
       ...(codex !== undefined ? ([[codex.adapter.provider, codex.adapter]] as const) : []),
@@ -229,6 +252,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     publish: base.publish,
     logger,
     ...(options.legacyRuns === true && { legacyTicketRuns: true }),
+    ...(standingLead !== undefined && { standingLead }),
   });
   Object.assign(hooks, board.controlHooks());
   options.patchHooks?.(hooks);
@@ -332,6 +356,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     control,
     board,
     workflow,
+    /** The standing project lead's repositories (any setup; the lead is on only if a test says so). */
+    lead: leadRepos,
     homeDir,
     checks,
     fake,

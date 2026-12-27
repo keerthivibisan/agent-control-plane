@@ -47,7 +47,11 @@ import {
   ProjectAgentSetupDtoSchema,
   ProjectPolicyDtoSchema,
   ProjectRemovalPreviewDtoSchema,
+  ProjectLeadDtoSchema,
   ProjectVmDtoSchema,
+  PostProjectLeadAnswerRequestSchema,
+  PutProjectLeadNoteRequestSchema,
+  PutProjectLeadSettingsRequestSchema,
   PutProjectPolicyRequestSchema,
   CreateProjectVmRequestSchema,
   UpdateProjectSetupRequestSchema,
@@ -1810,4 +1814,108 @@ export function putProjectPolicy(
     checked(PutProjectPolicyRequestSchema, input, path),
     projectVmSchemas.policy,
   );
+}
+
+// --- The standing project lead (ADR-0044, proposed) --------------------------------------------
+//
+// GET /api/projects/:id/lead → ProjectLeadDto. Every change is the owner's, with the CSRF header,
+// and answers the lead again: PUT …/lead/settings (the opt-in), PUT and DELETE …/lead/notes/:id,
+// DELETE …/lead/questions/:id, POST …/lead/questions/:id/answer and POST …/lead/continue. A server
+// without the lead routes (demo mode, or before 0.6.0) answers 404 to the read (`isLeadUnavailable`).
+
+export const projectLeadPaths = {
+  lead: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead`,
+  settings: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/settings`,
+  note: (projectId: string, noteId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/notes/${enc(noteId)}`,
+  question: (projectId: string, questionId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}`,
+  answer: (projectId: string, questionId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}/answer`,
+  continue: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/continue`,
+} as const;
+
+export const projectLeadSchemas = { lead: ProjectLeadDtoSchema } as const;
+
+/** The cached lead read of one project. */
+export function isProjectLeadPath(projectId: string): (key: string) => boolean {
+  const lead = projectLeadPaths.lead(projectId);
+  return (key) => key === lead || key.startsWith(`${lead}/`);
+}
+
+/** A 404 on the lead read: this server has no standing lead (demo mode, or an older server). */
+export function isLeadUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** The owner's opt-in: switches the project's lead on or off. 409 `lead_needs_vm` and others. */
+export function setProjectLeadEnabled(client: ApiClient, projectId: string, enabled: boolean) {
+  const path = projectLeadPaths.settings(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectLeadSettingsRequestSchema, { enabled }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+export function editProjectLeadNote(
+  client: ApiClient,
+  projectId: string,
+  noteId: string,
+  text: string,
+) {
+  const path = projectLeadPaths.note(projectId, noteId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectLeadNoteRequestSchema, { text }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+async function leadDelete(client: ApiClient, path: string) {
+  const send = async (fresh: boolean) =>
+    client.deleteJson(path, projectLeadSchemas.lead, undefined, {
+      [CSRF_HEADER]: await csrfToken(client, fresh),
+    });
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
+}
+
+export function deleteProjectLeadNote(client: ApiClient, projectId: string, noteId: string) {
+  return leadDelete(client, projectLeadPaths.note(projectId, noteId));
+}
+
+export function deleteProjectLeadQuestion(
+  client: ApiClient,
+  projectId: string,
+  questionId: string,
+) {
+  return leadDelete(client, projectLeadPaths.question(projectId, questionId));
+}
+
+/** The owner's answer to an open question; the lead hears of it and wakes. */
+export function answerProjectLeadQuestion(
+  client: ApiClient,
+  projectId: string,
+  questionId: string,
+  answer: string,
+) {
+  const path = projectLeadPaths.answer(projectId, questionId);
+  return controlPost(
+    client,
+    path,
+    checked(PostProjectLeadAnswerRequestSchema, { answer }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+/** The owner's Continue after a restart, or for events that were blocked after three tries. */
+export function continueProjectLead(client: ApiClient, projectId: string) {
+  return controlPost(client, projectLeadPaths.continue(projectId), {}, projectLeadSchemas.lead);
 }

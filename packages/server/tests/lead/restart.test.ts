@@ -95,7 +95,7 @@ async function boot(config: ReturnType<typeof loadConfig>, leadDispatch: boolean
     logger: silentLogger,
     managedAdapter: createFakeManagedAdapter().adapter,
     git: createGitRunner({ env: GIT_TEST_ENV }),
-    ...(leadDispatch && { leadDispatch: true }),
+    leadDispatch,
   });
   open.push(server);
   return server;

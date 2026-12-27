@@ -1402,3 +1402,53 @@ describe('round 2: updates are held to the rules of inserts', () => {
     });
   });
 });
+
+describe('turn sessions and recent turns (migration 0025, ADR-0044 step 6)', () => {
+  it('starts a turn with no session, and notes one once', () => {
+    const { repos, leadId, work } = started();
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    expect(claim.turn).toMatchObject({ provider: null, providerSessionId: null });
+
+    expect(repos.turns.recordSession(claim.turn.id, 'claude-code', 'sess-1')).toBe(true);
+    expect(repos.turns.get(claim.turn.id)).toMatchObject({
+      provider: 'claude-code',
+      providerSessionId: 'sess-1',
+    });
+    // Written once: a second session id for the same turn changes nothing.
+    expect(repos.turns.recordSession(claim.turn.id, 'codex', 'sess-2')).toBe(false);
+    expect(repos.turns.get(claim.turn.id)).toMatchObject({
+      provider: 'claude-code',
+      providerSessionId: 'sess-1',
+    });
+    expect(repos.turns.recordSession('no-such-turn', 'claude-code', 'sess-3')).toBe(false);
+  });
+
+  it('refuses an empty or oversized provider or session id', () => {
+    const { repos, leadId, work } = started();
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    expect(() => repos.turns.recordSession(claim.turn.id, '', 'x')).toThrow();
+    expect(() => repos.turns.recordSession(claim.turn.id, 'claude-code', '')).toThrow();
+    expect(() =>
+      repos.turns.recordSession(claim.turn.id, 'claude-code', 'x'.repeat(201)),
+    ).toThrow();
+    expect(repos.turns.get(claim.turn.id)?.providerSessionId).toBeNull();
+  });
+
+  it('lists the newest turns first and never more than asked for', () => {
+    const { repos, leadId, work } = started();
+    for (let i = 0; i < 3; i++) {
+      recordEvents(repos, leadId, work, 1, `r${i}`);
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error('no claim');
+      repos.turns.interrupt(claim.turn.id, 'test');
+    }
+    expect(repos.turns.recent(leadId, 10).map((t) => t.generation)).toEqual([3, 2, 1]);
+    expect(repos.turns.recent(leadId, 2).map((t) => t.generation)).toEqual([3, 2]);
+    expect(repos.turns.recent(leadId, 0).map((t) => t.generation)).toEqual([3]);
+    expect(repos.turns.recent('no-such-lead', 5)).toEqual([]);
+  });
+});

@@ -70,6 +70,7 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 | `0022_project_policy_enforcement` | project_policy_apply.enforced_since (a failure never clears it); project_policy_pending: the rule additions asked of sbx whose outcome is not known yet, with the ids of the VM's rules for the host from before the call and when recovery could not tell (ADR-0043 §7) |
 | `0023_project_lead`               | project_leads and its notes, events, turns, questions and start requests (ADR-0044).                                                                                                                                                                                     |
 | `0024_run_lead_mode`              | orchestration_runs.lead_mode: `run` or `standing`, NULL for older runs; written once, a trigger refuses a change (ADR-0044 §6).                                                                                                                                          |
+| `0025_lead_turn_session`          | project_lead_turns.provider and provider_session_id: the session a lead turn ran in, NULL until one starts; the owner's view reads each turn's usage through it (ADR-0044 §8 step 6).                                                                                    |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).

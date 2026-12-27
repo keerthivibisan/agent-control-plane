@@ -77,7 +77,8 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
   `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
   proposed; see "Project VMs" below).
 - `routes/project-lead.ts`: `GET /api/projects/:id/lead` (read-only), `PUT .../lead/settings`
-  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`, and `POST .../lead/questions/:questionId/answer`;
+  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`, `POST .../lead/questions/:questionId/answer` and
+  `POST .../lead/continue` (the owner's Continue, step 6);
   all answer a `ProjectLeadDto` (ADR-0044; see "The standing project lead" below).
 - `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
   policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
@@ -237,10 +238,20 @@ switch, its notes, its open questions and a summary of its queue. It reads and w
 `@acp/db`'s `createProjectLeadRepositories` and does nothing else. Mounted with the control panel
 and only when the project VM service exists, so never in demo mode.
 
-- **Nothing is dispatched for an owner yet.** Switching the lead on stores a flag and changes no
-  run, except that it holds one session slot back (see "The session scheduler" below); every answer
-  says `dispatch: "disabled"`. The engine side exists behind `leadDispatch` (below), which no
-  owner action can set; step 6 of ADR-0044 §8 turns it on.
+- **The owner's opt-in (step 6).** Switching the lead on is what starts anything: with
+  `leadDispatch` on (the default for a live server, below) a ticket run made while the project's
+  lead is on follows it, and the lead holds one session slot back (see "The session scheduler"
+  below). Where dispatch is off (demo mode, or a server composed with it off) the switch stores a
+  flag and changes no run. Every answer says which: `dispatch: "enabled"` or `"disabled"`. The view
+  also has `needsContinue`, the newest 20 `turns` (state, generation, the app's interrupt reason and
+  each turn's usage from its own provider session, `null` when unknown, never 0; `turn-usage.ts`
+  reads it through the session the turn noted when it started, migration 0025) and, as
+  `queue.admittedTicketId`, the ticket the lead works.
+- **Continue.** `POST .../lead/continue` (CSRF) clears the wait after a restart and requeues the
+  lead's blocked events; `409 lead_off` while the lead is off.
+- **One ticket at a time.** With the lead on, `BoardService.startTicket` refuses a second Start
+  with `409 lead_busy` while another ticket's open run is a standing run
+  (`standingTicketOf`); it is not queued, and the rule reads stored state only.
 - **Enabling is refused** with a `409` and a plain sentence when the project has no VM
   (`lead_needs_vm`) or its workflow is not the simple flow (`lead_workflow_unsupported`, from core's
   `projectLeadFlowIssues`). Turning it off always works. `GET` makes no row.
@@ -250,8 +261,9 @@ and only when the project VM service exists, so never in demo mode.
 
 ### The engine side, behind `leadDispatch` (ADR-0044 §8 step 4)
 
-`leadDispatch` is an option of `startServer` (default off; not an environment variable or a
-setting). Off, none of the three modules below is even made, and a run starts as before.
+`leadDispatch` is an option of `startServer` (default: on for a live server, off in demo mode;
+tests pass it explicitly; not an environment variable or a setting). It starts nothing for a
+project whose owner has not switched the lead on. Off, none of the three modules below is even made, and a run starts as before.
 
 - `lead/standing-lead.ts`: decides at run creation whether the standing lead serves a run (the
   project's lead is on; recorded once in `orchestration_runs.lead_mode`) and turns engine
@@ -288,8 +300,8 @@ makes one and passes it to the control service and the assistant.
 - **The cap is `MAX_MANAGED_SESSIONS` (3), or `ACP_MAX_SESSIONS`** (2 to 16; a bad value stops
   start-up). One slot (`LEAD_RESERVED_SESSIONS`) is held back for a standing lead's turn only while
   some project has its lead on (`leads.anyEnabled()`); otherwise the whole cap is free. A lead
-  turn uses it only behind `leadDispatch`, which is off, so for an owner it is held back for nothing
-  until step 6.
+  turn uses it only behind `leadDispatch`, which is on for a live server, so with a lead on it is
+  used by its turns.
 - **A root with no free slot waits** in arrival order, `starting` to the engine, and starts when a
   slot frees. A stop, Stop all or `close` ends the wait. A restart recovers it like a start that
   never finished (`NEEDS_REVIEW`).

@@ -60,6 +60,17 @@ menu (`LinkMenu.tsx`); drag a link's end to reconnect it; Undo and Redo (`histor
 so every way of linking makes only links the server accepts. Leaving with unsaved changes asks
 first (`useUnsavedGuard.ts`).
 
+**Lead** (`features/lead/`, ADR-0044 step 6; the page `#/p/<project>/lead`). `LeadPage.tsx` has the
+opt-in switch (offered only for a project with a VM and a supported workflow, with the reason when
+not; the server's `409` sentences for the rest), the status with **Continue** (after a restart, or
+for updates that failed three times), `LeadQuestions.tsx` (each open question with an answer box;
+checked against the 2000-character limit before it is sent), `LeadNotes.tsx` (edit, delete after
+asking, the bytes used) and `LeadTurns.tsx` (a table of the newest turns; a turn whose usage is
+unknown says "Not available" and a category nobody reported says "n/a", never 0). The changes are
+short requests kept in `lead-actions.ts` (one at a time, the lead read again afterwards); while the
+lead is on the page reads it again every five seconds. A server without the lead routes (demo
+mode) answers 404 and the page says there is no lead.
+
 **Where this project runs** (`features/project-setup/ProjectVmCard.tsx`, ADR-0043, proposed). A card
 on Settings: agents run on this computer, or in the project's VM. Create VM (memory 512 to 32,768
 MiB), Start, Stop and Remove (asks first) are blocking requests kept in `vm-actions.ts` like the

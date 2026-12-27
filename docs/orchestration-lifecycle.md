@@ -241,10 +241,10 @@ over and, in a VM, its stop is confirmed. While a project has its standing lead 
 held back for the lead's own turns (a turn takes it only behind the dispatch flag, §0.6). The
 engine's own limits (three live helpers) are unchanged.
 
-## 0.6 The standing lead's turns (ADR-0044 §8 steps 4 and 5) [implemented behind a flag, off]
+## 0.6 The standing lead's turns (ADR-0044 §8 steps 4 to 6) [implemented; off until the owner opts in]
 
-Behind `leadDispatch`, a server-internal flag that nothing an owner does can set, a run made for a
-project whose standing lead is on is a **standing** run (`orchestration_runs.lead_mode`, written
+Behind `leadDispatch` (a server-internal flag: on for a live server, off in demo mode, and not
+settable by an owner action), a run made for a project whose owner switched its standing lead on is a **standing** run (`orchestration_runs.lead_mode`, written
 once): it starts no lead session of its own. Its milestones become lead events (run started,
 helper finished, review result, check result, question answered, owner's message, run ended; ids
 and keys only). A wake loop claims one run's batch, takes the reserved slot and starts a fresh,
@@ -254,8 +254,10 @@ ticket tools with a required `runId`, `ask_owner` (a durable question for the ow
 before any handler. An accepted `yield_lead` applies the note changes, the handled events and the
 release of the rest in one transaction and ends the turn `yielded`. Every other end is an
 interrupt: its events go back to the queue and the third try blocks them. A restart makes running
-turns `interrupted` and the lead waits for Continue. With the flag off, none of this runs and a
-run starts exactly as in §0.5.
+turns `interrupted` and the lead waits for the owner's Continue (step 6: the button on the Lead
+page, `POST /api/projects/:id/lead/continue`). The lead works one ticket per project: while another
+ticket's run is a standing run and open, a Start is refused (`409 lead_busy`), not queued. With
+the flag off, or the project's lead off, none of this runs and a run starts exactly as in §0.5.
 
 ## 1. Principles
 
