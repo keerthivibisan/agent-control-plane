@@ -399,7 +399,7 @@ describe('Where this project runs: a VM', () => {
     ],
     [
       'project_busy',
-      'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+      'This project has agents running or starting, or a run still open for your review. Stop its runs first, then try again.',
     ],
     ['vm_busy', 'Another action on a VM is already running. Wait until it ends, then try again.'],
   ])('shows a 409 %s in plain words, not the server text', async (code, sentence) => {
@@ -442,7 +442,7 @@ describe('Where this project runs: a VM', () => {
       within(await screen.findByTestId('confirm')).getByRole('button', { name: 'Remove the VM' }),
     );
     expect((await screen.findByTestId('vm-error')).textContent).toContain(
-      'This project has agents running or starting.',
+      'a run still open for your review. Stop its runs first, then try again.',
     );
     expect(screen.getByTestId('vm-present')).toBeTruthy();
   });

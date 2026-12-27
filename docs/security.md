@@ -436,7 +436,7 @@ runs as before.
   also holds a lease on the VM from that check until the agent is registered as holding it
   (`prepare` hands the lease to the caller, who ends it); a lease nobody ends stops counting after
   two minutes and is logged. Creating or removing a project's VM is refused (`409 project_busy`)
-  while its agents run or start, and while a VM is being created its agents are refused instead of
+  while its agents run or start (a run waiting for the owner's review still counts: stop it first), and while a VM is being created its agents are refused instead of
   running on the host. Just before an agent is launched the control service (and the assistant,
   with `409 vm_unavailable`) reads the project's VM placement again; if a VM appeared or went
   meanwhile, the start is refused with "The project's VM changed while the agent was starting.",

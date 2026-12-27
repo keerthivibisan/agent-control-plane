@@ -127,6 +127,9 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 
 - **The "Save folder" button in project Settings** now lines up with the folder input box, also
   when a hint or an error shows below it.
+- **Removing a project's VM under an open run** now says what to do. The 409 `project_busy` text
+  (API and VM card) names a run still open for your review and tells you to stop the run first;
+  the refusal itself is unchanged (ADR-0043).
 
 ### Documentation
 
