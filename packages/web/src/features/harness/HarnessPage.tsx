@@ -12,21 +12,25 @@ import {
   harnessSetupSchemas,
   isBoardPath,
   isProjectSetupPath,
+  isVmUnavailable,
   isSetupRunsUnavailable,
   projectSetupPaths,
   projectSetupSchemas,
+  projectVmPaths,
+  projectVmSchemas,
   workflowGraphPaths,
   workflowGraphSchemas,
 } from '../../lib/api';
 import { HARNESS_BLOCKS_COPY, HARNESS_PAGE_COPY } from '../../lib/copy';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { useSetupAction } from '../project-setup/actions';
+import { hasVm } from '../project-setup/vm-form';
 import { ChecksCard } from './ChecksCard';
 import { canRunChecks, hasSetup, offerBuild, pickHarnessTicket } from './logic';
 import { useMainCheckRuns } from './main-check-runs';
 import { RunsCard } from './RunsCard';
 import { SetupCard } from './SetupCard';
-import { StatusCard } from './StatusCard';
+import { StatusCard, type AgentsRunIn } from './StatusCard';
 import { UsageCard } from './UsageCard';
 
 const C = HARNESS_PAGE_COPY;
@@ -51,6 +55,17 @@ export function HarnessPage({ projectId, now }: { projectId: string; now?: () =>
     harnessHistorySchemas.history,
   );
   const runs = useMainCheckRuns(projectId);
+  // Where the agents run: in the project's VM when it has one. A server without VM routes (404)
+  // runs them on the host; while the answer is not known the card says nothing about agents.
+  const vm = useApiQuery(projectVmPaths.vm(projectId), projectVmSchemas.vm);
+  const agentsRunIn: AgentsRunIn | undefined =
+    vm.data !== undefined
+      ? hasVm(vm.data)
+        ? 'vm'
+        : 'host'
+      : isVmUnavailable(vm.error)
+        ? 'host'
+        : undefined;
   const setup = useApiQuery(projectSetupPaths.setup(projectId), projectSetupSchemas.setup).data;
   const graph = useApiQuery(workflowGraphPaths.graph(projectId), workflowGraphSchemas.graph).data
     ?.graph;
@@ -109,6 +124,7 @@ export function HarnessPage({ projectId, now }: { projectId: string; now?: () =>
                 }}
                 refreshing={harness.fetching}
                 onRefresh={refresh}
+                agentsRunIn={agentsRunIn}
               />
               {canRun && h.setup !== undefined ? (
                 <SetupCard
