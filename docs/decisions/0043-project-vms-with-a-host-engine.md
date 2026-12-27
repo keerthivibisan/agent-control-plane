@@ -50,22 +50,50 @@ measured `sbx` v0.56.0. It found the following:
    and stopped (not removed) when idle or when another project needs to run. It is removed with
    the project (amends ADR-0036). At most one project VM runs at a time on a machine with 8 GiB or
    less.
+   - Switching is serialised. One machine-wide lock covers stopping the other VMs, starting one,
+     and an agent's check that its VM runs. An agent start holds a lease on its VM from that check
+     until it is registered as running; a VM with a lease, a live agent or an open assistant chat
+     is never stopped (`409 vm_in_use`). A VM is neither created nor removed while its project has
+     agents running or starting (`409 project_busy`), and its agents are refused, not run on the
+     host, while it is being created. The control service reads the placement again right before
+     it launches an agent and refuses the start if the VM appeared or went meanwhile.
 3. **Agents start from the host.**
    - The host starts each agent with `sbx exec -w <cwd> -e NAME … <vm> <wrapper> claude …`. It uses
      the Agent SDK's `spawnClaudeCodeProcess`, one stdio pipe per agent.
    - Every tool permission request comes back over that pipe to the host gate (`createCanUseTool`,
      `requestPermission`). A lost pipe, a time-out or a malformed message means deny.
    - The host stops an agent by killing the agent's process group inside the VM (with `bash`).
-     Killing the `sbx` client is not enough.
+     Killing the `sbx` client is not enough. This happens on every release, also after a clean
+     exit of the client: TERM to the group, KILL after the grace period only if something is left
+     (the stop script checks with `kill -0 -- -PGID` and says when nothing is, so no grace is
+     waited). Where the VM has cgroup v2 and `sudo`, the start script puts the agent into
+     `/sys/fs/cgroup/acp/<id>` and the release writes 1 to its `cgroup.kill`; otherwise only the
+     group is used. The agent has `sudo` in its VM, so this containment is advisory; the host's
+     guarantees (the snapshot seal, host-only checks) do not depend on it.
+   - Nothing in the VM proves that an agent stopped: the agent is root and can delete or forge
+     its group file. The trusted sign is the host's own `sbx exec` client, which lives as long as
+     the agent's session. After TERM, a grace period and KILL, an agent whose client is still
+     alive after a further grace period is stopped by stopping the whole VM (`sbx stop`). An agent
+     counts as stopped only when its client has exited or the VM is stopped. An agent that is not
+     confirmed stopped keeps its hold on the VM and its checkout, no new agent of the project is
+     prepared ("An earlier agent of this project did not stop; ACP is stopping the VM."), and the
+     sweep asks again until it is confirmed.
+   - Every turn of an agent has its own identity in the VM (`<agent run id>-<16 hex>`, which names
+     its group file); the config folder stays the agent's own. A turn starts only after the
+     previous turn of the same agent was stopped and cleaned up.
 4. **Credentials.**
    - The owner signs in to `sbx` once with the Claude subscription. The proxy adds the credential
      to Anthropic requests.
    - The VM, and each agent's `CLAUDE_CONFIG_DIR`, holds only the placeholder.
    - ACP never reads, stores or passes a Claude token.
 5. **Transcripts.** Each agent's `CLAUDE_CONFIG_DIR` is `<project folder>/claude/<agentRunId>`,
-   holding a copy of the placeholder credential. Observation reads `projects/` there with the
-   allowlist of provider-adapters §3 and the confined-root rule (a `projects/` that resolves outside
-   its root is never followed).
+   holding a copy of the placeholder credential. The host reads no file there (§6): observation
+   never lists or opens the VM agents' transcripts. A VM agent's usage and activity come from the
+   managed stream over the `sbx exec` client's stdio, recorded like Codex usage (one event per
+   observation, deduped by message id, the largest output kept). Resume runs inside the VM, from the
+   agent's own folder. The prepare script refuses a planted link at `claude/` or the agent's folder,
+   but that check is in the VM and only advisory: an agent can put its own config anywhere in its
+   own VM, which reaches nothing on the host.
 6. **Enforcement stays outside the VM.**
    - The agent is root in the VM, so hooks, tool lists and the git guard there are advice only.
    - The trusted points, all outside the VM:
@@ -74,8 +102,52 @@ measured `sbx` v0.56.0. It found the following:
      - the `sbx` network policy, deny by default;
      - the host git broker: refs are outside the mount, compare-and-swap, merges and pushes only on
        the owner's click;
-     - checks run on the host while the VM is stopped.
+     - setup steps and checks run on the host, never in the project folder: in a host-only
+       checkout of the commit, made from the owner's repository. (Phase 2b: they do not wait for
+       the VM to stop; a setup's declared outputs are moved into the agent's worktree afterwards.)
    - `bypassPermissions` is not used in a shared project VM.
+   - Nothing in the project folder is trusted (phase 2b). Path checks on the host cannot win a
+     race against a root agent (it swaps a level for a link, the host acts, it swaps back before
+     any post-check; Node has no `openat`). So the rule is: **while a project's VM may run, the
+     host never follows a path into that project's folder** for a write, rename, removal, git work
+     tree or file read. It uses one of:
+     - (a) an operation inside the VM over `sbx exec` (only the workspace is mounted there, so a
+       link cannot reach a host path): new folders are filled from a tar the host streams in and
+       the VM's `tar` extracts into a folder its `mkdir` makes (refusing a taken path); removals
+       are `rm -rf` in the VM; a merge's result is written back into a tree the same way. The paths
+       are checked on the host as text only (absolute, normalized, strictly inside the workspace);
+     - (b) a host-only snapshot the VM streams out (`tar -c` on its stdout), read by a strict
+       extractor into `<dataDir>/vm-snapshots/<uuid>` (folders, files and links only, links never
+       followed, no absolute path, `..` or hard link, a cap on size and entries). Host git works
+       only on such a copy, with the git folder the owner's repository registered (`--git-dir`,
+       `--work-tree=<copy>`; never the tree's `.git`): seal, status, changes, integrate. A merge
+       made in the copy is written back with (a);
+     - (c) the VM confirmed stopped by `sbx ls` and held stopped (the machine-wide lock of VM
+       switching is held, so no start runs) while the host acts: start-up sweeps after the VMs
+       were stopped, removals and snapshots of a stopped VM's folder, project removal after the
+       sandbox is gone (the folder is kept when its removal failed).
+
+     Every `sbx exec` (which starts a stopped VM) goes through one gateway: it holds the machine-
+     wide lock of VM switching, starts nothing unless `sbx ls` says the VM runs under that lock,
+     and holds the lock until a short command ends or a launched agent says it runs in the VM.
+     Host operations of (c) hold the same lock throughout, and so does every start, stop, create
+     and removal (a forced stop included); code already inside the lock passes its token
+     explicitly. Each VM has a generation (bumped by every start, stop, create and removal); an
+     agent prepared in an earlier generation is not launched. A stop of an agent turn cancels its
+     launches still queued in the gateway before it answers. A merge into a tree's branch first
+     marks the tree on the host (before HEAD moves); the mark is cleared once the VM has the
+     files, and a marked tree is refused until they are written again from a fresh checkout of
+     the branch, never from the agent's tree. The host reads or moves a named path in a copy
+     (the files written back, a setup output) only when no level above it is a link or a file
+     (`lstat` from the copy's root), and deletes nothing in a copy but the whole copy. Stops not
+     confirmed are kept in one registry per project, shared by runs and the assistant, which
+     blocks new agents of the project until the runtime's retry confirms them.
+
+     A write (placing a folder) starts a stopped VM, as an agent launch would. The `lstat` and
+     `dev:ino` checks of the earlier design are kept only as defence in depth where they are
+     cheap (with the VM held stopped); nothing relies on them. On start each project VM is stopped
+     before its folder is cleaned; a folder with no VM record is cleaned only when `sbx ls` shows no
+     sandbox for it.
 7. **One versioned policy per project.**
    - `policy.json` is owner-edited and checked in Zod. It lives in host SQLite, never in the
      project folder.
@@ -110,7 +182,7 @@ measured `sbx` v0.56.0. It found the following:
 - Agents have no native git with authority. A broker gives them status and diff, or a `--clone`
   scratch repository; this is still to be decided.
 - ADR-0042's per-agent runtime, argv builder and image are not merged. Its adapter spawn hook and
-  confined transcript roots are reused.
+  confined transcript roots are not used: a VM agent's transcripts are never read on the host.
 - To revisit:
   - concurrency after measuring 3 sessions in 3 GiB;
   - `sbx` upgrades (pin and probe the version at VM start);

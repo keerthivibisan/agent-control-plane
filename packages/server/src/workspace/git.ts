@@ -1,4 +1,5 @@
 import { execFile as nodeExecFile } from 'node:child_process';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { GitCommandError } from './errors.js';
 
 /**
@@ -16,6 +17,8 @@ export interface GitRunOptions {
   maxOutputBytes?: number;
   /** Written to git's stdin and closed (e.g. object ids for `cat-file --batch`). */
   input?: string;
+  /** Extra environment for this call only (ADR-0043: `VM_TREE_GIT_ENV` for a VM's tree). */
+  env?: Readonly<Record<string, string>>;
 }
 
 export interface GitResult {
@@ -71,6 +74,12 @@ export interface GitRunnerOptions {
    */
   env?: Readonly<Record<string, string>>;
   timeoutMs?: number;
+  /**
+   * ADR-0043: folders a project's VM can write (`<dataDir>/projects`, raw and real path). A call
+   * whose `cwd` is inside one is refused unless it names its trusted git folder itself (see
+   * `confinedGitRefusal`), so no git call can read a `.git` an agent planted there.
+   */
+  confinedRoots?: readonly string[];
 }
 
 export function createGitRunner(options: GitRunnerOptions = {}): GitRunner {
@@ -88,16 +97,22 @@ export function createGitRunner(options: GitRunnerOptions = {}): GitRunner {
     ...options.env,
   });
   const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const confined = options.confinedRoots ?? [];
 
-  return (args, { cwd, maxOutputBytes, input }) =>
+  return (args, { cwd, maxOutputBytes, input, env: callEnv }) =>
     new Promise<GitResult>((resolve, reject) => {
+      const refusal = confinedGitRefusal(args, cwd, confined);
+      if (refusal !== null) {
+        reject(new GitCommandError(subcommandOf(args), null, refusal));
+        return;
+      }
       const limit = maxOutputBytes ?? HARD_OUTPUT_LIMIT;
       const child = execFile(
         'git',
         [...args],
         {
           cwd,
-          env,
+          env: callEnv === undefined ? env : { ...env, ...callEnv },
           maxBuffer: limit,
           timeout,
           encoding: 'buffer',
@@ -144,4 +159,53 @@ export function subcommandOf(args: readonly string[]): string {
     if (arg !== undefined && !arg.startsWith('-')) return arg;
   }
   return 'unknown';
+}
+
+/**
+ * ADR-0043: the environment of every host git call on a tree a project's VM can write. No system
+ * config and no system attributes file: only the owner's own configuration applies.
+ */
+export const VM_TREE_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_ATTR_NOSYSTEM: '1',
+};
+
+/** True when `path` is `root` or inside it (absolute paths, compared as text). */
+export function isInsideRoot(path: string, root: string): boolean {
+  const p = resolve(path);
+  const r = resolve(root);
+  return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep);
+}
+
+/**
+ * ADR-0043 §6: why a git call is refused, or null. Agents in a project's VM can replace any file
+ * under a confined root at any moment, so host git never runs there, never discovers a repository
+ * there, and never uses a folder there as its git folder or work tree: the work tree of a VM tree
+ * is always a host-only copy (`withTree` in the manager). Refused: a `cwd` inside a root, and any
+ * argument that names a path inside one (`--git-dir=`, `--work-tree=`, `-C <dir>`, or an absolute
+ * path).
+ */
+export function confinedGitRefusal(
+  args: readonly string[],
+  cwd: string,
+  roots: readonly string[],
+): string | null {
+  const inside = (path: string) =>
+    isAbsolute(path) && roots.some((root) => isInsideRoot(path, root));
+  if (roots.some((root) => isInsideRoot(cwd, root))) {
+    return 'git does not run in a VM folder';
+  }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? '';
+    const value =
+      arg === '-C'
+        ? (args[i + 1] ?? '')
+        : arg.startsWith('--git-dir=')
+          ? arg.slice(10)
+          : arg.startsWith('--work-tree=')
+            ? arg.slice(12)
+            : arg;
+    if (inside(value)) return 'git does not use a folder inside a VM folder';
+  }
+  return null;
 }

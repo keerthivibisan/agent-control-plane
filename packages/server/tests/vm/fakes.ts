@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach } from 'vitest';
+import { afterEach, expect } from 'vitest';
 import { projectVmName, type SbxSandbox } from '@acp/core';
 import type { ProjectVmInsertInput, ProjectVmRecord, ProjectVmRepository } from '@acp/db';
 import {
@@ -235,4 +235,12 @@ export function setupVm(
     projectIds,
     nameOf: projectVmName,
   };
+}
+
+/** Matches any function (an `expect.any` typed as the value it stands for in an expected object). */
+export const anyFunction: unknown = expect.any(Function);
+
+/** Matches a string against `pattern`, typed as a string so it can stand in a typed object. */
+export function stringMatching(pattern: RegExp): string {
+  return expect.stringMatching(pattern) as string;
 }

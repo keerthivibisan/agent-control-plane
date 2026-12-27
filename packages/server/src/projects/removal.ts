@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import type { ProjectRemovalPreviewDto, StreamNoticeDto } from '@acp/core/api';
@@ -125,7 +125,12 @@ export function createProjectRemovalService(deps: ProjectRemovalDeps): ProjectRe
     // only removed when it resolves inside the data dir.
     for (const path of removal.workspacePaths) paths.add(path);
     for (const path of removal.artifactPaths) paths.add(path);
+    const realData = await realpath(deps.dataDir).catch(() => deps.dataDir);
+    const vmFolders = [deps.dataDir, realData].map((d) => join(d, 'projects') + sep);
     for (const path of paths) {
+      // ADR-0043 §6: a path in a project's VM folder goes with that folder (`removeForProject`,
+      // only once its VM is removed); it is never removed on its own here.
+      if (vmFolders.some((prefix) => path.startsWith(prefix))) continue;
       let outcome: SafeRemoveOutcome;
       try {
         outcome = await removeInsideDataDir(deps.dataDir, path, { protect });

@@ -16,7 +16,10 @@ import {
  * nothing. No content: a folder, a model id and token counts.
  */
 
-/** Providers whose managed usage the server records itself (no observation adapter reads them). */
+/**
+ * Providers whose managed usage the server records itself (no observation adapter reads them).
+ * ADR-0043 §6: so is a Claude agent in a project VM (its config folder is never read by the host).
+ */
 export const SELF_RECORDED_USAGE: ReadonlySet<ManagedProviderId> = new Set(['codex']);
 
 /** Shows how the session was launched (`session.observed.entrypoint`). */
@@ -86,8 +89,13 @@ export function managedSessionEvents(
 export function managedUsageEvent(
   base: Base & { messageId: string; model: string | null; tokens: TokenCounts },
 ): NormalizedEvent {
+  // One event per observation, not per message: a Claude agent in a project VM (ADR-0043 §6)
+  // reports each message's growing usage frame by frame, and usage-accounting §4 keeps the
+  // observation with the largest output. An exact replay (Codex after a resume) is still a duplicate.
+  const t = base.tokens;
+  const observation = [t.input, t.output, t.cacheCreation, t.cacheRead].map(String).join(':');
   return {
-    ...envelope(base, `managed:${base.provider}:usage:${base.messageId}`),
+    ...envelope(base, `managed:${base.provider}:usage:${base.messageId}:${observation}`),
     eventType: 'usage.reported',
     occurredAt: base.observedAt,
     observedAt: base.observedAt,
