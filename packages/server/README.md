@@ -77,7 +77,7 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
   `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
   proposed; see "Project VMs" below).
 - `routes/project-lead.ts`: `GET /api/projects/:id/lead` (read-only), `PUT .../lead/settings`
-  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`;
+  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`, and `POST .../lead/questions/:questionId/answer`;
   all answer a `ProjectLeadDto` (ADR-0044; see "The standing project lead" below).
 - `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
   policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
@@ -259,13 +259,22 @@ setting). Off, none of the three modules below is even made, and a run starts as
   committed transition and for the owner's chat message; a failure is logged, never thrown. A
   standing run's own lead session is skipped (`startAgent`).
 - `lead/wake-loop.ts`: claims a batch of one run's events, takes a `standing-lead` slot, starts the
-  turn through `ControlService.startLeadTurn`, and ends it as an interrupt (until `yield_lead`
-  exists). Poked by recorded events, ended turns and the lead's switch; `recover()` runs at
-  start-up; `forgetProject` and `close` stop sessions without writing.
-- `lead/turn-brief.ts`: the turn's brief from the notes and the claimed events' kinds and keys.
+  turn through `ControlService.startLeadTurn`, and ends it as an interrupt unless the bridge
+  accepted a `yield_lead` (`yielded()` then stops the session). Poked by recorded events, ended
+  turns and the lead's switch; `recover()` runs at start-up; `forgetProject` and `close` stop
+  sessions without writing.
+- `lead/tool-bridge.ts` (step 5): the host side of a turn's tools. Checks the turn and its
+  generation, the project, the named run and the run's lead before any handler; a ticket tool goes
+  to the existing lead handler without `runId`; `ask_owner` stores a durable question;
+  `yield_lead` applies in one transaction (`turns.completeYield`) and ends the turn `yielded`.
+- `lead/turn-brief.ts`: the turn's brief from the notes (with ids), the claimed events (with ids,
+  kinds and keys) and the owner's answers this batch carries.
 - `startLeadTurn` (`control/service.ts`): a fresh read-only lead session in the project's VM, in a
   read checkout, with the run's lead identity for its VM hold and the lead node's model and
-  effort. Its events do not reach the engine; usage is recorded; it has no control tools yet.
+  effort. Its events do not reach the engine; usage is recorded; its tools are the standing lead's
+  (`spec.standingLeadTools`), answered by the bridge.
+- `POST /api/projects/:id/lead/questions/:questionId/answer` (CSRF): the owner answers an open
+  question; with the flag on it records an `owner_reply` event and wakes the lead.
 
 ## The session scheduler (ADR-0044 §9)
 

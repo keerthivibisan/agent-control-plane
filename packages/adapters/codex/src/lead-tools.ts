@@ -1,5 +1,12 @@
-import { LeadToolInputs, managedToolNames } from '@acp/core';
-import type { LeadToolName, ManagedAgentSpec } from '@acp/core';
+import {
+  LeadToolInputs,
+  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
+  STANDING_LEAD_TOOL_NAMES,
+  STANDING_RUN_ID_NOTE,
+  StandingLeadToolInputs,
+  managedToolNames,
+} from '@acp/core';
+import type { LeadToolName, ManagedAgentSpec, StandingLeadToolName } from '@acp/core';
 import { z } from 'zod';
 import { cleanFreeText } from './summary.js';
 
@@ -77,13 +84,18 @@ export interface DynamicToolSpec {
   inputSchema: Record<string, unknown>;
 }
 
-/** The tools offered to this agent: none without a handler (`spec.leadTools`). */
-export function offeredToolNames(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
-  >,
-): readonly LeadToolName[] {
+/** What the lead-tools functions read of a spec. */
+type ToolSpec = Pick<
+  ManagedAgentSpec,
+  'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'standingLeadTools'
+>;
+
+/**
+ * The tools offered to this agent: none without a handler (`spec.leadTools`); a standing lead's
+ * turn (ADR-0044 §5, `spec.standingLeadTools`) gets its own set instead of the lead's.
+ */
+export function offeredToolNames(spec: ToolSpec): readonly string[] {
+  if (spec.standingLeadTools !== undefined) return STANDING_LEAD_TOOL_NAMES;
   return spec.leadTools === undefined ? [] : managedToolNames(spec);
 }
 
@@ -91,25 +103,34 @@ export function offeredToolNames(
  * The JSON Schema of one tool's input, from the contract schema. Unknown properties are refused
  * (`additionalProperties: false`), and the `$schema` key is dropped: the model gets a plain schema.
  */
-export function toolInputSchema(name: LeadToolName): Record<string, unknown> {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(LeadToolInputs[name]) as Record<
-    string,
-    unknown
-  >;
+export function toolInputSchema(
+  name: LeadToolName | StandingLeadToolName,
+  standing = false,
+): Record<string, unknown> {
+  // A standing turn's tools carry `runId` (ADR-0044 §5); the lead's own tools of the same name do not.
+  const contract = standing
+    ? StandingLeadToolInputs[name as StandingLeadToolName]
+    : LeadToolInputs[name as LeadToolName];
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(contract) as Record<string, unknown>;
   return { ...schema, additionalProperties: false };
 }
 
-export function dynamicToolsFor(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
-  >,
-): DynamicToolSpec[] {
+function descriptionOf(spec: ToolSpec, name: string): string {
+  if (spec.standingLeadTools === undefined) return DESCRIPTIONS[name as LeadToolName];
+  if (name === 'ask_owner' || name === 'yield_lead')
+    return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
+  return `${DESCRIPTIONS[name as LeadToolName]} ${STANDING_RUN_ID_NOTE}`;
+}
+
+export function dynamicToolsFor(spec: ToolSpec): DynamicToolSpec[] {
   return offeredToolNames(spec).map((name) => ({
     type: 'function',
     name,
-    description: DESCRIPTIONS[name],
-    inputSchema: toolInputSchema(name),
+    description: descriptionOf(spec, name),
+    inputSchema: toolInputSchema(
+      name as LeadToolName | StandingLeadToolName,
+      spec.standingLeadTools !== undefined,
+    ),
   }));
 }
 
@@ -138,21 +159,24 @@ function answer(text: string, success: boolean): DynamicToolCallResult {
  * throw gives `success: false` with a redacted message, never a crashed agent.
  */
 export async function callLeadTool(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
-  >,
+  spec: ToolSpec,
   params: unknown,
 ): Promise<DynamicToolCallResult> {
   const call = CallSchema.safeParse(params);
-  const handler = spec.leadTools;
+  const handler = spec.standingLeadTools ?? spec.leadTools;
   if (!call.success || handler === undefined || call.data.namespace !== null) {
     return answer(NOT_OFFERED, false);
   }
   const name = offeredToolNames(spec).find((offered) => offered === call.data.tool);
   if (name === undefined) return answer(NOT_OFFERED, false);
   try {
-    return answer(await handler(name, call.data.arguments ?? {}), true);
+    // The handler of a standing turn takes its own names; the lead's takes `LeadToolName`s. The
+    // set offered above is the one the handler was made for.
+    const reply = await (handler as (n: string, input: unknown) => Promise<string>)(
+      name,
+      call.data.arguments ?? {},
+    );
+    return answer(reply, true);
   } catch (error) {
     const detail = error instanceof Error ? cleanFreeText(error.message, 300) : null;
     return answer(detail === null ? `${REFUSED}.` : `${REFUSED}: ${detail}`, false);

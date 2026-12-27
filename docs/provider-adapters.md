@@ -362,7 +362,12 @@ against the fake `query` only.
   `agent_status` for a helper with `canStartHelpers` (a depth-2 parent helper; the engine scopes
   each call to its own children); nothing for a follow-up turn. The Codex adapter offers the same
   sets as dynamic tools. Since ADR-0033 the server gives every role a tool handler. One list (`managedToolNames`) drives both the server and
-  `canUseTool`.
+  `canUseTool`. A standing lead's turn (ADR-0044 §5, `spec.standingLeadTools`) gets a different
+  set from core (`STANDING_LEAD_TOOL_NAMES`: the lead's ticket tools with a required `runId`, `ask_owner`,
+  `yield_lead`) through the same in-process server (Claude) or dynamic tools (Codex), and its role
+  instructions (`STANDING_LEAD_INSTRUCTIONS`) are appended to the system prompt (Claude) or the
+  developer instructions (Codex). The host checks each call (`lead/tool-bridge.ts`); the adapters
+  only offer and relay.
 - `systemPrompt` (ADR-0012 amendment): always `{ type: 'preset', preset: 'claude_code' }`.
   When `spec.context` is present and not blank, it is the `append`, cut to at most
   `MAX_CONTEXT_BYTES` (32 KiB) of UTF-8 on a character boundary.

@@ -9,6 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The standing lead's tool bridge, switched off** (ADR-0044 §8 step 5). Behind the same
+  server-internal flag, a standing lead's turn gets its own tools: the lead's ticket tools with a
+  required `runId` (a call without it, naming another run or from an old turn is refused before
+  any handler, and today's role, budget, approval and review checks still apply), `ask_owner` (a
+  durable question for the owner, at most 20 open) and `yield_lead` (one transaction: note changes,
+  handled events, release of the rest; the turn ends `yielded`). The owner's answer is a new
+  route, `POST /api/projects/:id/lead/questions/:questionId/answer`, which records an `owner_reply`
+  event and wakes the lead. Nothing an owner does starts a turn yet.
 - **The standing lead's engine side, switched off** (ADR-0044 §8 step 4). Behind a server-internal
   flag that no owner action can set, a ticket run made for a project whose lead is on follows the
   standing lead (no lead session of its own), its milestones become lead events (ids and keys,

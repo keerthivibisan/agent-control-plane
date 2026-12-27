@@ -1,5 +1,6 @@
 import type {
   LeadToolName,
+  StandingLeadToolName,
   ManagedAgentEvent,
   ManagedAgentHandle,
   ManagedAgentSpec,
@@ -126,6 +127,13 @@ export class FakeAgent {
   }
 
   /** What the lead's MCP server does for a tool call. */
+  /** What a standing lead's MCP server does for one of its tools (ADR-0044 §5). */
+  callStanding(name: StandingLeadToolName, input: unknown): Promise<string> {
+    const tools = this.spec.standingLeadTools;
+    if (tools === undefined) return Promise.reject(new Error('no standing lead tools'));
+    return tools(name, input);
+  }
+
   callLead(name: LeadToolName, input: unknown): Promise<string> {
     const tools = this.spec.leadTools;
     if (tools === undefined) return Promise.reject(new Error('no lead tools'));

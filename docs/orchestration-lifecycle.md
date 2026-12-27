@@ -241,17 +241,21 @@ over and, in a VM, its stop is confirmed. While a project has its standing lead 
 held back for the lead's own turns (a turn takes it only behind the dispatch flag, §0.6). The
 engine's own limits (three live helpers) are unchanged.
 
-## 0.6 The standing lead's turns (ADR-0044 §8 step 4) [implemented behind a flag, off]
+## 0.6 The standing lead's turns (ADR-0044 §8 steps 4 and 5) [implemented behind a flag, off]
 
 Behind `leadDispatch`, a server-internal flag that nothing an owner does can set, a run made for a
 project whose standing lead is on is a **standing** run (`orchestration_runs.lead_mode`, written
 once): it starts no lead session of its own. Its milestones become lead events (run started,
 helper finished, review result, check result, question answered, owner's message, run ended; ids
 and keys only). A wake loop claims one run's batch, takes the reserved slot and starts a fresh,
-read-only session in the project's VM for the **turn**. Until `yield_lead` exists (step 5), every
-end of a turn is an interrupt: its events go back to the queue and the third try blocks them. A
-restart makes running turns `interrupted` and the lead waits for Continue. With the flag off, none
-of this runs and a run starts exactly as in §0.5.
+read-only session in the project's VM for the **turn**. The turn's tools (step 5) are the lead's
+ticket tools with a required `runId`, `ask_owner` (a durable question for the owner) and
+`yield_lead`; the host checks the turn, its generation, the project, the run and the run's lead
+before any handler. An accepted `yield_lead` applies the note changes, the handled events and the
+release of the rest in one transaction and ends the turn `yielded`. Every other end is an
+interrupt: its events go back to the queue and the third try blocks them. A restart makes running
+turns `interrupted` and the lead waits for Continue. With the flag off, none of this runs and a
+run starts exactly as in §0.5.
 
 ## 1. Principles
 

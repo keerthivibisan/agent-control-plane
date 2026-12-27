@@ -11,11 +11,12 @@ import { leadTurnBrief } from './turn-brief.js';
  * when something poked it (an event was recorded, a turn ended, the lead was switched on or the
  * owner continued), and the one timer is the turn's own time limit.
  *
- * **A turn ends in an interrupt until the lead can yield** (step 5 adds `yield_lead`). A session
- * that ends, errors, times out or is refused is an interrupted turn: its events go back to the
- * queue and a third try blocks them. Success is never inferred from a session that ended quietly.
- * Ending a turn that already yielded does nothing (`turns.interrupt` keeps a yielded turn), so
- * this code stays right when the yield arrives.
+ * **A turn ends with an accepted `yield_lead` (step 5), or it is interrupted.** A session that
+ * ends, errors, times out or is refused without an accepted yield is an interrupted turn: its
+ * events go back to the queue and a third try blocks them. Success is never inferred from a
+ * session that ended quietly. An accepted yield is written by the tool bridge in one transaction
+ * (`turns.completeYield`); the bridge then tells the loop (`yielded`), which stops the session.
+ * Ending a turn that already yielded writes nothing, so a late exit never undoes a yield.
  */
 
 /** What the server's control service gives the loop: one session per turn, in the project VM. */
@@ -51,10 +52,11 @@ export type LeadTurnEndReason =
   | 'timeout'
   | 'cancelled'
   | 'project-removed'
-  | 'stopped';
+  | 'stopped'
+  | 'yielded';
 
 export interface LeadWakeLoopDeps {
-  repos: Pick<ProjectLeadRepositories, 'leads' | 'events' | 'notes' | 'turns'>;
+  repos: Pick<ProjectLeadRepositories, 'leads' | 'events' | 'notes' | 'turns' | 'questions'>;
   sessions: SessionScheduler;
   launcher: LeadTurnLauncher;
   /** The dispatch switch (server-internal, off by default). */
@@ -82,6 +84,12 @@ export interface LeadWakeLoop {
    * call (wrong generation, or a turn that already ended) changes nothing and answers false.
    */
   interruptTurn(turnId: string, generation: number, reason: LeadTurnEndReason): boolean;
+  /**
+   * The tool bridge accepted a `yield_lead`, so the turn is already `yielded` in the database: stop
+   * its session and its timer. A stale call (wrong generation, or no such turn here) changes
+   * nothing and answers false.
+   */
+  yielded(turnId: string, generation: number): boolean;
   /** A project was removed: its turn's session is stopped and nothing is written for it. */
   forgetProject(projectId: string): void;
   /** Whether a turn of the project is starting or running in this process. */
@@ -90,7 +98,7 @@ export interface LeadWakeLoop {
   close(): Promise<void>;
   /** Tests: resolves when no pass and no turn is in flight. */
   idle(): Promise<void>;
-  stats(): { passes: number; turnsStarted: number; turnsInterrupted: number };
+  stats(): { passes: number; turnsStarted: number; turnsYielded: number; turnsInterrupted: number };
 }
 
 interface ActiveTurn {
@@ -112,7 +120,7 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
   };
   const turnTimeoutMs = deps.turnTimeoutMs ?? PROJECT_LEAD_TURN_TIMEOUT_MS;
   const active = new Map<string, ActiveTurn>();
-  const stats = { passes: 0, turnsStarted: 0, turnsInterrupted: 0 };
+  const stats = { passes: 0, turnsStarted: 0, turnsYielded: 0, turnsInterrupted: 0 };
   let closed = false;
   let current: Promise<void> | null = null;
   let rerun: Promise<void> | null = null;
@@ -133,7 +141,11 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     if (closed || entry.endedBy === 'project-removed') return;
     const { id, generation } = entry.turn;
     try {
-      if (!accepts(id, generation)) return;
+      if (!accepts(id, generation)) {
+        // An accepted yield already ended the turn; the exit after it is not an interrupt.
+        if (repos.turns.get(id)?.state === 'yielded') stats.turnsYielded++;
+        return;
+      }
       repos.turns.interrupt(id, reason);
       stats.turnsInterrupted++;
       // Ids and a reason only: no text of the lead's, no event content.
@@ -232,12 +244,28 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     if (!claim.ok) return;
     const { turn, events } = claim;
     const ticketId = events[0]?.ticketId;
+    // The owner's answers this batch carries: stored question and answer text, shown to the lead
+    // once (ADR-0044 §2: owner-visible rows, not event content). Delivered once it is in a brief.
+    const answers = [];
+    for (const event of events) {
+      const match = /^question:(.+):answered$/.exec(event.sourceKey);
+      const questionId = match?.[1];
+      if (event.kind !== 'owner_reply' || questionId === undefined) continue;
+      const question = repos.questions.get(lead.id, questionId);
+      if (question === undefined || question.answer === null) continue;
+      answers.push(question);
+      if (question.delivery === 'pending') {
+        repos.questions.setDelivery(lead.id, questionId, 'delivered');
+      }
+    }
     const prompt = leadTurnBrief({
       runId,
       ticketId: ticketId ?? '',
       generation: turn.generation,
       notes: repos.notes.list(lead.id),
       events,
+      answers,
+      openQuestions: repos.questions.list(lead.id, { state: 'open' }),
     });
     const entry: ActiveTurn = {
       turn,
@@ -325,6 +353,20 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
       // can start beside a launch still under way; `runTurn` writes the interrupt itself.
       entry.endedBy = reason;
       sessions.cancel(entry.slotKey);
+      entry.stop?.();
+      return true;
+    },
+    yielded(turnId, generation) {
+      const turn = repos.turns.get(turnId);
+      if (turn === undefined || turn.generation !== generation || turn.state !== 'yielded') {
+        return false;
+      }
+      const entry = active.get(turnId);
+      if (entry === undefined) return true;
+      // The turn is over: the session has nothing left to do, and its time limit no longer counts.
+      entry.endedBy ??= 'yielded';
+      if (entry.timer !== undefined) timers.clear(entry.timer);
+      entry.timer = undefined;
       entry.stop?.();
       return true;
     },

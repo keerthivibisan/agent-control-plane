@@ -360,6 +360,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const orchestrationRepos = createOrchestrationRepositories(db);
   // The wake loop is made below (it needs the control service); events poke it through this.
   const wakeLead = { current: (): Promise<void> => Promise.resolve() };
+  // An accepted `yield_lead` tells the loop, which is made after the control service.
+  const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
   const standingLead = leadDispatch
     ? createStandingLead({
         repos: projectLeadRepos,
@@ -380,6 +382,13 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(standingLead !== undefined && { standingLead }),
     // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
     isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
+    // ADR-0044 §5: the standing lead's tools exist only behind the dispatch switch.
+    ...(leadDispatch && {
+      leadTurnTools: {
+        repos: projectLeadRepos,
+        onYielded: (turnId: string, generation: number) => leadYielded.current(turnId, generation),
+      },
+    }),
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,
@@ -422,6 +431,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     : undefined;
   if (leadWake !== undefined) {
     wakeLead.current = () => leadWake.wake();
+    leadYielded.current = (turnId, generation) => {
+      leadWake.yielded(turnId, generation);
+    };
     leadWake.recover();
     // A lead that was not interrupted may have events queued before the stop: look once.
     leadWake.wake().catch((error: unknown) => {
@@ -550,6 +562,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       ? undefined
       : createProjectLeadStore({
           repos: projectLeadRepos,
+          dispatch: () => leadDispatch,
+          onRecorded: () => void wakeLead.current(),
           // The reserved slot appears or goes with the switch.
           onSwitch: () => {
             sessions.poke();

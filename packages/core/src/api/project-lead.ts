@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
 import {
+  ProjectLeadAnswerTextSchema,
   ProjectLeadNoteSchema,
   ProjectLeadNoteTextSchema,
   ProjectLeadQuestionSchema,
@@ -22,6 +23,15 @@ export type PutProjectLeadSettingsRequest = z.infer<typeof PutProjectLeadSetting
 /** `PUT /api/projects/:id/lead/notes/:noteId`: the owner edits a note's text. */
 export const PutProjectLeadNoteRequestSchema = z.strictObject({ text: ProjectLeadNoteTextSchema });
 export type PutProjectLeadNoteRequest = z.infer<typeof PutProjectLeadNoteRequestSchema>;
+
+/**
+ * `POST /api/projects/:id/lead/questions/:questionId/answer`: the owner answers an open question.
+ * The answer is stored with the question, an `owner_reply` event is recorded and the lead wakes.
+ */
+export const PostProjectLeadAnswerRequestSchema = z.strictObject({
+  answer: ProjectLeadAnswerTextSchema,
+});
+export type PostProjectLeadAnswerRequest = z.infer<typeof PostProjectLeadAnswerRequestSchema>;
 
 /** The turn the lead last had, with no content: ids, a state and times. */
 export const ProjectLeadTurnDtoSchema = z.strictObject({

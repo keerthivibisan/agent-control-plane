@@ -61,6 +61,7 @@ import {
   withTransaction,
   type AcpDatabase,
   type AgentRunsIn,
+  type ProjectLeadRepositories,
   type Repositories,
   type WorkspaceRow,
 } from '@acp/db';
@@ -155,6 +156,7 @@ import { SELF_RECORDED_USAGE, managedSessionEvents, managedUsageEvent } from './
 import { createFullAutoPaths, FULL_AUTO_DENIED_MESSAGE, type FullAutoPaths } from './full-auto.js';
 import { createCsrfToken } from './csrf.js';
 import type { StandingLead } from '../lead/standing-lead.js';
+import { createLeadToolBridge, type LeadToolBridge } from '../lead/tool-bridge.js';
 import type { LeadTurnStart, LeadTurnStartInput } from '../lead/wake-loop.js';
 import {
   CODE_MAP_WAIT_MS,
@@ -268,9 +270,12 @@ export const RESEARCHER_READ_ONLY_MESSAGE =
 export const FOLLOW_UP_READ_ONLY_MESSAGE =
   'This run has ended: you can only read the project and answer. New work needs a new run.';
 
-/** ADR-0044 §8 step 4: what a standing-lead turn's tool call gets until the bridge exists (step 5). */
+/**
+ * ADR-0044 §8 step 4: what a standing-lead turn's tool call gets when the server gave the control
+ * service no tool bridge (`leadTurnTools`): a turn without it can only end as an interrupt.
+ */
 export const LEAD_TURN_NO_TOOLS_MESSAGE =
-  'The standing lead has no control tools yet. Look at the project and answer; nothing else can be done in this turn.';
+  'The standing lead has no control tools here. Look at the project and answer; nothing else can be done in this turn.';
 
 /** Terminal run states: the run's temporary files (its skills plugin) can go. */
 const TERMINAL: readonly RunStatus[] = ['COMPLETED', 'FAILED', 'CANCELLED'];
@@ -449,6 +454,15 @@ export interface ControlServiceDeps {
    * such a run never gets a lead of its own. Omitted, no run is.
    */
   isStandingRun?: (runId: string) => boolean;
+  /**
+   * ADR-0044 §5, step 5: what a standing lead's turn needs for its tools: the lead's stored state
+   * (turns, questions) and what to do when a yield was accepted. Omitted, a turn has no tools and
+   * can only end as an interrupt (step 4).
+   */
+  leadTurnTools?: {
+    repos: Pick<ProjectLeadRepositories, 'leads' | 'turns' | 'questions'>;
+    onYielded(turnId: string, generation: number): void;
+  };
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
   /** Reads a stage's project agent file (ADR-0019 §6); injected so tests use a temp home. */
@@ -2502,7 +2516,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (agentFile !== undefined) spec.profile = agentFile.profile;
       if (denied !== null) spec.denyRead = [...denied];
       if (adapter.capabilities.leadTools) {
-        spec.leadTools = () => Promise.reject(new Error(LEAD_TURN_NO_TOOLS_MESSAGE));
+        // ADR-0044 §5: the standing lead's own tools, each call checked against this turn by the
+        // bridge before the existing lead handler (or the question and yield) runs.
+        const bridge = leadToolBridge();
+        spec.standingLeadTools =
+          bridge === undefined
+            ? () => Promise.reject(new Error(LEAD_TURN_NO_TOOLS_MESSAGE))
+            : bridge.handlerFor({
+                projectId: input.projectId,
+                runId,
+                turnId: input.turnId,
+                generation: input.generation,
+              });
       }
       const refusal = capabilityRefusal(spec, adapter.capabilities, adapter.provider);
       if (refusal !== null) {
@@ -3849,6 +3874,40 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
     return result.value;
   }
+
+  /**
+   * ADR-0044 §5: the host side of a standing lead's tools. The run's lead is the engine agent the
+   * turn borrows (`startLeadTurn`); a ticket tool goes through today's `leadTool` for it.
+   */
+  let leadToolBridgeMade: LeadToolBridge | undefined;
+  const leadToolBridge = (): LeadToolBridge | undefined => {
+    const tools = deps.leadTurnTools;
+    if (tools === undefined) return undefined;
+    return (leadToolBridgeMade ??= createLeadToolBridge({
+      repos: tools.repos,
+      projectExists: (projectId) => deps.repos.projects.getById(projectId) !== undefined,
+      runOf: (runId) => {
+        const live = runs.get(runId);
+        const leadId = live?.state.agents.find((a) => a.kind === 'lead')?.id;
+        if (live === undefined || leadId === undefined) return undefined;
+        return {
+          projectId: live.state.run.projectId,
+          ticketId: live.state.run.ticketId ?? null,
+          leadAgentRunId: leadId,
+        };
+      },
+      callTicketTool: (runId, leadAgentRunId, name, input) => {
+        const live = runs.get(runId);
+        if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
+        return leadTool(live, leadAgentRunId, name, input);
+      },
+      onYielded: (turnId, generation) => tools.onYielded(turnId, generation),
+      count: (name, by = 1) => {
+        counters.diagnostics[name] = (counters.diagnostics[name] ?? 0) + by;
+      },
+      logger,
+    }));
+  };
 
   /**
    * ADR-0033 §5: the latest review agent findings stored for a change (its round's row and the
