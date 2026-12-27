@@ -373,6 +373,44 @@ project's checkout. Tests: the "Project assistant" section of the
   chat or a server stop). Nothing about the chat reaches the database or the logs: logs carry ids,
   codes and counts only. Usage is recorded as for any managed session.
 
+### Dependency cache for setup steps (ADR-0045) [implemented]
+
+For a project whose owner-only execution setting is `docker` (ADR-0041, proposed), setup steps may
+keep their downloaded packages in a named Docker volume. It is an optimisation with its own
+boundary:
+
+- **Only setup steps get it.** A check's `docker run` has no volume and none of the cache
+  variables, in any run, so a check cannot read state that a setup step or an earlier run left in
+  the cache. The host backend never gets it.
+- **Scope.** One volume per project and per set of lockfiles (a sha256 over the root lockfiles'
+  names and bytes, 16 hex characters): `acp-deps-<projectId>-<key>`. A changed lockfile gets a new,
+  empty volume. No lockfile, or one that is a link or too large, means no cache.
+- **What a poisoned cache can do.** A setup step runs the project's own code and can write anything
+  into the volume. The next setup run of the same project with the same lockfiles reads it, so a
+  malicious package or an edited setup step can plant files for that run (for example a doctored
+  package in the npm cache). It cannot reach other projects (the name carries the project id and the
+  argument builder refuses any other name), other lockfile versions (another key, another volume)
+  or checks. The owner can switch the cache off ("Cache dependencies between setup runs", on the
+  Harness page) or remove the volumes with Docker at any time.
+- **Argument arrays only.** The mount (`--mount type=volume,source=<name>,target=/acp-cache`) and
+  the seven cache variables (`XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
+  `PIP_CACHE_DIR`, `YARN_CACHE_FOLDER`, `CARGO_HOME`, `GOMODCACHE`) are fixed in core and each is
+  its own argument; no text reaches a shell. The builders refuse a volume that is not exactly the
+  project's own, and a hostile project id or path throws instead of being quoted.
+- **One narrow root container.** A new volume belongs to root and the step runs as the server's
+  user, so one short container runs `chown <uid>:<gid> /acp-cache` first, in the project's own image:
+  no network, `--cap-drop ALL --cap-add CHOWN`, `no-new-privileges`, a read-only root filesystem,
+  small limits, no checkout, only the volume. It is the only container the app starts as root, and
+  it is named `acp-check-<id>` with the `acp.project` label, so a stop and the startup sweep find it.
+- **The sweep removes only the project's own volumes.** After a setup run it keeps the two newest by
+  last use and removes the rest; removing a project removes all of them. It lists by the labels
+  `acp.project=<id>` and `acp.kind=deps`, then checks that each name is exactly
+  `acp-deps-<that id>-<16 hex>`; any other name or label is left alone (including another project
+  whose id begins like this one's). The only new `docker` commands are `volume create`, `volume ls`
+  and `volume rm`, as argument arrays.
+- **Failure.** If the volume cannot be made ready the step runs without the cache, in its container;
+  it never runs on the host. Docker's messages are never logged or stored.
+
 ### Project VMs with Docker Sandboxes (ADR-0043, proposed) [phase 2: substrate and agents wired]
 
 Proposed, not accepted. One Docker Sandboxes microVM per project. For a project that has a VM,

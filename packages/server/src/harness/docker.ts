@@ -1,5 +1,14 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { DockerImageRefSchema } from '@acp/core';
+import {
+  DEP_CACHE_KEEP,
+  DockerImageRefSchema,
+  depCacheInitArgv,
+  depVolumeCreateArgv,
+  depVolumeListArgv,
+  depVolumeRemoveArgv,
+  isDepVolumeOf,
+  type DockerArgvError,
+} from '@acp/core';
 import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
 import type { CheckSpawnFn } from './runner.js';
@@ -31,6 +40,36 @@ export interface DockerClient {
    * containers another ACP data folder started are left alone (ADR-0041 §6).
    */
   sweep(projectIds: ReadonlySet<string>): Promise<{ removed: number }>;
+  /**
+   * ADR-0045: makes the project's cache volume ready for a setup step: creates it with the
+   * `acp.project` and `acp.kind=deps` labels (an existing one is left as it is) and hands its root
+   * folder to the user the step runs as. False when that did not work: the step then runs without
+   * a cache (never on the host).
+   */
+  prepareDepVolume(input: DepVolumeInput): Promise<boolean>;
+  /**
+   * ADR-0045: removes the project's cache volumes beyond the newest `keep` (default 2) by
+   * `lastUsed` (ISO time, or null for unknown, which counts as oldest). Only volumes that carry
+   * both labels and whose name is exactly the project's own are ever listed or removed. Returns the
+   * names it removed.
+   */
+  sweepDepVolumes(
+    projectId: string,
+    lastUsed: (volume: string) => string | null,
+    keep?: number,
+  ): Promise<{ removed: string[] }>;
+  /** ADR-0045: removes every cache volume of the project (when the project is removed). */
+  removeDepVolumes(projectId: string): Promise<{ removed: string[] }>;
+}
+
+export interface DepVolumeInput {
+  projectId: string;
+  volume: string;
+  image: string;
+  /** The ids the setup step runs as. */
+  user: { uid: number; gid: number };
+  /** The init container's name, `acp-check-<id>`. */
+  name: string;
 }
 
 export interface DockerClientDeps {
@@ -57,6 +96,8 @@ const RM_BATCH = 50;
 /** `docker ps` output is capped, so the sweep lists again while a listing was cut short. */
 const MAX_SWEEP_ROUNDS = 20;
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** A container start for the cache volume's ownership: more than a `docker version`. */
+const DEP_INIT_TIMEOUT_MS = 60_000;
 // What Docker says when the container is already stopped or removed; matched, never kept.
 const ALREADY_GONE = /no such container|is not running/i;
 
@@ -79,7 +120,7 @@ export function createDockerClient(deps: DockerClientDeps = {}): DockerClient {
   const logger = deps.logger ?? silentLogger;
   const posix = process.platform !== 'win32';
 
-  function runDocker(args: readonly string[]): Promise<DockerResult> {
+  function runDocker(args: readonly string[], limitMs = timeoutMs): Promise<DockerResult> {
     let child: ChildProcess;
     try {
       child = spawn('docker', [...args], {
@@ -132,7 +173,7 @@ export function createDockerClient(deps: DockerClientDeps = {}): DockerClient {
           // Already gone.
         }
         finish(null);
-      }, timeoutMs);
+      }, limitMs);
       child.stdout?.on('data', (chunk: Buffer) => {
         if (size >= MAX_STDOUT_BYTES) {
           truncated = true;
@@ -218,6 +259,48 @@ export function createDockerClient(deps: DockerClientDeps = {}): DockerClient {
     return { found: ids.length, removed, more: listed.truncated && removed > 0 };
   }
 
+  /** ADR-0045: the project's cache volumes; the labels filter the list, the name check decides. */
+  async function listDepVolumes(projectId: string): Promise<string[] | null> {
+    let args: string[];
+    try {
+      args = depVolumeListArgv(projectId);
+    } catch (error) {
+      logger.log('warn', 'docker.volume_list_refused', {
+        code: (error as DockerArgvError).code ?? 'unknown',
+      });
+      return null;
+    }
+    const listed = await runDocker(args);
+    if (listed.code !== 0 || listed.failure !== null) {
+      logger.log('warn', 'docker.volume_list_failed', { failure: listed.failure ?? 'exit' });
+      return null;
+    }
+    const lines = listed.stdout.split('\n');
+    // A cut-short listing ends in a partial line: never act on it.
+    if (listed.truncated) lines.pop();
+    const names: string[] = [];
+    for (const line of lines) {
+      const [name, project, kind, extra] = line.trim().split('\t');
+      if (extra !== undefined || name === undefined) continue;
+      if (project !== projectId || kind !== 'deps') continue;
+      if (isDepVolumeOf(projectId, name)) names.push(name);
+    }
+    return names;
+  }
+
+  async function removeVolumes(projectId: string, names: readonly string[]): Promise<string[]> {
+    const removed: string[] = [];
+    for (let i = 0; i < names.length; i += RM_BATCH) {
+      const batch = names.slice(i, i + RM_BATCH);
+      // `docker volume rm` prints each name it removed and exits non-zero if any one could not be
+      // (for example one a container still uses); only the printed names count.
+      const result = await runDocker(depVolumeRemoveArgv(projectId, batch));
+      const printed = new Set(result.stdout.split('\n').map((l) => l.trim()));
+      removed.push(...batch.filter((name) => printed.has(name)));
+    }
+    return removed;
+  }
+
   return {
     available,
 
@@ -233,6 +316,67 @@ export function createDockerClient(deps: DockerClientDeps = {}): DockerClient {
     kill: (name) => gone('kill', name),
 
     remove: (name) => gone('rm', name),
+
+    async prepareDepVolume(input) {
+      let create: string[];
+      let init: string[];
+      try {
+        create = depVolumeCreateArgv(input.projectId, input.volume);
+        init = depCacheInitArgv(input);
+      } catch (error) {
+        logger.log('warn', 'docker.dep_volume_refused', {
+          code: (error as DockerArgvError).code ?? 'unknown',
+        });
+        return false;
+      }
+      const created = await runDocker(create);
+      if (created.code !== 0 || created.failure !== null) {
+        logger.log('warn', 'docker.dep_volume_create_failed', {
+          failure: created.failure ?? 'exit',
+          exitCode: created.code,
+        });
+        return false;
+      }
+      // Always handed over, not only for a new volume: it is one quick container, and a volume a
+      // crash left half-made then still works.
+      const handed = await runDocker(init, DEP_INIT_TIMEOUT_MS);
+      if (handed.code === 0 && handed.failure === null) return true;
+      logger.log('warn', 'docker.dep_volume_init_failed', {
+        failure: handed.failure ?? 'exit',
+        exitCode: handed.code,
+      });
+      // A timed-out client leaves its container running: stop it by name.
+      if (handed.failure === 'timeout') await gone('rm', input.name);
+      return false;
+    },
+
+    async sweepDepVolumes(projectId, lastUsed, keep = DEP_CACHE_KEEP) {
+      const names = await listDepVolumes(projectId);
+      if (names === null) return { removed: [] };
+      // Newest use first; a volume with no recorded use is the oldest, ties by name.
+      const ranked = names
+        .map((name) => ({ name, at: lastUsed(name) ?? '' }))
+        .sort((a, b) => (a.at === b.at ? a.name.localeCompare(b.name) : a.at < b.at ? 1 : -1));
+      const doomed = ranked.slice(Math.max(0, keep)).map((v) => v.name);
+      if (doomed.length === 0) return { removed: [] };
+      const removed = await removeVolumes(projectId, doomed);
+      logger.log('info', 'docker.dep_volumes_swept', {
+        found: names.length,
+        removed: removed.length,
+      });
+      return { removed };
+    },
+
+    async removeDepVolumes(projectId) {
+      const names = await listDepVolumes(projectId);
+      if (names === null || names.length === 0) return { removed: [] };
+      const removed = await removeVolumes(projectId, names);
+      logger.log('info', 'docker.dep_volumes_removed', {
+        found: names.length,
+        removed: removed.length,
+      });
+      return { removed };
+    },
 
     async sweep(projectIds) {
       let found = 0;

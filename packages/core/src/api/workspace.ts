@@ -52,6 +52,12 @@ export const ProjectAgentSetupDtoSchema = ProjectAgentSetupSchema;
 export type ProjectAgentSetupDto = z.infer<typeof ProjectAgentSetupDtoSchema>;
 export const HarnessStatusDtoSchema = HarnessStatusSchema;
 export type HarnessStatusDto = z.infer<typeof HarnessStatusDtoSchema>;
+/**
+ * ADR-0045: the owner's switch for the dependency cache of setup steps (docker backend only).
+ * `PUT /api/projects/:id/execution/dependency-cache`; the answer is the fresh harness status.
+ */
+export const DependencyCacheRequestSchema = z.strictObject({ enabled: z.boolean() });
+export type DependencyCacheRequest = z.infer<typeof DependencyCacheRequestSchema>;
 export const CheckRunDtoSchema = CheckRunSchema;
 export type CheckRunDto = z.infer<typeof CheckRunDtoSchema>;
 export const SetupRunDtoSchema = SetupRunSchema;

@@ -39,6 +39,9 @@ function fakeDocker(
     kill: () => Promise.resolve(true),
     remove: () => Promise.resolve(true),
     sweep: () => Promise.resolve({ removed: 0 }),
+    prepareDepVolume: () => Promise.resolve(false),
+    sweepDepVolumes: () => Promise.resolve({ removed: [] }),
+    removeDepVolumes: () => Promise.resolve({ removed: [] }),
   };
   return { docker, calls };
 }
@@ -74,9 +77,39 @@ describe('harness status execution (ADR-0041)', () => {
     const { docker, calls } = fakeDocker({ ok: true, version: '29' });
     const { harness, project } = setup({ execution: DOCKER, docker });
     const status = await harness.status(project);
-    expect(status.execution).toEqual({ backend: 'docker', image: 'acp-test/image:1', ready: true });
+    expect(status.execution).toEqual({
+      backend: 'docker',
+      image: 'acp-test/image:1',
+      cacheDeps: true,
+      ready: true,
+    });
     expect(status.problems).toEqual([]);
     expect(calls).toEqual(['available', 'image acp-test/image:1']);
+  });
+
+  it('says whether the dependency cache is on (ADR-0045), and follows a change at once', async () => {
+    const { docker } = fakeDocker({ ok: true, version: '29' });
+    let current: ExecutionSettings = DOCKER;
+    const db = openDatabase(join(tempDir(), 'acp.sqlite'));
+    closers.push(() => db.close());
+    const root = tempDir('acp-harness-');
+    write(root, '.acp/harness.json', JSON.stringify(MANIFEST));
+    const repos = createRepositories(db);
+    const project = repos.projects.insert({ name: 'web', rootPath: root });
+    const harness = createProjectHarness({
+      repos,
+      workspace: createWorkspaceRepositories(db),
+      now: () => new Date('2026-12-20T10:00:00.000Z'),
+      logger: silentLogger,
+      docker,
+      execution: () => current,
+    });
+    expect((await harness.status(project)).execution).toMatchObject({ cacheDeps: true });
+    current = { ...DOCKER, cacheDeps: false };
+    // Within the status cache window, but the switch is shown as it is now.
+    expect((await harness.status(project)).execution).toMatchObject({ cacheDeps: false });
+    current = { ...DOCKER, cacheDeps: true };
+    expect((await harness.status(project)).execution).toMatchObject({ cacheDeps: true });
   });
 
   it('says why not when Docker is down, as a problem too; the harness state is unchanged', async () => {

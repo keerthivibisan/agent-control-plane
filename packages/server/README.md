@@ -50,7 +50,18 @@ never runs in demo mode.
   A project whose owner-only execution setting is `docker` runs each setup step and check as its
   own `docker run --rm` (no network unless an allowed setup step, no capabilities, limits, the
   checkout at the same path); if Docker or the image is missing nothing runs, and the harness
-  status says why. The setting is stored in `project_execution`; there is no route or UI for it yet.
+  status says why. The setting is stored in `project_execution`; the only route and control for it is
+  the dependency cache switch below.
+  Setup steps of a docker project keep a dependency cache (ADR-0045): `harness/dep-cache.ts` makes
+  the key (a sha256 over the root lockfiles, as `depCacheKey`) and records when each volume was last
+  used (`dep-cache-use.json` in the data folder); the runner makes the named volume
+  `acp-deps-<project>-<key>` ready through the docker client (`prepareDepVolume`, which creates it
+  with the labels `acp.project` and `acp.kind=deps` and hands it to the step's user), mounts it at
+  `/acp-cache` with fixed cache variables (core's `dockerRunArgv`), and afterwards keeps the
+  project's two newest volumes (`sweepDepVolumes`). A check never gets the cache. Removing a
+  project removes its volumes (`projects/removal.ts`). The owner's switch is
+  `PUT /api/projects/:id/execution/dependency-cache` (`board.setDependencyCache`); it needs the
+  docker backend.
 - `workflow/`, `skills/`, `tokens/`, `attachments/`: project workflows and graphs, the run's skills
   plugin, project skills and agent files (ADR-0018), the Tokens page, and attachment storage.
 - `http/`: `localOnlyGuard`, request ids and the error handler.

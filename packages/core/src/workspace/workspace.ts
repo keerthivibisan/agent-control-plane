@@ -616,6 +616,8 @@ export const HarnessStatusSchema = z.object({
       z.object({
         backend: z.literal('docker'),
         image: DockerImageRefSchema,
+        /** ADR-0045: whether setup steps keep a dependency cache. Absent from servers before it. */
+        cacheDeps: z.boolean().optional(),
         /** Docker answers and the image is present, so the checks can run. */
         ready: z.boolean(),
         /** Why not, in a plain sentence; absent when ready. */

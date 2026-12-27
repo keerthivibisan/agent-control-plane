@@ -63,6 +63,15 @@ export interface ProjectRemovalDeps {
   projectVm?: {
     removeForProject(projectId: string, protect: readonly string[]): Promise<void>;
   };
+  /**
+   * ADR-0045: the project's dependency cache volumes (docker backend). `mayHaveVolumes` is asked
+   * before the project's records go, since the execution setting goes with them; `removeForProject`
+   * after, and never throws.
+   */
+  depCache?: {
+    mayHaveVolumes(projectId: string): boolean;
+    removeForProject(projectId: string): Promise<void>;
+  };
   dataDir: string;
   logger: Logger;
   publish: (notice: StreamNoticeDto) => void;
@@ -198,6 +207,7 @@ export function createProjectRemovalService(deps: ProjectRemovalDeps): ProjectRe
         }
       }
       deps.codeMap?.forget(projectId);
+      const hadCache = deps.depCache?.mayHaveVolumes(projectId) ?? false;
       const removal = deps.repos.projects.removeWithHistory(projectId);
       if (removal === undefined) throw notFound(`Project ${projectId} not found`);
       deps.control.forgetRuns(removal.runIds);
@@ -213,6 +223,13 @@ export function createProjectRemovalService(deps: ProjectRemovalDeps): ProjectRe
         await deps.projectVm?.removeForProject(projectId, protect);
       } catch (error) {
         logger.log('warn', 'project vm not removed', errorFields(error));
+      }
+      if (hadCache) {
+        try {
+          await deps.depCache?.removeForProject(projectId);
+        } catch (error) {
+          logger.log('warn', 'project dependency cache not removed', errorFields(error));
+        }
       }
       const folders = await removeFolders(removal, protect);
       const attachmentFiles = await removeAttachmentFiles(removal.attachmentSha256s, protect);

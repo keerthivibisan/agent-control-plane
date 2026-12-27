@@ -5,6 +5,9 @@ import {
   checkGitArgv,
   containerNetworkFor,
   DEFAULT_EXECUTION,
+  DEP_CACHE_KEEP,
+  depCacheEnabled,
+  depVolumeName,
   DockerArgvError,
   dockerRunArgv,
   HarnessCheckSchema,
@@ -21,6 +24,7 @@ import {
 } from '@acp/core';
 import { managedAgentEnv } from '../control/env.js';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
+import { createDepCacheUse, depCacheKey, type DepCacheUse } from './dep-cache.js';
 import { createDockerClient, DOCKER_NOT_RUNNING, type DockerClient } from './docker.js';
 import { OutputTail } from './output.js';
 import { realDirectory, resolveInside } from './paths.js';
@@ -86,6 +90,11 @@ export interface CheckRunnerDeps {
   execution?: (projectId: string) => ExecutionSettings;
   /** The ids a container runs as; null where the platform has none (Windows). */
   user?: () => { uid: number; gid: number } | null;
+  /**
+   * ADR-0045: when each dependency cache volume was last used, which the sweep after a setup run
+   * sorts by. Defaults to a record in memory only.
+   */
+  depCacheUse?: DepCacheUse;
 }
 
 export interface RunChecksInput {
@@ -219,6 +228,7 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     deps.docker ?? createDockerClient({ spawn, ...(deps.env && { env: deps.env }), logger });
   const execution = deps.execution ?? (() => DEFAULT_EXECUTION);
   const userIds = deps.user ?? defaultUser;
+  const depUse = deps.depCacheUse ?? createDepCacheUse({ now, logger });
   const posix = process.platform !== 'win32';
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -324,7 +334,14 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     signal: AbortSignal | undefined,
     what: string,
     backend: RunnableBackend,
-    container: { name: string; network: ContainerNetwork; runId: string | null; projectId: string },
+    container: {
+      name: string;
+      network: ContainerNetwork;
+      runId: string | null;
+      projectId: string;
+      /** ADR-0045: a setup step's dependency cache volume; a check never has one. */
+      depCache?: { volume: string } | null;
+    },
   ): Promise<Outcome> {
     const argv0 = spec.argv[0];
     if (argv0 === undefined || !BARE_COMMAND.test(argv0)) {
@@ -360,6 +377,8 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
           root,
           workdir: cwd,
           argv: spec.argv,
+          ...(container.depCache !== undefined &&
+            container.depCache !== null && { depCache: container.depCache }),
         });
         file = 'docker';
       } catch (error) {
@@ -532,8 +551,47 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
     };
   }
 
+  /**
+   * ADR-0045: the volume a setup call's steps share, made ready once on the first step that
+   * runs. Null (no cache, the steps still run) when the setting is off, the checkout has no
+   * lockfile, or the volume could not be made ready. It never falls back to the host.
+   */
+  async function prepareDepCache(
+    backend: RunnableBackend,
+    root: string,
+    projectId: string,
+  ): Promise<{ volume: string } | null> {
+    if (backend.kind !== 'docker' || !depCacheEnabled(backend.settings)) return null;
+    if (backend.user === null) return null;
+    const key = await depCacheKey(root);
+    if (key === null) return null;
+    let volume: string;
+    try {
+      volume = depVolumeName(projectId, key);
+    } catch (error) {
+      logger.log('warn', 'harness.dep_cache_not_used', {
+        code: error instanceof DockerArgvError ? error.code : 'unknown',
+      });
+      return null;
+    }
+    const ready = await docker.prepareDepVolume({
+      projectId,
+      volume,
+      image: backend.settings.image,
+      user: backend.user,
+      name: `acp-check-${newId()}`,
+    });
+    if (!ready) {
+      logger.log('warn', 'harness.dep_cache_not_used', { code: 'volume-not-ready' });
+      return null;
+    }
+    depUse.touch(volume);
+    return { volume };
+  }
+
   async function setupAll(input: RunSetupInput): Promise<SetupRun[]> {
     const results: SetupRun[] = [];
+    let cache: Promise<{ volume: string } | null> | null = null;
     let root: string | null;
     try {
       root = await realDirectory(input.root);
@@ -595,11 +653,13 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
             setupNetworkAllowed: input.networkAllowed,
             setting: backend.kind === 'docker' ? backend.settings.network : 'none',
           });
+          const depCache = await (cache ??= prepareDepCache(backend, root, input.projectId));
           const ran = await runCommand(step, root, env, input.signal, 'setup step', backend, {
             name: `acp-check-${base.id}`,
             network,
             runId: base.runId,
             projectId: base.projectId,
+            depCache,
           });
           outcome = notStartedNotes.has(ran) ? { ...ran, status: 'refused' } : ran;
         }
@@ -609,6 +669,19 @@ export function createCheckRunner(deps: CheckRunnerDeps = {}): CheckRunner {
       input.onResult?.(result);
       // The first step that does not pass stops the setup (ADR-0027 §1).
       if (result.status !== 'passed') break;
+    }
+    // ADR-0045 §4: after a setup run that used a cache, keep the project's newest two volumes.
+    if (cache !== null && (await cache) !== null) {
+      try {
+        const swept = await docker.sweepDepVolumes(
+          input.projectId,
+          (volume) => depUse.lastUsed(volume),
+          DEP_CACHE_KEEP,
+        );
+        depUse.forget(swept.removed);
+      } catch (error) {
+        logger.log('warn', 'harness.dep_cache_sweep_failed', errorFields(error));
+      }
     }
     return results;
   }

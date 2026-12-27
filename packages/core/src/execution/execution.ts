@@ -48,6 +48,11 @@ export const ExecutionSettingsSchema = z.discriminatedUnion('backend', [
     limits: ExecutionLimitsSchema,
     /** What an allowed network setup step gets: `none` keeps even those steps offline. */
     network: ContainerNetworkSchema,
+    /**
+     * ADR-0045: keep a dependency cache between setup runs (setup steps only; checks never get
+     * it). Absent means on, so a setting stored before it keeps working and gets the cache.
+     */
+    cacheDeps: z.boolean().optional(),
   }),
 ]);
 export type ExecutionSettings = z.infer<typeof ExecutionSettingsSchema>;

@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
+  each setup step keeps its downloaded packages in a Docker volume named for the project and its
+  lockfiles (`acp-deps-<project>-<key>`), so the next setup run does not download them again. Only
+  setup steps get it: checks never use the cache, and a project on the host is unchanged. Only the
+  project's two newest volumes are kept, and removing a project removes its volumes. A new switch
+  on the Harness page, "Cache dependencies between setup runs" (on by default), turns it off. A
+  poisoned cache can affect later setup runs of the same project and the same lockfiles, not other
+  projects, other lockfile versions or checks. One short container runs as root to hand a new
+  volume to your user (no network, one capability, no files of the project). No database
+  migration.
 - **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and
   turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is

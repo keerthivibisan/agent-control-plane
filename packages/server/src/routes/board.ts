@@ -66,6 +66,11 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
   router.get('/projects/:id/harness', async (req, res) => {
     res.json(out(HarnessStatusDtoSchema, await board.harnessStatus(param(req.params['id']))));
   });
+  // ADR-0045: the owner's switch for the dependency cache of setup steps (docker backend only).
+  router.put('/projects/:id/execution/dependency-cache', csrf, json, async (req, res) => {
+    const dto = await board.setDependencyCache(param(req.params['id']), req.body);
+    res.json(out(HarnessStatusDtoSchema, dto));
+  });
   router.get('/projects/:id/harness/checks', (req, res) => {
     res.json(out(CheckRunListSchema, board.mainCheckHistory(param(req.params['id']))));
   });

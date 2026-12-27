@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import type { Server } from 'node:http';
+import { join } from 'node:path';
 import {
   createClaudeCodeAdapter,
   createManagedClaudeCode,
@@ -46,6 +47,7 @@ import {
 } from './control/service.js';
 import {
   createCheckRunner,
+  createDepCacheUse,
   createDockerClient,
   createMainChecks,
   type CheckRunner,
@@ -426,6 +428,12 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const docker = createDockerClient({ logger });
   const executionOf = (projectId: string) =>
     workspaceRepos.projectExecution.get(projectId).settings;
+  // ADR-0045: when each dependency cache volume was last used; kept beside the database, not in it.
+  const depCacheUse = createDepCacheUse({
+    file: join(config.dataDir, 'dep-cache-use.json'),
+    now,
+    logger,
+  });
   const projectHarness = createProjectHarness({
     repos,
     workspace: workspaceRepos,
@@ -441,6 +449,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       now,
       docker,
       execution: executionOf,
+      depCacheUse,
     });
   const mainChecks = createMainChecks({
     dataDir: config.dataDir,
@@ -575,6 +584,20 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     assistant,
     codeMap,
     ...(projectVm !== undefined && { projectVm }),
+    depCache: {
+      // A setting that cannot be read may still have had volumes: ask Docker.
+      mayHaveVolumes: (projectId) => {
+        try {
+          return executionOf(projectId).backend === 'docker' || depCacheUse.hasProject(projectId);
+        } catch {
+          return true;
+        }
+      },
+      removeForProject: async (projectId) => {
+        const result = await docker.removeDepVolumes(projectId);
+        depCacheUse.forget(result.removed);
+      },
+    },
     dataDir: config.dataDir,
     logger,
     publish: (n) => notifier.publish(n),

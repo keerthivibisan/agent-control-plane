@@ -43,6 +43,19 @@ function run() {
         .filter((l) => l.startsWith('["ps"')).length - 1;
       process.stdout.write(s.psRounds[n] ?? '');
     } else process.stdout.write(s.psOutput ?? '');
+  } else if (args[0] === 'volume') {
+    if (args[1] === 'ls') {
+      if (s.volumeLsFail) process.exit(1);
+      process.stdout.write(s.volumes ?? '');
+    } else if (args[1] === 'create') {
+      if (s.volumeCreateFail) process.exit(1);
+    } else if (args[1] === 'rm') {
+      const stuck = s.volumesInUse ?? [];
+      for (const name of rest) if (!stuck.includes(name)) console.log(name);
+      process.exit(rest.some((name) => stuck.includes(name)) ? 1 : 0);
+    }
+  } else if (args[0] === 'run') {
+    process.exit(s.runCode ?? 0);
   } else if (args[0] === 'kill' || (args[0] === 'rm' && s.nameResult)) {
     if (s.nameResult === 'gone') { process.stderr.write('Error: No such container: x\\n'); process.exit(1); }
     if (s.nameResult === 'fail') { process.stderr.write('permission denied\\n'); process.exit(1); }
@@ -64,6 +77,14 @@ interface Scenario {
   gone?: string[];
   /** How `docker kill <name>` and `docker rm -f <name>` end. */
   nameResult?: 'gone' | 'fail';
+  /** ADR-0045: what `docker volume ls` prints, `volumeLsFail`: it fails. */
+  volumes?: string;
+  volumeLsFail?: boolean;
+  volumeCreateFail?: boolean;
+  /** Volumes `docker volume rm` cannot remove (a container uses them). */
+  volumesInUse?: string[];
+  /** The exit code of every `docker run` (the cache volume's ownership container). */
+  runCode?: number;
 }
 
 interface SpawnCall {
@@ -339,5 +360,187 @@ describe('createDockerClient', { timeout: 30_000 }, () => {
       expect(await createDockerClient({ spawn }).sweep(new Set(['p1']))).toEqual({ removed: 0 });
       expect(logged().filter((args) => args[0] === 'rm')).toEqual([]);
     });
+  });
+});
+
+/* ADR-0045: the dependency cache volumes, through a scripted `docker`. */
+
+const KEY_A = '0000000000000001';
+const KEY_B = '0000000000000002';
+const KEY_C = '0000000000000003';
+const KEY_D = '0000000000000004';
+const vol = (project: string, key: string): string => `acp-deps-${project}-${key}`;
+const row = (name: string, project = 'p1', kind = 'deps'): string =>
+  `${name}\t${project}\t${kind}\n`;
+const removedBy = (logged: string[][]): string[][] =>
+  logged.filter((c) => c[0] === 'volume' && c[1] === 'rm').map((c) => c.slice(3));
+
+describe('prepareDepVolume (ADR-0045)', { timeout: 30_000 }, () => {
+  const input = {
+    projectId: 'p1',
+    volume: vol('p1', KEY_A),
+    image: 'node:22',
+    user: { uid: 501, gid: 20 },
+    name: 'acp-check-init-1',
+  };
+
+  it('creates the labelled volume, then hands it to the step user in a container', async () => {
+    const { spawn, calls, logged } = setup();
+    expect(await createDockerClient({ spawn }).prepareDepVolume(input)).toBe(true);
+    expect(logged()).toEqual([
+      [
+        'volume',
+        'create',
+        '--label',
+        'acp.project=p1',
+        '--label',
+        'acp.kind=deps',
+        '--',
+        input.volume,
+      ],
+      expect.arrayContaining(['run', '--user', '0:0', '--cap-add', 'CHOWN', 'chown', '501:20']),
+    ]);
+    for (const call of calls) expect(call.file).toBe('docker');
+    expect(calls.every((c) => c.options.shell === false)).toBe(true);
+  });
+
+  it('is false, and starts no container, when the volume cannot be created', async () => {
+    const { spawn, logged } = setup({ volumeCreateFail: true });
+    expect(await createDockerClient({ spawn }).prepareDepVolume(input)).toBe(false);
+    expect(logged().map((c) => c[0])).toEqual(['volume']);
+  });
+
+  it('is false when the ownership container fails', async () => {
+    const { spawn } = setup({ runCode: 125 });
+    expect(await createDockerClient({ spawn }).prepareDepVolume(input)).toBe(false);
+  });
+
+  it('refuses a foreign volume or root without starting docker', async () => {
+    const { spawn, logged } = setup();
+    const docker = createDockerClient({ spawn });
+    expect(await docker.prepareDepVolume({ ...input, volume: vol('p2', KEY_A) })).toBe(false);
+    expect(await docker.prepareDepVolume({ ...input, user: { uid: 0, gid: 0 } })).toBe(false);
+    expect(await docker.prepareDepVolume({ ...input, projectId: '--all' })).toBe(false);
+    expect(logged()).toEqual([]);
+  });
+});
+
+describe('sweepDepVolumes (ADR-0045 §4)', { timeout: 30_000 }, () => {
+  const used: Record<string, string> = {
+    [vol('p1', KEY_A)]: '2026-12-01T00:00:00.000Z',
+    [vol('p1', KEY_B)]: '2026-12-03T00:00:00.000Z',
+    [vol('p1', KEY_C)]: '2026-12-02T00:00:00.000Z',
+    [vol('p1', KEY_D)]: '2026-12-04T00:00:00.000Z',
+  };
+  const lastUsed = (name: string): string | null => used[name] ?? null;
+  const four = Object.keys(used)
+    .map((n) => row(n))
+    .join('');
+
+  it('lists by both labels and keeps the two newest by last use', async () => {
+    const { spawn, logged } = setup({ volumes: four });
+    const swept = await createDockerClient({ spawn }).sweepDepVolumes('p1', lastUsed, 2);
+    expect(logged()[0]).toEqual([
+      'volume',
+      'ls',
+      '--filter',
+      'label=acp.project=p1',
+      '--filter',
+      'label=acp.kind=deps',
+      '--format',
+      '{{.Name}}\t{{.Label "acp.project"}}\t{{.Label "acp.kind"}}',
+    ]);
+    // D (12-04) and B (12-03) stay; C (12-02) and A (12-01) go.
+    expect(swept.removed.sort()).toEqual([vol('p1', KEY_A), vol('p1', KEY_C)]);
+    // Oldest last: one `volume rm` with C (12-02), then A (12-01).
+    expect(removedBy(logged())).toEqual([[vol('p1', KEY_C), vol('p1', KEY_A)]]);
+  });
+
+  it('keeps everything when there are two or fewer, and counts only what Docker removed', async () => {
+    const two = row(vol('p1', KEY_A)) + row(vol('p1', KEY_B));
+    const first = setup({ volumes: two });
+    expect(
+      await createDockerClient({ spawn: first.spawn }).sweepDepVolumes('p1', lastUsed, 2),
+    ).toEqual({
+      removed: [],
+    });
+    expect(removedBy(first.logged())).toEqual([]);
+
+    const busy = setup({ volumes: four, volumesInUse: [vol('p1', KEY_C)] });
+    const swept = await createDockerClient({ spawn: busy.spawn }).sweepDepVolumes(
+      'p1',
+      lastUsed,
+      2,
+    );
+    expect(swept.removed).toEqual([vol('p1', KEY_A)]);
+  });
+
+  it('counts a volume with no recorded use as the oldest', async () => {
+    const { spawn } = setup({ volumes: four });
+    const swept = await createDockerClient({ spawn }).sweepDepVolumes(
+      'p1',
+      (n) => (n === vol('p1', KEY_D) ? null : (used[n] ?? null)),
+      2,
+    );
+    // D is unknown, so it is the oldest of the four; C and B stay.
+    expect(swept.removed.sort()).toEqual([vol('p1', KEY_A), vol('p1', KEY_D)]);
+  });
+
+  it('ignores foreign names, look-alikes and wrong labels, even when docker lists them', async () => {
+    const hostile =
+      // Another project's volume, listed under this project's label by a hostile daemon.
+      row(vol('p2', KEY_A)) +
+      // A project whose id extends this one's.
+      row(`acp-deps-p1-${KEY_A}-${KEY_B}`) +
+      row(`acp-deps-p1-${KEY_A}x`) +
+      row('acp-deps-p1-ABCDEF0123456789') +
+      // The right name with the wrong labels.
+      row(vol('p1', KEY_B), 'p2') +
+      row(vol('p1', KEY_C), 'p1', 'other') +
+      row(vol('p1', KEY_D), '', '') +
+      // Not a cache volume at all.
+      row('some-user-volume') +
+      row('--all') +
+      'broken line\n' +
+      `${vol('p1', KEY_A)}\tp1\tdeps\textra\n`;
+    const { spawn, logged } = setup({ volumes: hostile });
+    const swept = await createDockerClient({ spawn }).sweepDepVolumes('p1', () => null, 0);
+    expect(swept.removed).toEqual([]);
+    expect(removedBy(logged())).toEqual([]);
+  });
+
+  it('does nothing when the listing fails or the project id is hostile', async () => {
+    const failing = setup({ volumeLsFail: true, volumes: four });
+    expect(
+      await createDockerClient({ spawn: failing.spawn }).sweepDepVolumes('p1', lastUsed, 2),
+    ).toEqual({ removed: [] });
+    expect(removedBy(failing.logged())).toEqual([]);
+
+    const hostile = setup({ volumes: four });
+    expect(
+      await createDockerClient({ spawn: hostile.spawn }).sweepDepVolumes('--all', lastUsed, 2),
+    ).toEqual({ removed: [] });
+    expect(hostile.logged()).toEqual([]);
+  });
+});
+
+describe('removeDepVolumes (ADR-0045 §4)', { timeout: 30_000 }, () => {
+  it('removes every cache volume of the project and nothing else', async () => {
+    const listed =
+      row(vol('p1', KEY_A)) +
+      row(vol('p1', KEY_B)) +
+      row(vol('p2', KEY_C)) +
+      row('some-user-volume') +
+      row(vol('p1', KEY_D), 'p1', 'other');
+    const { spawn, logged } = setup({ volumes: listed });
+    const result = await createDockerClient({ spawn }).removeDepVolumes('p1');
+    expect(result.removed.sort()).toEqual([vol('p1', KEY_A), vol('p1', KEY_B)]);
+    expect(removedBy(logged())).toEqual([[vol('p1', KEY_A), vol('p1', KEY_B)]]);
+  });
+
+  it('removes nothing when there is none, and never calls rm without a name', async () => {
+    const { spawn, logged } = setup({ volumes: '' });
+    expect(await createDockerClient({ spawn }).removeDepVolumes('p1')).toEqual({ removed: [] });
+    expect(removedBy(logged())).toEqual([]);
   });
 });

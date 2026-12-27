@@ -4638,6 +4638,15 @@ export const HARNESS_BLOCKS_COPY = {
         `${countOf(n, 'setup step')} ${n === 1 ? 'uses' : 'use'} the network and won’t run while this is off.`,
       noneUses: 'No setup step uses the network.',
     },
+    depCache: {
+      label: 'Cache dependencies between setup runs',
+      hint: 'Setup steps keep their downloaded packages in a Docker volume for this project, so the next setup run does not download them again. The volume is named after the project’s lockfiles, and only the newest two are kept. Checks never use the cache.',
+      runsIn: (image: string) => `Setup steps and checks run in Docker, in the image ${image}.`,
+      on: 'On',
+      off: 'Off',
+      saving: 'Saving…',
+      failed: 'The switch wasn’t saved.',
+    },
     latestSetup: {
       title: 'Latest setup on the main branch',
       none: 'No setup has run on the main branch yet.',
