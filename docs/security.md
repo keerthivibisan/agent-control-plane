@@ -524,6 +524,68 @@ runs as before.
     whose working folder, `--git-dir`, `--work-tree`, `-C` or absolute argument is inside
     `<dataDir>/projects`. The tree's own `.gitignore` decides what is sealed; it can only leave
     the agent's own files out.
+  - **answers an agent's git questions from the host (the git broker).** An agent in a VM has no
+    native git with authority; it will get four read-only tools, `git_status`, `git_diff`,
+    `git_log` and `git_show`, and no tool that commits, switches or resets a branch, stages,
+    fetches or pushes. The service exists (`workspace/git-broker.ts`); the tools are **not yet
+    exposed** to agents, so this is the host-side half. What it does:
+    - _Authority comes from host records._ The caller supplies no run, repository, path of a git
+      folder, ref name or git flag. The host resolves a view (a workspace, or the commits of a
+      ticket) for the caller's project, run and agent; a view of another run or project, one not
+      in the caller's allowed list, and an unknown view are all refused the same way
+      (`view_not_found`). A commit id is accepted only if it is a recorded anchor (the run's start,
+      the workspace head, the ticket tip, the target) or `git merge-base --is-ancestor` of one;
+      a commit that does not exist and one no anchor reaches get the same answer
+      (`commit_not_allowed`). Inputs are closed schemas: an extra key is a refusal; paths are
+      literal (no absolute path, `..`, NUL or control character, no leading `:`, no `.git`
+      folder), git runs with `--literal-pathspecs`, and a path always comes after `--`.
+    - _A tree is read from a host-only copy, in a temporary index._ `WorkspaceManager.inspect`
+      takes the same copy a seal uses (the VM's tar, the strict extractor, the same exclusions)
+      under the tree's lock. It never starts a VM and never repairs a tree: a stopped VM
+      (`vm_not_running`), a VM that is not the generation the caller started in (`vm_changed`,
+      checked by the exec gateway under its lock) and a tree marked behind its branch
+      (`tree_out_of_sync`) are refused. Git runs with the tree's trusted `--git-dir` and the copy
+      as `--work-tree`, an index file in a host-only folder (`<dataDir>/git-broker/i-*`) read from
+      the pinned head, and its own object folder in front of the repository's
+      (`GIT_OBJECT_DIRECTORY`, with the repository's as an alternate). The tree's index, refs,
+      objects and config are not changed, which a test checks by hashing every file of the
+      repository's `.git` before and after. The copy and the temporary folder are removed after
+      each read, and at start-up `sweep()` removes what a crash left. One tree read per workspace
+      runs at a time (`busy` for the second). The copy is a sample of a tree an agent can still
+      change, not an atomic snapshot.
+    - _No program the tree or its configuration names runs._ Hooks, fsmonitor, external diff and
+      textconv are off, system config and attributes are off, and the owner's attributes file is
+      empty. A tree whose attributes name any filter is refused (`filter_unsupported`) instead of
+      staged. The words `set`, `unset` and `unspecified`, which `check-attr` prints for "no
+      value", pass only when no configured driver has that name, and the staging call also
+      empties every configured driver's `clean`, `smudge` and `process` command. Signature
+      checks are off on every read (`log.showSignature=false`, `--no-show-signature`), so a
+      configured verifier never runs. A partial clone's missing object is never fetched
+      (one read-only environment for every git call the broker makes, and for the manager calls it
+      reaches in `WorkspaceManager.inspect`: `GIT_NO_LAZY_FETCH=1`, an empty `GIT_ALLOW_PROTOCOL`
+      and `protocol.allow=never`; git before 2.44 has no `GIT_NO_LAZY_FETCH`, and the empty
+      allow list is what stops it, since a `protocol.<name>.allow` setting would beat the `-c`).
+      A harness file that the base commit lists and that cannot be read is an error, not "no
+      setup outputs": the answer is `unavailable`. A forged `.git` is never in the copy, and a link is
+      stored as a link, so what a link points to on the host is never read.
+    - _What the copy leaves out is not a deletion._ A tracked file under a setup output or
+      another folder the copy leaves out stays in the temporary index as it is at the pinned
+      head, so it is neither reported as deleted nor part of a diff; the folder is listed in
+      `exclusions`.
+    - _History and commit diffs need no VM._ `git_log`, `git_show` and the two commit comparisons
+      (`change-vs-ticket`, `ticket-vs-start`) read the repository's objects with a trusted
+      `--git-dir`. A log cursor carries the commit the first page resolved and is checked like any
+      commit.
+    - _Output is bounded and honest._ 32 KiB per patch or file, 50 log entries, 200 files per
+      page; a cut says `truncated`, a binary file has no line counts (`null`, never 0) and no
+      content, and the answer names the commits it resolved, the VM generation, the capture time
+      and what the copy left out. Commit messages beyond the subject are never returned, and author
+      email addresses are not returned.
+    - _Nothing read is stored or logged._ The log gets the operation, the project, run, agent and
+      view ids, an outcome code and a count. Git's stderr, file names, paths and contents never go
+      to a log; a failure that is not a refusal is answered with one fixed sentence.
+    - _Not isolation between agents._ Agents of one project share the VM and are root there, so a
+      view limits what the host will say, not what an agent can read in the VM.
   - **reads no VM agent's transcripts.** Observation never lists or opens the agents' config
     folders (`<project folder>/claude/<agent>`). A Claude agent in a VM has its usage recorded from
     the managed stream, like Codex (`managed` channel, provenance `observed`, one event per

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import type { Readable } from 'node:stream';
-import { WorkspaceError } from './errors.js';
+import { VmRefusedError, WorkspaceError } from './errors.js';
 import { isSafeId } from './ids.js';
 import {
   extractTar,
@@ -70,7 +70,12 @@ export interface VmExec {
   run(
     projectId: string,
     args: readonly string[],
-    io?: { stdin?: Readable; stdout?: (out: Readable) => Promise<unknown> },
+    io?: {
+      stdin?: Readable;
+      stdout?: (out: Readable) => Promise<unknown>;
+      /** Refused (`VmRefusedError`, `stale`) unless the VM is still this generation. */
+      generation?: number;
+    },
   ): Promise<void>;
 }
 
@@ -197,9 +202,15 @@ export interface VmLayout {
    * `<dataDir>/vm-snapshots/`, without `.git` and the `exclude`d entries. VM running: a tar made
    * by the VM's `tar` and read by the strict extractor (`vm-tar.ts`). VM stopped (held so): the
    * host packs the tree itself, never through a link, after `realChain` proved its levels. The
-   * caller removes it with `dropSnapshot`.
+   * caller removes it with `dropSnapshot`. With `running` (a read that must never act on a
+   * stopped VM's folder): a stopped or absent VM refuses (`VmRefusedError`, `not-running`) and
+   * `running.generation`, when given, must still be the VM's (`stale`).
    */
-  snapshot(tree: string, exclude: SnapshotExcludes): Promise<string>;
+  snapshot(
+    tree: string,
+    exclude: SnapshotExcludes,
+    running?: { generation?: number },
+  ): Promise<string>;
   dropSnapshot(snapshot: string): Promise<void>;
   /**
    * ADR-0043 §6: writes the files and links `write` (relative paths, read from the host-only
@@ -373,7 +384,11 @@ export function createVmLayout(deps: VmLayoutDeps): VmLayout {
     return root;
   }
 
-  async function snapshot(tree: string, exclude: SnapshotExcludes): Promise<string> {
+  async function snapshot(
+    tree: string,
+    exclude: SnapshotExcludes,
+    running?: { generation?: number },
+  ): Promise<string> {
     const { projectId, workspace, exec, argv } = await vmOf(tree);
     const into = join(await snapshotsRoot(), randomUUID());
     await mkdir(into, { mode: 0o700 });
@@ -391,9 +406,15 @@ export function createVmLayout(deps: VmLayoutDeps): VmLayout {
             names: [...names],
             paths: [...paths],
           });
-          await exec.run(projectId, args, { stdout: (out) => extractTar(out, into, limits) });
+          await exec.run(projectId, args, {
+            stdout: (out) => extractTar(out, into, limits),
+            ...(running?.generation === undefined ? {} : { generation: running.generation }),
+          });
         },
         stopped: async () => {
+          if (running !== undefined) {
+            throw new VmRefusedError('not-running', "The project's VM is not running");
+          }
           // Held stopped: nothing changes the folder now. Every level must still be a real folder
           // (a link planted earlier would lead the copy to a host folder).
           const before = await realChain(tree);

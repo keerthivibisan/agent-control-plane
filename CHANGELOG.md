@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Git broker for agents in a project VM, host side** (ADR-0043, proposed). Contracts in
+  `@acp/core` and a read-only service in the server answer status, diff, log and show for an
+  agent's workspace and ticket from the host's own records, with bounded output, no change to the
+  repository and no program a tree or the repository's configuration names (a tree that names any
+  filter is refused; no signature verifier or lazy fetch runs). It is not exposed to agents yet, so nothing changes for
+  a run today.
 - **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
   proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
   SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
