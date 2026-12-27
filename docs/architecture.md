@@ -145,6 +145,31 @@ SQLite through `better-sqlite3` (synchronous, in-process; ADR-0003):
 through REST, so the UI never shows data that is not persisted. `Last-Event-ID` resumes from the
 event row id, and a heartbeat comment is sent every 15 s.
 
+## 6a. Renaming and re-pointing a project (`PATCH /api/projects/:id`) [implemented]
+
+`PATCH /api/projects/:id` takes `{ name?, rootPath? }` (at least one; `UpdateProjectInput` in
+`@acp/core/api`) and returns the `ProjectDto`. It renames the project and/or re-points its root
+path. Only the database changes: nothing is moved, created or deleted on disk. A new root must be
+an absolute path, as on registration (a relative one such as `.` answers 400), and is then
+normalized like on registration; a root already used by another project answers 409, an unknown
+project 404, an invalid body 400. After a re-point, sessions that were unassigned are matched
+against the new root, and a `projects-changed` notice is published.
+
+A new root is refused with 409 `project_busy` while the project has a run that has not ended or a
+check or setup step running (the same rule as removing a project, ADR-0036): worktrees, ticket
+branches and checks belong to the repository at the old folder. A rename alone, or the same root
+again, is never refused. Once a new root is saved, code map builds that read the old folder are
+dropped and an open assistant chat for the project ends; a chat still starting then (checking the
+folder or provider) is refused with 409 `project_folder_changed` and can be started again. Ended
+tickets, runs and code map manifests keep their records, which name commits of the old repository:
+if the new folder is a different repository, those commits cannot be read there, and the code map
+shows the last map built until it is refreshed.
+
+In project **Settings**, the Folder fact is an editor (a new absolute path and Save). When the
+registered folder no longer exists on disk, the setup, harness and context views show a
+missing-folder notice instead of failing, and the folder editor stays available so the path can
+be fixed.
+
 ## 7. Network posture [implemented]
 
 - The server binds `127.0.0.1` only.
@@ -302,7 +327,25 @@ flowchart LR
   Conversation tab. Once a routed fix of a tester's failure is merged, `nextStage` runs that tester
   again (`EngineFix.retestNodeId`; a When arrow's `retest: false` switches it off), and the
   retest's own failures keep the fix's lineage and rounds (ADR-0038 §4, amended 2026-11-14).
-- Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop".
+- **The run map (ADR-0040, RM series)** [implemented on `feature/workflow/run-map`]. The lead's
+  "Your workflow" and `view_workflow` are now its playbook (`workflowPlaybook`/`renderPlaybook`,
+  core): numbered stages in run order, each failure under its stage, then the agents; the editor's
+  "Lead's playbook" panel shows the same text (it replaces "Flow in words"). Tidy layout puts blocks
+  in stage columns (`layout.ts` `columnOf`); `routing.ts` plans on the canvas turned on its side, so
+  columns route as rows did, spreads the links meeting one side of a block into bundles and sends a
+  link that skips columns round below them. Links are coloured by family (one `EDGE_LOOK` for the
+  editor and the live graph) and every Agent block shows its "When to use" (`whenToUse`).
+- **Blocks by ticket type (ADR-0039, TT series)** [implemented on `feature/workflow/ticket-types`].
+  An Agent block may run only for some ticket types (`ticketTypes`). The ticket start runs
+  `specialiseForTicket` (core, pure) on the project's graph for the ticket's type before it
+  validates and compiles, and snapshots that graph, so the engine and the live graph see only the
+  blocks that run (skipped chain steps are stepped over; researchers and change reviewers left
+  without a role go too; without planners the plan path runs through the lead). The blocks that
+  stay lose their `ticketTypes`, so the snapshot validates and recompiles on its own (at the start
+  and after a restart). The validator refuses a graph a skipped-for type cannot run
+  (`ticket-type-breaks-workflow`).
+- Templates: "Lead only", "Today's setup", "Reviewer ↔ helper loop", "Behaviour-driven (BDD)"
+  (version 3 only: analyst and scenario tests for feature tickets, tester for every type).
 - **Linking in the editor** (v0.3.1). A link starts from a connector on any side of a block, snaps
   onto the nearest block that accepts it, or is made by clicking a connector and then a block, or
   with "Link to…" in the block's panel or menu. Every one of these, and moving a link's end, asks

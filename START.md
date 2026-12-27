@@ -11,7 +11,14 @@ On macOS or Linux, one script does it all:
 ./start.sh
 ```
 
-`./start.sh --demo` starts the same app with sample data.
+Usage: `./start.sh [--demo] [--restart] [-h|--help]`
+
+- `--demo` starts the same app with sample data.
+- `--restart` stops a copy of this app that is already running, then starts a new one. It only
+  stops processes on ports 7420 and 5173 whose working folder is this repository or a folder inside
+  it: it sends SIGTERM and waits up to about 10 seconds. Without it, the script stops with a message
+  naming the port and the process id (PID).
+- `-h` or `--help` prints the usage and exits.
 
 The script:
 
@@ -20,7 +27,9 @@ The script:
 2. installs pnpm 10.26.1 for that Node if an older pnpm is found;
 3. warns when the build tools for the SQLite driver or Claude Code are missing;
 4. installs the locked dependencies;
-5. stops if port 7420 or 5173 is already in use;
+5. checks ports 7420 and 5173: if one is in use, it stops with a message naming the port and PID,
+   or, with `--restart`, first stops this repository's own copy of the app (anything else on those
+   ports is left alone and the script still stops);
 6. runs `pnpm dev`.
 
 By hand, the same is:
@@ -97,6 +106,7 @@ start with a message naming the variable.
 | `ACP_CLAUDE_DIR`       | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | the Claude Code data folder to read (read-only)                                                                              |
 | `ACP_MODE`             | `live`                                 | `live`, or `demo` for sample data                                                                                            |
 | `ACP_MANAGED`          | on in live mode, off in demo mode      | `off` turns managed agent runs off; the app then only observes sessions                                                      |
+| `ACP_CODEX_BIN`        | `codex`                                | the program that runs a Codex agent block: a name on your `PATH` or a path to it; only needed when a workflow uses Codex     |
 | `ACP_CODE_MAP`         | `on`                                   | `off` gives ticket runs no code map (for measured comparisons); the Code map page still works                                |
 | `ACP_POLL_INTERVAL_MS` | `5000`                                 | how often session files are checked for new records                                                                          |
 | `ACP_ACTIVE_WINDOW_MS` | `120000` (2 minutes)                   | a session with activity this recent counts as running                                                                        |

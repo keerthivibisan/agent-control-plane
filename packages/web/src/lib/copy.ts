@@ -1356,6 +1356,16 @@ export const BOARD_COPY = {
     descriptionField: 'Description',
     descriptionHint:
       'Optional. What should change and why. The lead agent reads this when it plans the ticket.',
+    attachmentsField: 'Attachments',
+    attachmentsHint:
+      'Optional. Uploaded once the ticket is created; agents can read them, they never commit them.',
+    attachmentsUploading: 'Attaching files…',
+    attachmentsPartial: (n: number) =>
+      `Ticket created, but ${n === 1 ? '1 file' : `${n} files`} could not be attached. Add ${
+        n === 1 ? 'it' : 'them'
+      } on the ticket page.`,
+    attachmentsNotAttached: (names: string) => `Not attached: ${names}.`,
+    openTicket: 'Open the ticket',
     create: 'Create ticket',
     creating: 'Creating…',
     cancel: 'Cancel',
@@ -1598,6 +1608,23 @@ export const PROJECT_SETUP_COPY = {
       description: 'Where the project lives, and how its tickets are numbered.',
       name: 'Name',
       folder: 'Folder',
+      folderHint:
+        'The full path of the project’s folder, starting with /. Change it if you moved the folder.',
+      folderPlaceholder: '/Users/me/code/my-app',
+      folderPathMissing: 'Enter the folder path.',
+      folderNotAbsolute:
+        'Use the full folder path, starting with / (for example /Users/me/code/my-app).',
+      folderSave: 'Save folder',
+      folderSaving: 'Saving…',
+      folderSaved: 'Folder updated.',
+      folderFailed: "The folder couldn't be changed.",
+      folderErrors: {
+        invalid_root: 'Folder not found. Point the project at its new location.',
+        conflict: 'Another project already uses this folder.',
+        project_busy:
+          'Runs or checks are still working in this project. Wait for them to finish, or stop the runs, then change the folder.',
+        not_found: 'This project was not found. It may have been removed.',
+      } as Readonly<Record<string, string>>,
       boardKey: 'Board key',
       boardKeyHint: 'Starts every ticket number on this project’s board, for example WEB-12.',
       model: 'Default model',
@@ -1618,6 +1645,11 @@ export const PROJECT_SETUP_COPY = {
     unsaved: 'You have unsaved changes.',
     reset: 'Undo changes',
     saveFailed: "Your changes couldn't be saved.",
+    missingFolder: {
+      title: 'The project folder was not found',
+      text: 'Folder not found. Point the project at its new location.',
+      link: 'Update the folder',
+    },
     danger: 'Danger zone',
     dangerText:
       'Removing the project deletes its tickets and runs from this app. The folder and its git repository stay exactly as they are.',
@@ -4120,6 +4152,9 @@ export const WORKFLOW_GRAPH_COPY = {
   readOnly: 'Read-only',
   ownCopy: 'Own copy',
   model: 'Model',
+  /** ADR-0039: a block that runs only for some ticket types, e.g. "Feature only". */
+  runsForChip: (words: readonly string[]) => `${words.join(', ')} only`,
+  runsForChipTip: 'Runs only for these ticket types; other tickets run the workflow without it.',
   projectModel: 'Project default',
   projectModelNamed: (model: string) => `${model} (default)`,
   fileModel: (model: string) => `${model} (agent file)`,
@@ -4239,12 +4274,21 @@ export const WORKFLOW_GRAPH_COPY = {
       'Ticket and run settings can only make this block more careful, never less. A block set to Full auto keeps the sandbox for its commands even then.',
     readOnlyMode:
       'This block never changes a file, so it never asks for approvals: it has no approval mode.',
-    description: 'What this helper is for',
-    descriptionHint: 'The lead and the planner read this when they hand out the plan’s steps.',
+    description: 'When to use',
+    descriptionHint:
+      'The lead and the planner read this when they pick a helper for a plan step, e.g. "UI changes and their tests".',
+    /** ADR-0040: a block that starts on its own; `trigger` is what starts it. */
+    descriptionHintAuto: (trigger: string) =>
+      `This block starts on its own: ${trigger}. Add when it matters most; the lead reads it.`,
+    descriptionHintNoRole: 'once its arrows give it a role',
     maxInstances: 'Helpers of this block at once',
     maxInstancesHint: (limit: number) =>
       `The project’s helper limit (${formatCount(limit)}) still applies on top.`,
     maxInstancesValue: (n: number) => countOf(n, 'helper', 'helpers'),
+    runsFor: 'Runs for',
+    runsForHint:
+      'The ticket types this block runs for. A ticket of another type runs the workflow without it; every type must still leave a workflow that works.',
+    runsForLast: 'A block runs for at least one ticket type.',
     canStartHelpers: 'May start its own helpers',
     canStartHelpersHint:
       'Helpers from this block may start helpers of their own, within the project’s helper depth.',
@@ -4312,6 +4356,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'todays-setup': 'A reviewer checks, the lead decides.',
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
+      bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
@@ -4816,6 +4861,158 @@ export const AUTOMATION_COPY = {
   saved: 'Saved',
   reset: 'Reset to the safe defaults',
   invalid: 'Check the values: patterns must be repository-relative and targets valid branch names.',
+} as const;
+
+/**
+ * ADR-0043 (proposed): "Where this project runs" on a project's Settings page: whether its agents
+ * run on this computer or in the project's own VM (one Docker Sandboxes microVM), the owner's
+ * Create, Start, Stop and Remove, and the VM's network allowlist. Errors say what to do next; the
+ * server's own sentence is shown when it has no entry here.
+ */
+export const PROJECT_VM_COPY = {
+  title: 'Where this project runs',
+  description:
+    'Agents run on this computer, or inside a virtual machine (VM) made for this project.',
+  tip: 'A VM keeps the agents of this project away from the rest of your computer. It is one Docker Sandboxes microVM per project, and you decide when it is created, started, stopped and removed.',
+  /** The server has no project VMs (a version before ADR-0043). */
+  noVms: 'This version of the app has no project VMs, so agents always run on this computer.',
+  whatIsAVm:
+    'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and once it exists, every agent of this project runs in it.',
+  /** Shown with the Create explanation only when the server has the policy routes. */
+  networkNote:
+    'The network allowlist below is saved with the project. It limits the VM’s network only while this computer’s Docker Sandboxes network policy is deny-all; until then the VM can reach whatever that policy allows. If the list cannot be applied or checked, agents of this project do not start.',
+  host: {
+    headline: 'On this computer',
+    text: 'This project has no VM, so its agents run on this computer.',
+  },
+  vm: {
+    headline: 'In a VM',
+    text: 'Every agent of this project runs in its VM, never on this computer.',
+  },
+  sbxProblem: (problem: string | null) =>
+    problem ?? 'Docker Sandboxes (sbx) is not available on this computer.',
+  memory: {
+    label: 'Memory (MiB)',
+    hint: 'From 512 to 32,768. The default, 3,072 (3 GiB), is sized for three agents working at once.',
+    invalid: 'Enter a whole number from 512 to 32,768.',
+  },
+  create: 'Create VM',
+  creating: 'Creating…',
+  creatingNote:
+    'The VM is being made. The first one can take a minute or more; you can leave this page.',
+  start: 'Start',
+  starting: 'Starting…',
+  stop: 'Stop',
+  stopping: 'Stopping…',
+  stopNote: 'Stopping the VM ends any agent still working in it.',
+  remove: 'Remove VM',
+  removing: 'Removing…',
+  removeQuestion:
+    'Remove this project’s VM? This deletes the VM only, not the project or its repository. Agents of this project run on this computer again until you create a new VM.',
+  removeConfirm: 'Remove the VM',
+  removeKeep: 'Keep it',
+  busy: 'An action on this VM is running. The buttons come back when it ends.',
+  facts: { status: 'Status', memory: 'Memory', created: 'Created', name: 'VM name' },
+  memoryValue: (mib: number) => `${mib.toLocaleString('en-US')} MiB`,
+  status: {
+    absent: 'Missing',
+    creating: 'Being created',
+    running: 'Running',
+    stopped: 'Stopped',
+    unavailable: 'Unknown',
+  },
+  statusText: {
+    absent:
+      'The app has a record of this VM, but Docker Sandboxes does not list it any more. Remove it here to clear the record, then create a new one.',
+    creating: 'The VM is being created.',
+    running: 'The VM is running.',
+    stopped: 'The VM is stopped. Start it, or let the next agent start it.',
+    unavailable: 'The VM’s state cannot be read right now.',
+  },
+  lastError: 'The last action failed:',
+  failed: {
+    create: 'The VM could not be created.',
+    start: 'The VM could not be started.',
+    stop: 'The VM could not be stopped.',
+    remove: 'The VM could not be removed.',
+  },
+  // The server's 409 refusals, in plain words.
+  conflicts: {
+    vm_in_use:
+      'Another project’s agents are using the VM that is running, and only one VM runs at a time. Wait until they finish, then try again.',
+    project_busy:
+      'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+    vm_busy: 'Another action on a VM is already running. Wait until it ends, then try again.',
+  },
+  allowlist: {
+    title: 'Network allowlist',
+    /** What the list means, by how it stands: "allowed" is claimed only once it is applied. */
+    text: {
+      applied:
+        'ACP added an allow rule to the VM for each of these hosts. Besides them, the VM can reach the model and sign-in hosts Claude needs, the few hosts Docker Sandboxes allows every VM (such as its package mirrors), and any rule added to this VM outside ACP.',
+      unenforced:
+        'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows. Agents still start.',
+      pending:
+        'This list is saved, but it is not enforced yet. It is added to the VM when the VM is created or started, and before an agent starts.',
+      failed:
+        'This list is saved, but the VM did not take it, so it is not enforced and agents of this project will not start until it is.',
+      'no-vm':
+        'This list is saved, but it is not enforced: this project has no VM yet. It is added when a VM is created, and only if this computer’s Docker Sandboxes network policy is deny-all.',
+    },
+    /** The `failed` state refuses every agent start; saving again is the owner's way to retry. */
+    failedHelp:
+      'Agents of this project are not started while this is so. Save again to try once more; if the message says an earlier attempt has an unknown outcome, saving again is also what clears it.',
+    saveAgain: 'Save again',
+    commandsIntro: 'To enforce it, run these two commands in a terminal on this computer:',
+    commands: ['sbx policy reset', 'sbx policy init deny-all'],
+    unavailable: 'This version of the app has no network allowlist to edit yet.',
+    loadFailed: 'The allowlist could not be read.',
+    empty: {
+      applied:
+        'No hosts. The VM can still reach the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
+      draft: 'No hosts in this draft. Nothing changes until you save.',
+      other:
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
+    },
+    listLabel: 'Allowed hosts',
+    addLabel: 'Add a host',
+    addPlaceholder: 'registry.npmjs.org:443',
+    add: 'Add',
+    remove: (host: string) => `Remove ${host}`,
+    duplicate: 'That host is already in the list.',
+    full: (max: number) => `The list holds at most ${max} hosts.`,
+    save: 'Save allowlist',
+    saving: 'Saving…',
+    saved: 'Saved',
+    reset: 'Discard changes',
+    unsaved: 'You have unsaved changes.',
+    saveFailed: 'The allowlist could not be saved.',
+    wideningDuringRun: 'A run is active, so you can only remove hosts now.',
+    version: 'Policy version',
+    versionTip:
+      'The first characters of the SHA-256 of the saved allowlist. Two lists with the same hosts have the same value.',
+    notSaved: 'Not saved yet',
+    apply: {
+      applied: 'Applied to the VM.',
+      pending: 'Saved, not applied yet.',
+      failed: 'The VM did not take the allowlist.',
+      'no-vm': 'Saved. This project has no VM yet.',
+      unenforced: 'Saved, but not enforced.',
+    },
+    /** Another editor saved while this draft was open (or a save was refused as stale). */
+    changed: {
+      title: 'This allowlist was changed elsewhere',
+      text: 'A different list was saved while you were editing. Reload to drop your changes and start from the saved list, or keep editing: saving then asks again.',
+      reload: 'Reload',
+      keep: 'Keep editing',
+    },
+    applyLabel: 'State',
+  },
+  badge: {
+    text: 'VM',
+    label: 'Runs in the project’s VM',
+    tip: 'This agent runs in the project’s VM, not on this computer.',
+  },
 } as const;
 
 /**

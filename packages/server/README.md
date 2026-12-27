@@ -78,6 +78,9 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
 - `routes/project-lead.ts`: `GET /api/projects/:id/lead` (read-only), `PUT .../lead/settings`
   (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`;
   all answer a `ProjectLeadDto` (ADR-0044, proposed; see "The standing project lead" below).
+- `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
+  policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
+  mode too (it only stores).
 - `routes/workflow.ts`, `routes/skills.ts`, `routes/agents.ts`, `routes/tokens.ts`: project
   workflows and graphs, skills, agent files, and token usage.
 
@@ -106,6 +109,61 @@ sure the VM runs, hands out a per-agent VM spec and stops an agent's process.
 - `sbx` output is never logged or stored: logs carry project ids, failure kinds and counts.
 - A create or start is refused with `409 vm_in_use` while another project's running VM has agents
   (`inUse`, wired in `bootstrap.ts` to the control service and the assistant); nothing is stopped.
+
+`AgentRunDto.runsIn` says where an agent started: `control/service.ts` writes `agent_runs.runs_in`
+(`vm` when the launch carried a VM spec, `host` when not) when the managed `started` event arrives
+(a handle whose stream fails first stays unrecorded), and `control/mappers.ts` reads it back; it is left out for an agent that never started and
+for rows before migration 0020. A failed write is counted (`runs-in-unrecorded`), not fatal.
+
+### The project policy (ADR-0043 §7, proposed)
+
+`vm/project-policy-service.ts` stores and reports the project's policy (version 1: the egress
+allowlist; the default is package registries and GitHub, never written until the owner saves).
+`vm/policy-enforcer.ts` applies it to the project's VM, and only when the machine's **global** `sbx`
+network policy is deny-all, which the owner sets (`sbx policy reset`, `sbx policy init deny-all`);
+ACP never changes the global policy. Measured on `sbx` 0.56.0: a sandbox deny beats every allow, so
+only a global deny-all lets a sandbox be held to an allowlist.
+
+- **Mode** is read on every apply from `sbx policy ls <vm> --json`, global-scope rules only
+  (`sbxGlobalMode` in core: `deny-all`, `other` or `unknown`). Only `other` (a global network
+  allow is positively there): state `unenforced`, nothing is added or removed, agents still start.
+  `unknown` (no recognisable global rule) is a failed apply and refuses. The detector follows the
+  documented shape; the opt-in `tests/vm/policy-apply.real.test.ts` checks it on a switched
+  machine.
+- **Apply** adds one `--protocol tcp` allow rule per host, removes stale ones by id, and tracks the
+  ids it added (`project_policy_rule`); the Claude kit rule, global rules and rules the owner added
+  by hand are never touched (a hand-added allow still applies). It runs under the VM lifecycle lock
+  after create, after start, before every agent start (`prepare`) and on `PUT`. `GET` reads the
+  mode without the lock.
+- **Fail closed.** Every outcome except `applied` and the positive `unenforced` refuses the agent
+  start (`vm-unavailable`, "The project's network policy could not be applied: …"): an `sbx` error
+  or timeout, an unreadable or unknown rule list, an unresolved journal row, an exception. A
+  failure after create, start or `PUT` does not fail that action.
+- **Journal.** `project_policy_pending` holds a host from before `sbx policy allow` is called until
+  its answer is known, with the ids of the VM's rules for the host from before the call. The next
+  apply adopts an untracked sandbox rule only when it matches a row and its id is not in that list,
+  and only when exactly one is new; with none or several it adopts and removes nothing, fails
+  (`POLICY_AMBIGUOUS`) and refuses agents until the owner saves the policy again
+  (`enforced_since` on `project_policy_apply` keeps that the project was enforced).
+- **Launch binding.** `prepare` returns a `PolicyBinding` (`applied` or `unenforced`, both with the
+  saved policy's hash); the exec gateway calls `policyHolds` (the enforcer's `verify`) under its
+  launch lock right before the spawn. It compares the hash and reads the global policy and the VM's
+  rules again; a change refuses (`policy`), a rule list that cannot be read or recognised refuses
+  with `policy-unverified` (retryable). The saved hash is compared again after the `sbx` read, a policy `PUT` writes under the same
+  machine-wide lock (`underLock`), and the stop signal is checked again after that wait. A host
+  `sbx` answers "covered" for is never adopted or removed.
+- **Runs** record `policy_sha256` from their first VM agent, only when the state was `applied`.
+- A `PUT` carries `expectedSha256` (the hash it started from, the default's while none was saved).
+  A stale one is `409 policy_changed` with the stored policy in the body (`current`); the check
+  and the write are one transaction (`putIfCurrent`).
+- A `PUT` that adds a host while an agent of the project runs or starts (`controlService.vmInUse`
+  or the assistant's) is refused with `409 policy_widening_during_run`.
+
+Evidence and the caveats of `sbx policy`: docs/security.md, "VM network". Opt-in tests
+(`ACP_SANDBOX_TESTS=1`, one throwaway `acp-p-*` VM each, only sandbox-scoped rules):
+`policy.real.test.ts` pins the precedence that decided the design, `policy-apply.real.test.ts`
+covers apply, with its deny-all part skipped (with a message) when the global policy is not
+deny-all.
 
 ### Agents in the VM
 
@@ -153,6 +211,19 @@ the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rew
   checkouts (`board/checks.ts`), start-up cleanup stops each VM first (`vmSweep` in
   `bootstrap.ts`), and a VM agent's usage is recorded from the managed stream
   (`control/managed-usage.ts`), never from its transcripts;
+- the git broker (ADR-0043): `workspace/git-broker.ts` answers `git_status`, `git_diff`, `git_log`
+  and `git_show` for a caller context the host derives (project, run, calling agent, view; the
+  contracts are in `@acp/core`, `workspace/git-broker.ts`). It is read-only and **not yet exposed
+  to agents**: the control tools and prompts come next. Views come from a `GitViewSource` the host
+  implements from its records; commit ids are accepted only when they are a recorded anchor or
+  reachable from one. A workspace read goes through `WorkspaceManager.inspect` (the seal's host-only
+  copy, never starting a VM, refusing a stopped VM, a changed generation or a tree marked behind)
+  and a temporary index with its own object folder, so the repository is not changed; log, show and
+  the commit comparisons use the repository's objects only. Every call, and the manager calls `inspect`
+  makes, runs with signature checks, lazy fetches, transports and system config off (an
+  unreadable harness file is `unavailable`); a tree whose attributes name any filter is refused; a tracked
+  file under a folder the copy leaves out stays as it is at head. `git-broker-parse.ts` parses
+  git's `-z` output;
 - the adapter side (`applyVm`, the spawner) is in `@acp/adapter-claude-code`; this package only
   supplies the runtime (`bootstrap.ts`).
 

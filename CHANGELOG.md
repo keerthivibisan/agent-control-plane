@@ -18,6 +18,74 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   simple planner, helper, review workflow), note edit and delete, and question delete.
   **Nothing starts a lead session yet**: switching it on only stores the setting, and every answer
   says dispatch is disabled. Adds database migration 0023; back up first.
+- **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
+  the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
+  the folder stays editable. A new folder waits while the project has runs that have not ended or
+  checks running (409 `project_busy`, as for removing a project).
+- **The run map** (ADR-0040). The Workflow canvas reads left to right in run order: Tidy layout
+  puts each block in its numbered stage column, links are coloured by family (work, review, rework,
+  When, research and tests) with larger arrowheads, and pointing at a block or link lights its
+  links with their direction. Every block shows when it is used ("When to use", or what starts
+  it). The "Lead's playbook" below the canvas replaces Flow in words: the workflow step by step,
+  exactly what the lead reads in its brief.
+- **Workflows by ticket type and a BDD template** (ADR-0039). An Agent block can run only for
+  some ticket types ("Runs for" in its settings, shown as a chip such as "Feature only"); a
+  ticket's run uses only the blocks its type runs, and the editor refuses a workflow that a ticket
+  type could not run. New template "Behaviour-driven (BDD)": for a feature ticket a behaviour
+  analyst writes the scenarios first, then scenario tests and the code are written at the same
+  time and a tester runs everything together; bug and other tickets skip the analysis and the
+  scenario tests.
+- **Workflow canvas** labels never cover each other, and a link leaving a block never runs over
+  one arriving at the same spot.
+- **Attach files in the New ticket dialog**: a browse and drag-and-drop control. The files are
+  uploaded to the ticket after it is created; the allowed types and limits are unchanged
+  (ADR-0026).
+- **Git broker for agents in a project VM, host side** (ADR-0043, proposed). Contracts in
+  `@acp/core` and a read-only service in the server answer status, diff, log and show for an
+  agent's workspace and ticket from the host's own records, with bounded output, no change to the
+  repository and no program a tree or the repository's configuration names (a tree that names any
+  filter is refused; no signature verifier or lazy fetch runs). It is not exposed to agents yet, so nothing changes for
+  a run today.
+- **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
+  the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
+  (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
+  first and says the project and its repository stay). A refused action says why in plain words
+  (another project's agents are using the running VM; this project has agents running; another VM
+  action is running), and the card follows a create while it runs. The same card edits the VM's
+  network allowlist (add and remove hosts, each checked before it is added, with the apply state
+  and the short SHA); the editor appears when the server has the policy routes and is hidden
+  otherwise. It says the VM can reach only the listed hosts only while the policy is applied, and
+  says plainly when the list is saved but not enforced. A save sends the revision it started from,
+  and a change made elsewhere never overwrites a draft with unsaved edits. In a run, an agent that
+  runs in the VM carries a small "VM" badge, and an agent now says where it started (`runsIn`:
+  `host` or `vm`, recorded when the agent's `started` event arrives, left out when it never
+  started), kept in the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
+  first.
+- **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
+  proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
+  SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
+  change can only tighten it. **Enforcement needs a step only the owner can take**: `sbx policy
+reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is
+  deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
+  after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
+  refuses an agent start with "The project's network policy could not be applied: …" when that
+  fails, and in every other uncertain case (an `sbx` error or timeout, an unreadable or
+  unrecognised rule list, a rule addition with no known outcome, an unexpected exception). Only
+  when the rules positively show a global allow (such as the "balanced" preset) nothing is
+  applied, the state is `unenforced`, the page says what to run, and agents still start. A rule
+  addition is journalled before `sbx` is called (database migration 0022) so a lost answer never
+  loses a rule, and a rule that was on the VM before the call or cannot be told apart from a new
+  one is never adopted or removed (the apply fails until the owner saves the policy again); the
+  agent's launch is checked again under the gateway's launch lock against the policy it was
+  prepared under (the saved hash, in both modes), with the global policy and the VM's rules read
+  again, so a `PUT`, a failed apply or a switched global policy in between refuses it, and a
+  stop that came during the check starts nothing. A policy save is serialised with launch
+  authorization, and a host that `sbx` reports as already covered by another rule is never
+  adopted or deleted. A run records
+  `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
+  decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
+  `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the
+  stored policy, so two editors cannot overwrite each other.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
@@ -55,6 +123,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   messages for a blocked lead, `ask_lead` for helpers, reviewers and testers, finish notices,
   `get_review_findings`, a bounded merge wait, and a metadata-only message list on the ticket.
 
+### Fixed
+
+- **The "Save folder" button in project Settings** now lines up with the folder input box, also
+  when a hint or an error shows below it.
+
 ### Documentation
 
 - Clarify experimental POC status, current provider and known limits; add contributor entry
@@ -78,6 +151,10 @@ and delivery. This release includes a database migration; back up before upgradi
   any skipped, unavailable, failed or stale verification.
 - Helpers report an outcome (completed, no change, blocked) that reaches the lead; repeated
   no-change attempts are bounded.
+- **`./start.sh --restart`** stops a copy of this app already running on ports 7420 and 5173
+  (SIGTERM, waits up to about 10 seconds; only processes that belong to this repository) before
+  starting. Without it, the script stops with a message naming the port and PID. `-h` and `--help`
+  print the usage.
 
 ### Fixed
 

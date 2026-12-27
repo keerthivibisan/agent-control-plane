@@ -49,7 +49,7 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
       return;
     }
     if (err instanceof HttpError) {
-      res.status(err.status).json(errorBody(res, err.code, err.message));
+      res.status(err.status).json({ ...errorBody(res, err.code, err.message), ...err.extra });
       return;
     }
     if (err instanceof ZodError) {

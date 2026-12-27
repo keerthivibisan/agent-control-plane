@@ -36,6 +36,7 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "stage TEXT NULL",
       "provider TEXT NOT NULL DEFAULT 'claude-code'",
       "tool_counts TEXT NULL",
+      "runs_in TEXT NULL",
     ],
     "foreignKeys": [
       "parent_agent_run_id -> agent_runs(id) ON DELETE CASCADE",
@@ -369,6 +370,7 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "ended_at TEXT NULL",
       "ticket_id TEXT NULL",
       "limits TEXT NULL",
+      "policy_sha256 TEXT NULL",
     ],
     "foreignKeys": [
       "project_id -> projects(id) ON DELETE RESTRICT",
@@ -565,6 +567,67 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "UNIQUE (u) (project_id)",
     ],
     "table": "project_leads",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "policy_json TEXT NOT NULL",
+      "sha256 TEXT NOT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_policy",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "applied_sha256 TEXT NULL",
+      "last_error TEXT NULL",
+      "updated_at TEXT NOT NULL",
+      "enforced_since TEXT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_policy_apply",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "resource TEXT NOT NULL PK2",
+      "created_at TEXT NOT NULL",
+      "existing_rule_ids TEXT NOT NULL DEFAULT '[]'",
+      "ambiguous_at TEXT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id, resource)",
+    ],
+    "table": "project_policy_pending",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "rule_id TEXT NOT NULL PK2",
+      "resource TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id, rule_id)",
+    ],
+    "table": "project_policy_rule",
   },
   {
     "columns": [

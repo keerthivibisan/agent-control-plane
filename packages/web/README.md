@@ -36,7 +36,7 @@ which feeds both the sidebar and the palette.
 | `#/p/:id/tokens`                   | token use over a range                  | `tokens`          |
 | `#/p/:id/sessions`                 | Sessions explorer (graph, timeline)     | `sessions`        |
 | `#/sessions/:id`                   | one session                             | `session-detail`  |
-| `#/p/:id/settings`                 | project settings, code host, branching  | `project-setup`   |
+| `#/p/:id/settings`                 | settings, VM, code host, branches       | `project-setup`   |
 | `#/p/:id/runs/:runId`              | a run without a ticket: chat, approvals | `control`         |
 | `#/health`, `#/health/connection`  | Data health and Connection (hooks)      | `health`, `setup` |
 
@@ -59,6 +59,24 @@ menu (`LinkMenu.tsx`); drag a link's end to reconnect it; Undo and Redo (`histor
 `HISTORY_LIMIT` steps); Tidy layout (`layout.ts`). Whether a link may exist is always core's rule,
 so every way of linking makes only links the server accepts. Leaving with unsaved changes asks
 first (`useUnsavedGuard.ts`).
+
+**Where this project runs** (`features/project-setup/ProjectVmCard.tsx`, ADR-0043, proposed). A card
+on Settings: agents run on this computer, or in the project's VM. Create VM (memory 512 to 32,768
+MiB), Start, Stop and Remove (asks first) are blocking requests kept in `vm-actions.ts` like the
+main-check runs, so a create survives leaving the page; while an action runs, or the VM reports
+`busy`, the page reads the VM again every two seconds. The 409 refusals (`vm_in_use`,
+`project_busy`, `vm_busy`) are shown in plain words. `NetworkAllowlist.tsx` edits the egress
+allowlist (`GET` and `PUT …/policy`), checking each host with core's `EgressHostSchema`; a 404 from
+a server without those routes hides it with a note. It says the VM can reach only the listed
+hosts only while the state is `applied`; otherwise it says the list is saved and not enforced
+(`unenforced` shows the server's sentence and the two `sbx policy` commands, and says agents still
+start). In `failed` agents of the project are refused, so the page says so and offers "Save again"
+even for an unchanged list: a save is the retry, and what clears a rule whose outcome was unknown
+(ADR-0043 §7). A save sends the
+hash the draft is based on; a stored policy that changes under a draft with edits is never
+applied over it (Reload or Keep editing), and a `409 policy_changed` shows the server's stored
+policy. `AgentTree` marks an agent whose `runsIn` is
+`vm` with a "VM" badge.
 
 **Shell.** ⌘K (Ctrl+K) opens the command palette (`features/palette`): jump to a project, a page or
 a ticket by key, New ticket, Run checks. The top bar has the project switcher, the breadcrumbs and

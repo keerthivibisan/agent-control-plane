@@ -59,6 +59,8 @@ import {
 } from './workspace/index.js';
 import { createSbxClient } from './vm/sbx-client.js';
 import { createVmStartupSweep } from './vm/startup-sweep.js';
+import { createPolicyEnforcer } from './vm/policy-enforcer.js';
+import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
@@ -236,10 +238,21 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // no removal step, no reconcile, no agent runtime, so demo data never makes a VM.
   // The control service and the assistant are made below; `inUse` reads them when it is called.
   const sbxClient = config.mode === 'demo' ? undefined : createSbxClient({ logger });
+  const policyEnforcer =
+    sbxClient === undefined
+      ? undefined
+      : createPolicyEnforcer({
+          vms: workspaceRepos.projectVm,
+          policies: workspaceRepos.projectPolicy,
+          applyState: workspaceRepos.projectPolicyApply,
+          sbx: sbxClient,
+          logger,
+        });
   const projectVm =
     sbxClient === undefined
       ? undefined
       : createProjectVmService({
+          ...(policyEnforcer !== undefined && { policy: policyEnforcer }),
           repo: workspaceRepos.projectVm,
           projects: repos.projects,
           sbx: sbxClient,
@@ -387,6 +400,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     requestPoll,
     isManagedPath: (cwd) => controlService.isManagedPath(cwd),
     managedProviders: () => controlService.providerAvailability(),
+    // A folder change waits for runs and checks, like removal does (ADR-0036); they work in
+    // worktrees of the repository at the old folder. Closures: `checks` and `assistant` come later.
+    rootChangeBlocker: (projectId) =>
+      controlService.activeRuns(projectId).length > 0
+        ? 'active-runs'
+        : checks.projectBusy(projectId)
+          ? 'checks-running'
+          : undefined,
+    onRootChanged: (projectId) => {
+      // Builds and an open chat still read the old folder; both are dropped (a chat ends, as in removal).
+      codeMap.forget(projectId);
+      try {
+        assistant.end(projectId);
+      } catch (error) {
+        // No open chat is the usual case (404); anything else is logged, never blocking.
+        if (!(error instanceof HttpError && error.status === 404)) {
+          logger.log('warn', 'assistant not ended after a folder change', errorFields(error));
+        }
+      }
+    },
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
   // ADR-0041: one Docker client for the runner and the harness status.
@@ -547,6 +580,22 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
   });
 
+  // ADR-0043 §7 (proposed): the saved policy, and its apply to a project VM (an enforcer only where
+  // the VM service is: demo mode stores the policy and has no VM to hold to it).
+  const projectPolicy = createProjectPolicyService({
+    repo: workspaceRepos.projectPolicy,
+    applyState: workspaceRepos.projectPolicyApply,
+    projectExists: (projectId) => repos.projects.getById(projectId) !== undefined,
+    hasVm: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+    runActive: (projectId) => controlService.vmInUse(projectId) || assistant.vmInUse(projectId),
+    ...(policyEnforcer !== undefined && { globalMode: () => policyEnforcer.mode() }),
+    ...(projectVm !== undefined && {
+      applyNow: (projectId) => projectVm.applyPolicy(projectId),
+      serialize: (_projectId, run) => projectVm.underLock(run),
+    }),
+    logger,
+  });
+
   const app = createApp({
     config,
     logger,
@@ -572,6 +621,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
     ...(projectLead !== undefined && { projectLead }),
+    projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();

@@ -1,8 +1,15 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import {
   ProjectVmArgvError,
+  parseSbxAllowOutput,
   parseSbxList,
+  parseSbxPolicyRules,
+  type SbxAllowAnswer,
+  type SbxPolicyRule,
   type SbxSandbox,
+  sbxPolicyAllowArgv,
+  sbxPolicyListArgv,
+  sbxPolicyRemoveArgv,
   sbxCreateArgv,
   sbxListArgv,
   sbxRemoveArgv,
@@ -39,12 +46,23 @@ export const SBX_NO_ANSWER = 'Docker Sandboxes did not answer in time.';
 export const SBX_NOT_WORKING = 'Docker Sandboxes is installed but not working.';
 
 const MAX_STDOUT_BYTES = 64 * 1024;
+/** A VM's rule list has one entry per allowlist host (up to 100), each a few hundred bytes. */
+const MAX_POLICY_STDOUT_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_CREATE_TIMEOUT_MS = 600_000;
 // The `vX.Y.Z` token of `sbx version`, with an optional pre-release suffix.
 const VERSION_TOKEN = /\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?![0-9A-Za-z.])/;
 
-type Command = 'version' | 'ls' | 'create' | 'start' | 'stop' | 'rm';
+type Command =
+  | 'version'
+  | 'ls'
+  | 'create'
+  | 'start'
+  | 'stop'
+  | 'rm'
+  | 'policy-ls'
+  | 'policy-allow'
+  | 'policy-rm';
 
 interface SbxRun {
   code: number | null;
@@ -64,7 +82,11 @@ export function createSbxClient(deps: SbxClientDeps = {}): SbxClient {
   const logger = deps.logger ?? silentLogger;
   const posix = process.platform !== 'win32';
 
-  function runSbx(args: readonly string[], limitMs: number): Promise<SbxRun> {
+  function runSbx(
+    args: readonly string[],
+    limitMs: number,
+    maxBytes = MAX_STDOUT_BYTES,
+  ): Promise<SbxRun> {
     let child: ChildProcess;
     try {
       child = spawn('sbx', [...args], {
@@ -111,11 +133,11 @@ export function createSbxClient(deps: SbxClientDeps = {}): SbxClient {
         finish(null);
       }, limitMs);
       child.stdout?.on('data', (chunk: Buffer) => {
-        const room = MAX_STDOUT_BYTES - size;
+        const room = maxBytes - size;
         if (chunk.length > room) {
           truncated = true;
           if (room > 0) chunks.push(chunk.subarray(0, room));
-          size = MAX_STDOUT_BYTES;
+          size = maxBytes;
           return;
         }
         chunks.push(chunk);
@@ -223,10 +245,61 @@ export function createSbxClient(deps: SbxClientDeps = {}): SbxClient {
     return { ok: true, version };
   }
 
+  /** The rules `sbx policy ls [<vm>]` prints; cut-short or misshapen output is never parsed. */
+  async function policyRules(name?: string): Promise<SbxResult<SbxPolicyRule[]>> {
+    const args = argvOf('policy-ls', () => sbxPolicyListArgv(name));
+    if (args === null) return { ok: false, failure: 'exit' };
+    const run = await runSbx(args, timeoutMs, MAX_POLICY_STDOUT_BYTES);
+    const failure = failureOf(run);
+    if (failure !== null) {
+      logger.log('warn', 'sbx.command_failed', {
+        command: 'policy-ls',
+        failure,
+        exitCode: run.code,
+      });
+      return { ok: false, failure };
+    }
+    const rules = run.truncated ? null : parseSbxPolicyRules(run.stdout);
+    if (rules === null) {
+      logger.log('warn', 'sbx.command_failed', { command: 'policy-ls', failure: 'bad-output' });
+      return { ok: false, failure: 'bad-output' };
+    }
+    return { ok: true, value: rules };
+  }
+
+  async function policyAllow(name: string, host: string): Promise<SbxResult<SbxAllowAnswer>> {
+    const args = argvOf('policy-allow', () => sbxPolicyAllowArgv(name, host));
+    if (args === null) return { ok: false, failure: 'exit' };
+    const run = await runSbx(args, timeoutMs);
+    const failure = failureOf(run);
+    if (failure !== null) {
+      logger.log('warn', 'sbx.command_failed', {
+        command: 'policy-allow',
+        failure,
+        exitCode: run.code,
+      });
+      return { ok: false, failure };
+    }
+    // Success is told by what sbx printed: a rule's id, or that another rule already covers it.
+    const answer = run.truncated ? null : parseSbxAllowOutput(run.stdout);
+    if (answer === null) {
+      logger.log('warn', 'sbx.command_failed', { command: 'policy-allow', failure: 'bad-output' });
+      return { ok: false, failure: 'bad-output' };
+    }
+    return { ok: true, value: answer };
+  }
+
   return {
     available,
 
     list,
+
+    policyRules,
+
+    policyAllow,
+
+    policyRemove: (name, ruleId) =>
+      runChecked('policy-rm', () => sbxPolicyRemoveArgv(name, ruleId), timeoutMs),
 
     create: (input) => runChecked('create', () => sbxCreateArgv(input), createTimeoutMs),
 

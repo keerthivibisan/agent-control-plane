@@ -170,6 +170,22 @@ export const VM_TREE_GIT_ENV: Readonly<Record<string, string>> = {
   GIT_ATTR_NOSYSTEM: '1',
 };
 
+/**
+ * ADR-0043: the one read-only git environment of every call the broker makes, and of the manager
+ * calls it reaches (`WorkspaceManager.inspect`): nothing is fetched for a missing object of a
+ * partial clone (`GIT_NO_LAZY_FETCH`, git 2.44 and later) and no transport may start, whatever
+ * `protocol.<name>.allow` says (`GIT_ALLOW_PROTOCOL` empty, which names no protocol; git before
+ * 2.44 has no `GIT_NO_LAZY_FETCH`, and this is what stops its lazy fetch).
+ */
+export const READ_ONLY_GIT_ENV: Readonly<Record<string, string>> = {
+  ...VM_TREE_GIT_ENV,
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_ALLOW_PROTOCOL: '',
+};
+
+/** The `-c` part of the read-only environment, for the same calls. */
+export const READ_ONLY_GIT_CONFIG: readonly string[] = ['-c', 'protocol.allow=never'];
+
 /** True when `path` is `root` or inside it (absolute paths, compared as text). */
 export function isInsideRoot(path: string, root: string): boolean {
   const p = resolve(path);

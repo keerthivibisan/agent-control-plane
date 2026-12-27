@@ -60,6 +60,7 @@ import {
   MAX_PAGE_SIZE,
   withTransaction,
   type AcpDatabase,
+  type AgentRunsIn,
   type Repositories,
   type WorkspaceRow,
 } from '@acp/db';
@@ -2422,6 +2423,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return { ok: false, reason: "The project's VM could not be prepared." };
     }
     if (!result.ok) return result;
+    // ADR-0043 §7: the policy hash the run's first agent started under, only when the VM's rules
+    // matched the policy (a policy that was not enforced has no hash). A failure to record it
+    // never stops the agent.
+    if (typeof result.policySha256 === 'string') {
+      try {
+        store.repos.runs.setPolicySha256(live.state.run.id, result.policySha256);
+      } catch (error) {
+        logger.log('warn', 'run policy hash not recorded', {
+          runId: live.state.run.id,
+          ...errorFields(error),
+        });
+      }
+    }
     // Registered as held before the start's lease on the VM ends: the VM is never unprotected.
     vms.set(agentRunId, { vm: result.vm, projectId, runId: live.state.run.id });
     result.release();
@@ -3015,6 +3029,21 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     return denyReadList;
   }
 
+  /**
+   * ADR-0043: where the agent started, kept for the owner's page (`AgentRunDto.runsIn`). Written
+   * on the managed `started` event, not when `adapter.start` returns a handle: a launch that
+   * fails before the agent starts (the gateway, the spawn) stays unrecorded. A failed
+   * write is counted and logged; the agent is not stopped for it.
+   */
+  function recordPlacement(agentRunId: string, runsIn: AgentRunsIn): void {
+    try {
+      store.repos.agentRuns.setRunsIn(agentRunId, runsIn);
+    } catch (error) {
+      countDiagnostic('runs-in-unrecorded');
+      logger.log('warn', 'agent placement not recorded', { agentRunId, ...errorFields(error) });
+    }
+  }
+
   function launchOn(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
     const runId = live.state.run.id;
     const { agentRunId, kind, setup } = input;
@@ -3207,6 +3236,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     try {
       for await (const event of handle.events) {
         if (closed) break;
+        // ADR-0043: the agent has really started (a returned handle may still fail before this).
+        if (event.type === 'started') recordPlacement(agentRunId, usage.inVm ? 'vm' : 'host');
         record(event);
         const result = apply(live, (s, c) => agentEvent(s, agentRunId, event, c));
         if (!result.ok) {
@@ -3553,10 +3584,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function agentDto(live: LiveRun, agentRunId: string): AgentRunDto {
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     if (agent === undefined) throw notFound(`Agent ${agentRunId} not found`);
+    const stored = store.repos.agentRuns.getById(agentRunId);
     return toAgentDto(
       agent,
-      store.repos.agentRuns.getById(agentRunId)?.sessionId ?? null,
+      stored?.sessionId ?? null,
       store.repos.workspaces.getByAgentRun(agentRunId),
+      stored?.runsIn ?? null,
     );
   }
 
