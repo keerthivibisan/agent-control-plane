@@ -24,6 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scenario tests.
 - **Workflow canvas** labels never cover each other, and a link leaving a block never runs over
   one arriving at the same spot.
+- **Attach files in the New ticket dialog**: a browse and drag-and-drop control. The files are
+  uploaded to the ticket after it is created; the allowed types and limits are unchanged
+  (ADR-0026).
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
