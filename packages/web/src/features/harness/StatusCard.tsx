@@ -59,8 +59,9 @@ function ReadAt({
 
 /**
  * "Checks and setup: Host / Docker (image)" and "Agents: Host / Project VM". Checks never run in
- * the project VM (ADR-0043): they run on the host or in Docker (ADR-0041). A server before ADR-0041
- * sends no `execution`: its checks run on the host.
+ * the project VM (ADR-0043): they run on the host or in Docker (ADR-0041). The server leaves out
+ * `execution` when it cannot read the setting (and then refuses checks), so a missing one says
+ * nothing about checks rather than guessing Host.
  */
 function WhereItRuns({
   execution,
@@ -77,22 +78,24 @@ function WhereItRuns({
       aria-label={W.title}
       className="flex flex-wrap gap-x-8 gap-y-2 text-caption"
     >
-      <div className="flex items-center gap-2">
-        <dt className="text-dim">{W.checks}</dt>
-        <dd className="flex flex-wrap items-center gap-1.5" data-testid="where-checks">
-          <Pill tone={docker === null ? 'neutral' : 'accent'}>
-            {docker === null ? W.host : W.docker}
-          </Pill>
-          <InfoTip
-            tip={docker === null ? W.hostTip : W.dockerTip}
-            label={docker === null ? W.host : W.docker}
-          />
-          {docker !== null ? <span className="font-mono text-dim">{docker.image}</span> : null}
-          {docker !== null && !docker.ready && docker.problem !== undefined ? (
-            <span className="text-warning">{W.notReady(docker.problem)}</span>
-          ) : null}
-        </dd>
-      </div>
+      {execution !== undefined ? (
+        <div className="flex items-center gap-2">
+          <dt className="text-dim">{W.checks}</dt>
+          <dd className="flex flex-wrap items-center gap-1.5" data-testid="where-checks">
+            <Pill tone={docker === null ? 'neutral' : 'accent'}>
+              {docker === null ? W.host : W.docker}
+            </Pill>
+            <InfoTip
+              tip={docker === null ? W.hostTip : W.dockerTip}
+              label={docker === null ? W.host : W.docker}
+            />
+            {docker !== null ? <span className="font-mono text-dim">{docker.image}</span> : null}
+            {docker !== null && !docker.ready && docker.problem !== undefined ? (
+              <span className="text-warning">{W.notReady(docker.problem)}</span>
+            ) : null}
+          </dd>
+        </div>
+      ) : null}
       {agents !== undefined ? (
         <div className="flex items-center gap-2">
           <dt className="text-dim">{W.agents}</dt>
@@ -266,7 +269,9 @@ export function StatusCard({
             </div>
           </div>
         ) : null}
-        <WhereItRuns execution={harness.execution} agents={agentsRunIn} />
+        {harness.execution !== undefined || agentsRunIn !== undefined ? (
+          <WhereItRuns execution={harness.execution} agents={agentsRunIn} />
+        ) : null}
         <ActionError error={build.error} message={B.failed} />
         {ticket !== null ? (
           <HarnessTicket

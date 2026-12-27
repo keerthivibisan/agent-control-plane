@@ -3,6 +3,7 @@ import { Button } from '../../components/Button';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import {
+  type ApiError,
   boardPaths,
   boardSchemas,
   createHarnessTicket,
@@ -37,6 +38,20 @@ const C = HARNESS_PAGE_COPY;
 const HB = HARNESS_BLOCKS_COPY.harness;
 
 /**
+ * Where the agents run, from the VM query. An error wins over cached data: a failed refetch says
+ * nothing (not the last answer as if it were current), except a 404, which means a server without
+ * VM routes, whose agents run on the host.
+ */
+export function agentsRunInOf(vm: {
+  data: Parameters<typeof hasVm>[0] | undefined;
+  error: ApiError | null;
+}): AgentsRunIn | undefined {
+  if (vm.error !== null) return isVmUnavailable(vm.error) ? 'host' : undefined;
+  if (vm.data === undefined) return undefined;
+  return hasVm(vm.data) ? 'vm' : 'host';
+}
+
+/**
  * `#/p/:projectId/harness` (docs/history/redesign/README.md §4.4): does the project have a harness,
  * and does it pass? The status from `GET /projects/:id/harness` (read fresh from the project
  * folder), the checks it lists, "Run checks now" on the main branch with every stored run, the
@@ -56,16 +71,10 @@ export function HarnessPage({ projectId, now }: { projectId: string; now?: () =>
   );
   const runs = useMainCheckRuns(projectId);
   // Where the agents run: in the project's VM when it has one. A server without VM routes (404)
-  // runs them on the host; while the answer is not known the card says nothing about agents.
+  // runs them on the host. While the answer is not known, or the last read failed (even with an
+  // older answer cached), the card says nothing about agents.
   const vm = useApiQuery(projectVmPaths.vm(projectId), projectVmSchemas.vm);
-  const agentsRunIn: AgentsRunIn | undefined =
-    vm.data !== undefined
-      ? hasVm(vm.data)
-        ? 'vm'
-        : 'host'
-      : isVmUnavailable(vm.error)
-        ? 'host'
-        : undefined;
+  const agentsRunIn = agentsRunInOf(vm);
   const setup = useApiQuery(projectSetupPaths.setup(projectId), projectSetupSchemas.setup).data;
   const graph = useApiQuery(workflowGraphPaths.graph(projectId), workflowGraphSchemas.graph).data
     ?.graph;

@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../../src/app/App';
-import { HarnessPage } from '../../src/features/harness/HarnessPage';
-import { createApiClient } from '../../src/lib/api';
+import { agentsRunInOf, HarnessPage } from '../../src/features/harness/HarnessPage';
+import { ApiError, createApiClient } from '../../src/lib/api';
 import { QueryStore } from '../../src/lib/query-store';
 import { board, card, CSRF, webProject } from '../fixtures/board';
 import type { CheckRunDto } from '@acp/core/api';
@@ -298,19 +298,25 @@ describe('Harness page: where things run', () => {
   };
 
   it('a host project with no VM: checks and agents run on the host', async () => {
-    renderPage({ [HARNESS]: harness('ready'), [VM]: noVm() });
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }), [VM]: noVm() });
     await waitFor(async () => expect((await where()).agents).toBe('Host'));
     expect((await where()).checks).toBe('Host');
   });
 
-  it('a server before the VM routes (404) and before Docker (no execution) says Host for both', async () => {
-    renderPage({ [HARNESS]: harness('ready') });
+  it('a server without VM routes (404) runs agents on the host', async () => {
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }) });
     await waitFor(async () => expect((await where()).agents).toBe('Host'));
     expect((await where()).checks).toBe('Host');
+  });
+
+  it('says nothing about checks when the server sends no execution (it could not read it)', async () => {
+    renderPage({ [HARNESS]: harness('ready'), [VM]: vm() });
+    await waitFor(async () => expect((await where()).agents).toBe('Project VM'));
+    expect((await where()).checks).toBeNull();
   });
 
   it('a project with a VM: agents run in the Project VM, checks stay on the host', async () => {
-    renderPage({ [HARNESS]: harness('ready'), [VM]: vm() });
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }), [VM]: vm() });
     await waitFor(async () => expect((await where()).agents).toBe('Project VM'));
     expect((await where()).checks).toBe('Host');
     const tip = tipOf(await screen.findByTestId('where-agents'), 'Project VM');
@@ -338,7 +344,7 @@ describe('Harness page: where things run', () => {
 
   it('says nothing about the agents when the VM cannot be read (not a guess of Host)', async () => {
     const s = renderPage({
-      [HARNESS]: harness('ready'),
+      [HARNESS]: harness('ready', { execution: { backend: 'host' } }),
       [VM]: () => jsonResponse(500, { error: { code: 'x', message: 'x', requestId: 'r' } }),
     });
     const status = await screen.findByTestId('harness-status');
@@ -375,5 +381,27 @@ describe('⌘K "Run checks"', () => {
       s.calls.filter((c) => c.method === 'POST' && c.path === `${BASE}/harness/checks`),
     ).toHaveLength(1);
     expect(within(latest).getByTestId('run-summary').textContent).toBe('1 of 2 checks passed');
+  });
+});
+
+describe('agentsRunInOf', () => {
+  const err = (status: number) =>
+    new ApiError({ kind: 'http', path: '/api/projects/p/vm', message: 'x', status });
+  const withVm = { memoryMiB: 4096, createdAt: '2026-12-27T10:00:00.000Z' };
+  const noVmData = { memoryMiB: null, createdAt: null };
+
+  it('a failed refetch hides the cached answer instead of showing it as current', () => {
+    expect(agentsRunInOf({ data: withVm, error: err(500) })).toBeUndefined();
+    expect(agentsRunInOf({ data: noVmData, error: err(500) })).toBeUndefined();
+  });
+
+  it('a 404 means a server without VM routes, so Host, even with stale data', () => {
+    expect(agentsRunInOf({ data: withVm, error: err(404) })).toBe('host');
+  });
+
+  it('answers from data only when the last read succeeded', () => {
+    expect(agentsRunInOf({ data: withVm, error: null })).toBe('vm');
+    expect(agentsRunInOf({ data: noVmData, error: null })).toBe('host');
+    expect(agentsRunInOf({ data: undefined, error: null })).toBeUndefined();
   });
 });
