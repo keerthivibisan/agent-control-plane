@@ -31,6 +31,52 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Attach files in the New ticket dialog**: a browse and drag-and-drop control. The files are
   uploaded to the ticket after it is created; the allowed types and limits are unchanged
   (ADR-0026).
+- **Git broker for agents in a project VM, host side** (ADR-0043, proposed). Contracts in
+  `@acp/core` and a read-only service in the server answer status, diff, log and show for an
+  agent's workspace and ticket from the host's own records, with bounded output, no change to the
+  repository and no program a tree or the repository's configuration names (a tree that names any
+  filter is refused; no signature verifier or lazy fetch runs). It is not exposed to agents yet, so nothing changes for
+  a run today.
+- **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
+  the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
+  (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
+  first and says the project and its repository stay). A refused action says why in plain words
+  (another project's agents are using the running VM; this project has agents running; another VM
+  action is running), and the card follows a create while it runs. The same card edits the VM's
+  network allowlist (add and remove hosts, each checked before it is added, with the apply state
+  and the short SHA); the editor appears when the server has the policy routes and is hidden
+  otherwise. It says the VM can reach only the listed hosts only while the policy is applied, and
+  says plainly when the list is saved but not enforced. A save sends the revision it started from,
+  and a change made elsewhere never overwrites a draft with unsaved edits. In a run, an agent that
+  runs in the VM carries a small "VM" badge, and an agent now says where it started (`runsIn`:
+  `host` or `vm`, recorded when the agent's `started` event arrives, left out when it never
+  started), kept in the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
+  first.
+- **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
+  proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
+  SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
+  change can only tighten it. **Enforcement needs a step only the owner can take**: `sbx policy
+reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is
+  deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
+  after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
+  refuses an agent start with "The project's network policy could not be applied: …" when that
+  fails, and in every other uncertain case (an `sbx` error or timeout, an unreadable or
+  unrecognised rule list, a rule addition with no known outcome, an unexpected exception). Only
+  when the rules positively show a global allow (such as the "balanced" preset) nothing is
+  applied, the state is `unenforced`, the page says what to run, and agents still start. A rule
+  addition is journalled before `sbx` is called (database migration 0022) so a lost answer never
+  loses a rule, and a rule that was on the VM before the call or cannot be told apart from a new
+  one is never adopted or removed (the apply fails until the owner saves the policy again); the
+  agent's launch is checked again under the gateway's launch lock against the policy it was
+  prepared under (the saved hash, in both modes), with the global policy and the VM's rules read
+  again, so a `PUT`, a failed apply or a switched global policy in between refuses it, and a
+  stop that came during the check starts nothing. A policy save is serialised with launch
+  authorization, and a host that `sbx` reports as already covered by another rule is never
+  adopted or deleted. A run records
+  `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
+  decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
+  `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the
+  stored policy, so two editors cannot overwrite each other.
 - **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
   (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
   that cannot run, review rework, a merge conflict) comes with a failure context naming the likely

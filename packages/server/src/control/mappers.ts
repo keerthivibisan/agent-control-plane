@@ -6,7 +6,13 @@ import type {
   RunFollowUpDto,
   RunSummaryDto,
 } from '@acp/core/api';
-import type { OrchestratorMessageRow, RunListItem, StoredAgentRun, WorkspaceRow } from '@acp/db';
+import type {
+  AgentRunsIn,
+  OrchestratorMessageRow,
+  RunListItem,
+  StoredAgentRun,
+  WorkspaceRow,
+} from '@acp/db';
 import type { EngineAgent, EngineApproval, RunState } from '@acp/orchestrator';
 import { hasReviewableChange } from './roles.js';
 
@@ -51,6 +57,8 @@ export function toAgentDto(
   agent: EngineAgent,
   sessionId: string | null,
   workspace: WorkspaceRow | undefined,
+  /** ADR-0043: where the agent started (`agent_runs.runs_in`); null when it never started. */
+  runsIn: AgentRunsIn | null = null,
 ): AgentRunDto {
   return {
     id: agent.id,
@@ -70,6 +78,8 @@ export function toAgentDto(
     branch: workspace?.branch ?? null,
     provider: agent.provider,
     ...(agent.toolCounts !== undefined && { toolCounts: agent.toolCounts }),
+    // Absent, not 'host', for an agent that never started and for agents stored before 0020.
+    ...(runsIn !== null && { runsIn }),
     createdAt: agent.createdAt,
     endedAt: agent.endedAt,
   };
@@ -130,6 +140,7 @@ export function followUpMessageIds(
 
 export function toRunDetail(state: RunState, extras: DetailExtras): RunDetailDto {
   const sessions = new Map(extras.stored.map((a) => [a.id, a.sessionId]));
+  const placements = new Map(extras.stored.map((a) => [a.id, a.runsIn]));
   const workspaces = new Map(extras.workspaces.map((w) => [w.agentRunId, w]));
   const lead = state.agents.find((a) => a.kind === 'lead');
   const followUps = followUpMessageIds(extras.messages, lead?.endedAt ?? null);
@@ -137,7 +148,7 @@ export function toRunDetail(state: RunState, extras: DetailExtras): RunDetailDto
     ...summaryOf(state),
     budget: { ...state.run.budget },
     agents: state.agents.map((a) =>
-      toAgentDto(a, sessions.get(a.id) ?? null, workspaces.get(a.id)),
+      toAgentDto(a, sessions.get(a.id) ?? null, workspaces.get(a.id), placements.get(a.id) ?? null),
     ),
     approvals: state.approvals.map(toApprovalDto),
     messages: extras.messages.map((m) => toChatMessageDto(m, followUps.has(m.id))),

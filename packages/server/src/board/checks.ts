@@ -3,6 +3,7 @@ import {
   isPathInside,
   type CheckRun,
   type HarnessCheck,
+  type HarnessManifest,
   type Project,
   type SetupRun,
   type WorkflowProgram,
@@ -33,8 +34,10 @@ import {
   type CheckSpec,
   type MainChecks,
 } from '../harness/index.js';
+import { rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { errorFields, type Logger } from '../logger.js';
-import type { WorkspaceManager } from '../workspace/index.js';
+import { assertNoLinkAbove, type WorkspaceManager } from '../workspace/index.js';
 import { harnessError } from './errors.js';
 import type { ProjectHarness } from './harness.js';
 
@@ -180,13 +183,19 @@ export interface CheckServiceDeps {
   /** ADR-0021: check results stored with their commit. */
   reviewLoop: Pick<ReviewLoopRepositories, 'checkCommits'>;
   /** ADR-0021: temporary detached checkouts of the ticket branch tip. */
-  checkouts: Pick<WorkspaceManager, 'checkoutCommit' | 'removeCheckout' | 'sealedHead'>;
+  checkouts: Pick<WorkspaceManager, 'checkoutCommit' | 'removeCheckout' | 'sealedHead'> &
+    Partial<Pick<WorkspaceManager, 'vmPlacer'>>;
   control: ControlService;
   runner: CheckRunner;
   mainChecks: MainChecks;
   harness: ProjectHarness;
   publish: (notice: StreamNoticeDto) => void;
   logger: Logger;
+  /**
+   * ADR-0043: the project has a VM (its agents' folders are writable from the VM). Absent: no
+   * project has one.
+   */
+  usesVm?: (projectId: string) => boolean;
 }
 
 /** A full commit id, as git prints it. */
@@ -238,6 +247,14 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
         ...errorFields(error),
       });
     }
+  }
+
+  /**
+   * ADR-0043: the project has a VM. Its agents' folders are writable from the VM at any moment,
+   * so no setup step or check ever runs in one: they run in a host-only checkout of the commit.
+   */
+  function usesVm(projectId: string): boolean {
+    return deps.usesVm?.(projectId) === true;
   }
 
   /** ADR-0027 §2: the owner's switch for network setup steps (off when never set). */
@@ -309,6 +326,18 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
     }
     const project = deps.repos.projects.getById(state.run.projectId);
     if (project === undefined) throw notFound(`Project ${state.run.projectId} not found`);
+    if (usesVm(project.id)) {
+      // ADR-0043: checked on its sealed commit, in a host-only checkout, never in the worktree.
+      const sealed = await deps.checkouts.sealedHead(ws);
+      if (sealed === null) {
+        throw new HttpError(
+          409,
+          'not_sealed',
+          'This change has edits that are not sealed; in a project with a VM, checks run on sealed commits only',
+        );
+      }
+      return runOnCommit(runId, agentRunId, sealed);
+    }
     running.add(agentRunId);
     enter(project.id);
     try {
@@ -377,7 +406,9 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
     let checkout: Awaited<ReturnType<typeof deps.checkouts.checkoutCommit>> | undefined;
     try {
       let root: string;
-      if (agentRunId === null) {
+      // ADR-0043: in a VM project a helper's commit is checked in a host-only checkout of it too
+      // (the worktree can be changed from the VM between the seal and the checks).
+      if (agentRunId === null || usesVm(project.id)) {
         checkout = await deps.checkouts.checkoutCommit(project.rootPath, runId, commit);
         root = checkout.cwd;
       } else {
@@ -431,8 +462,8 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
         publish(project.id, runId);
       };
       const signal = controllerFor(runId).signal;
-      // ADR-0027 §1: a fresh checkout (the ticket branch tip) is set up before its checks; an
-      // agent's worktree was set up when the agent started.
+      // ADR-0027 §1: a fresh checkout (the ticket branch tip, or a VM project's helper commit) is
+      // set up before its checks; an agent's own worktree was set up when the agent started.
       if (checkout !== undefined) {
         const failed = await setupIn(project, checkout.cwd, runId, null, commit, signal);
         if (failed !== null) {
@@ -527,6 +558,87 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
    * Runs the project's setup steps in `root`, storing each; null when they all passed (or there
    * are none), else the first step that did not.
    */
+  /**
+   * ADR-0043: a VM project's worktree setup. The steps run in a host-only checkout of the
+   * worktree's commit (the worktree itself can be changed from the VM while they run), and each
+   * declared output they made is then copied into the worktree from inside the VM (`VmPlacer.place`,
+   * ADR-0043 §6: one tar stream per output, extracted by the VM into a new folder). Returns the failed step, null, or the app's own sentence for a refusal.
+   */
+  async function setupForVm(
+    project: Project,
+    input: WorktreeSetupInput,
+    manifest: HarnessManifest,
+  ): Promise<SetupRun | null | string> {
+    if ((manifest.setup ?? []).length === 0) return null;
+    const placer = await deps.checkouts.vmPlacer?.(project.id);
+    if (input.commit === null || placer === undefined) {
+      return 'The project setup could not run outside the VM folder.';
+    }
+    const snapshot = await deps.checkouts.checkoutCommit(
+      project.rootPath,
+      input.runId,
+      input.commit,
+    );
+    try {
+      const failed = await setupIn(
+        project,
+        snapshot.cwd,
+        input.runId,
+        input.agentRunId,
+        input.commit,
+        controllerFor(input.runId).signal,
+      );
+      if (failed !== null) return failed;
+      const outputs = new Set(
+        (manifest.setup ?? [])
+          .flatMap((step) => step.outputs ?? [])
+          .map((o) => o.split('/').filter((seg) => seg !== '' && seg !== '.'))
+          .filter((segs) => segs.length > 0)
+          .map((segs) => segs.join('/')),
+      );
+      for (const output of outputs) {
+        const segments = output.split('/');
+        if (segments.includes('..')) return 'A setup output could not be put in the copy.';
+        const made = join(snapshot.cwd, ...segments);
+        let above: 'ok' | 'missing';
+        try {
+          // The commit can hold a link where an output's folder should be: the move would then
+          // take a host file from wherever it points into the VM (ADR-0043 §6).
+          above = await assertNoLinkAbove(snapshot.cwd, output);
+        } catch {
+          return 'A setup output could not be put in the copy.';
+        }
+        if (above === 'missing') continue; // The steps did not make this output.
+        const stage = await placer.stage();
+        const last = segments.at(-1) ?? output;
+        const staged = join(stage, last);
+        try {
+          // Both host-only: the output leaves the snapshot for a stage folder.
+          await rename(made, staged);
+        } catch {
+          await rm(stage, { recursive: true, force: true });
+          continue; // The steps did not make this output.
+        }
+        let parent = input.cwd;
+        try {
+          for (const seg of segments.slice(0, -1)) parent = await placer.childDir(parent, seg);
+          await placer.place(staged, parent, last);
+        } catch (error) {
+          logger.log('warn', 'setup output not placed', {
+            runId: input.runId,
+            ...errorFields(error),
+          });
+          return 'A setup output could not be put in the copy.';
+        }
+      }
+      return null;
+    } finally {
+      await deps.checkouts.removeCheckout(snapshot).catch((error: unknown) => {
+        logger.log('warn', 'setup snapshot not removed', errorFields(error));
+      });
+    }
+  }
+
   async function setupIn(
     project: Project,
     root: string,
@@ -579,14 +691,20 @@ export function createCheckService(deps: CheckServiceDeps): CheckService {
       enter(project.id);
       let failed: Awaited<ReturnType<typeof setupIn>>;
       try {
-        failed = await setupIn(
-          project,
-          input.cwd,
-          input.runId,
-          input.agentRunId,
-          input.commit,
-          controllerFor(input.runId).signal,
-        );
+        if (usesVm(project.id)) {
+          const placed = await setupForVm(project, input, manifest);
+          if (typeof placed === 'string') return { ok: false, reason: placed };
+          failed = placed;
+        } else {
+          failed = await setupIn(
+            project,
+            input.cwd,
+            input.runId,
+            input.agentRunId,
+            input.commit,
+            controllerFor(input.runId).signal,
+          );
+        }
       } finally {
         leave(project.id);
       }

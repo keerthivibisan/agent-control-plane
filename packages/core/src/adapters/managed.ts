@@ -140,6 +140,29 @@ export interface ManagedAgentSpec {
    * keeps using `fullAuto.denyRead` and `sandbox.denyRead` as before.
    */
   denyRead?: readonly string[];
+  /**
+   * ADR-0043 (proposed): the agent runs inside its project's VM, for every role (follow-ups
+   * included). The adapter starts the provider's CLI there through the VM spawner it was created
+   * with, never on the host. There is no operating-system sandbox inside the VM, and never
+   * `bypassPermissions`: every tool request still comes back to the host's gate.
+   */
+  vm?: AgentVmSpec;
+}
+
+/** Where an agent runs inside its project's VM (`ManagedAgentSpec.vm`, ADR-0043). */
+export interface AgentVmSpec {
+  /** The project's VM, `acp-p-<projectId>`. */
+  vmName: string;
+  /**
+   * The agent turn's identity in the VM: `<agent run id>-<16 hex>`, new for every turn. It names
+   * the turn's process-group file inside the VM. `configDir` carries the agent run id alone.
+   */
+  agentRunId: string;
+  /**
+   * The agent's own Claude config folder inside the project folder (same path in the VM); its
+   * `CLAUDE_CONFIG_DIR`. It holds only the proxy placeholder credential, never a real token.
+   */
+  configDir: string;
 }
 
 /** The sandbox paths of a Full auto agent (`ManagedAgentSpec.fullAuto`, ADR-0022). */
@@ -168,9 +191,16 @@ export interface FullAutoSpec {
  * - `unsafe-git-location`: the repository's git directory sits where the agent's sandbox can write
  *   (CX-1: Codex's workspace-write sandbox leaves /tmp and $TMPDIR writable), so the agent could
  *   commit or move refs itself, which only the app may do (F-1).
+ * - `vm-unavailable` (ADR-0043): the project runs its agents in a VM, but the VM could not be
+ *   started or the agent's folder prepared, or the provider cannot run there; the agent did not
+ *   run anywhere (never on the host instead).
  */
 export type ManagedFailureCode =
-  'auto-mode-unavailable' | 'sandbox-unavailable' | 'provider-unavailable' | 'unsafe-git-location';
+  | 'auto-mode-unavailable'
+  | 'sandbox-unavailable'
+  | 'provider-unavailable'
+  | 'unsafe-git-location'
+  | 'vm-unavailable';
 
 /** What a reviewer agent reviews (`ManagedAgentSpec.reviewScope`). */
 export type ReviewScope = 'change' | 'final';
@@ -255,6 +285,11 @@ export interface ManagedCapabilities {
   leadTools: boolean;
   /** Follow-up turns resuming a saved session (`ManagedAgentSpec.followUp`). */
   followUp: boolean;
+  /**
+   * ADR-0043: running inside the project's VM (`ManagedAgentSpec.vm`). Absent means no: such an
+   * agent is refused (`vm-unavailable`), never run on the host.
+   */
+  projectVm?: boolean;
 }
 
 export interface ManagedExecutionAdapter {

@@ -373,10 +373,11 @@ project's checkout. Tests: the "Project assistant" section of the
   chat or a server stop). Nothing about the chat reaches the database or the logs: logs carry ids,
   codes and counts only. Usage is recorded as for any managed session.
 
-### Project VMs with Docker Sandboxes (ADR-0043, proposed) [phase 2a: substrate only]
+### Project VMs with Docker Sandboxes (ADR-0043, proposed) [phase 2: substrate and agents wired]
 
-Proposed, not accepted. This is the substrate of one Docker Sandboxes microVM per project; no
-agent runs in it yet.
+Proposed, not accepted. One Docker Sandboxes microVM per project. For a project that has a VM,
+every managed Claude agent runs inside it (see "Agents in the VM" below); a project without a VM
+runs as before.
 
 - **One more process.** The server runs `sbx` (argument arrays from `@acp/core`, `shell: false`,
   its own process group, the filtered environment and a time limit), only on the owner's create,
@@ -392,5 +393,363 @@ agent runs in it yet.
   tools are left alone.
 - **Limits.** One action per project at a time (`vm_busy`); at most one project VM runs at a time;
   a create needs 10 GiB free where the data folder is.
+- **The owner's page and where an agent ran.** Settings has a "Where this project runs" card: the
+  VM's status, Create, Start, Stop and Remove (Remove asks first), and the network allowlist
+  editor (a project policy of version 1; the page hides it when the server has no policy routes).
+  The page only calls the routes above, each mutation with the CSRF token; it never runs anything
+  itself. The editor says the VM can reach only the listed hosts only while the policy's state is
+  `applied`; in any other state (`unenforced`, `failed`, `pending`, `no-vm`) it says the list is
+  saved and not enforced, and why. A save carries the hash the draft is based on
+  (`expectedSha256`); a change from elsewhere never replaces a draft with unsaved edits (the owner
+  chooses Reload or Keep editing), and a refused stale save shows the server's stored policy. An
+  agent's start records where it ran (`agent_runs.runs_in`, `host` or `vm`, written when the
+  managed `started` event arrives, not when the adapter returns its handle; NULL for an agent that
+  never started and for agents stored before migration 0020, which are never read as `host`),
+  and the run page shows a "VM" badge for `vm`. The record is about the launch: it does not change
+  when the VM is removed later. It is a label for the owner, not a guard; the placement itself is
+  decided as described under "Agents in the VM". Stopping a VM from the page ends any agent still
+  working in it (the server does not refuse a stop for running agents; create and remove do).
+- **Agents in the VM.** When a project has a VM record, the lead, planner, researcher, helpers,
+  tester, change and final reviewers, the lead's follow-up turns, rework turns and the project
+  assistant all start through the VM runtime (`sbx exec`, from the host, with an argument array).
+  None of them runs on the host instead. The host still decides every tool request (the
+  permission gate); the app never uses `bypassPermissions`, and the VM replaces the OS sandbox of
+  the host, so those agents get no sandbox paths (Full auto only keeps the auto permission mode).
+  Each agent has its own `CLAUDE_CONFIG_DIR` inside the VM folder.
+- **Where an agent works.** Helpers, testers and reviewers use worktrees and checkouts inside the
+  VM folder. The lead, planner, researcher, follow-up turns and the assistant read a per-agent
+  read checkout, `<vm folder>/read/<agent id>`, of the ticket branch's tip (or the run's base
+  commit; the project's HEAD for the assistant), refreshed before each turn and removed when the
+  agent's turn ends. They never see the owner's checkout. Attachment copies and the skills plugin
+  go under `<vm folder>/runs/<run id>/` and are removed with the run. Agent files and the code map
+  are read by the host and passed to the adapter as text, so no host path is handed to an agent.
+- **Fail closed.** If the VM cannot be made ready (sbx missing, VM stopped and not startable, a
+  folder that is a symbolic link, a provider that cannot run in a VM such as Codex), the agent does
+  not start and nothing runs on the host in its place: the run records `vm-unavailable`, the lead
+  is told not to start more helpers, and the ticket gets a line "<role> did not start: <reason>".
+- **A VM with running agents is never stopped.** Creating or starting another project's VM is
+  refused (`409 vm_in_use`) while the running VM has live agents, an open assistant chat or an
+  agent that is being started; nothing is stopped first. Because only one VM runs at a time, the
+  owner waits or stops those runs. One machine-wide lock covers every switch (the stop of the
+  others and the start) and the agents' check that their VM runs (`ensureRunning`), so an agent
+  never sees a VM as running while another project's switch is about to stop it. An agent start
+  also holds a lease on the VM from that check until the agent is registered as holding it
+  (`prepare` hands the lease to the caller, who ends it); a lease nobody ends stops counting after
+  two minutes and is logged. Creating or removing a project's VM is refused (`409 project_busy`)
+  while its agents run or start, and while a VM is being created its agents are refused instead of
+  running on the host. Just before an agent is launched the control service (and the assistant,
+  with `409 vm_unavailable`) reads the project's VM placement again; if a VM appeared or went
+  meanwhile, the start is refused with "The project's VM changed while the agent was starting.",
+  never run on the host.
+- **One exec gateway: no `sbx exec` can start a VM the app stopped.** `sbx exec` starts a stopped
+  VM, so every `sbx exec` of the app (agent launches, the prepare and stop scripts, the tar
+  streams in and out of the VM folder, removals) goes through one gateway (`vm/vm-exec.ts`). It
+  takes the machine-wide lock of VM switching, asks `sbx ls` for the VM's state under it, and
+  starts nothing unless the VM runs. The lock is held until a short command (a script, a tar
+  stream) ends, and until a launched agent's start script writes its line on stderr (it then runs
+  inside the VM, so its client can no longer start the VM; a client that ends first or says
+  nothing within 30 s is let go, or killed). Host operations on a stopped VM's folder hold the
+  same lock for their whole duration. The only other `sbx exec` is the service's own start of a
+  VM, under the same lock. A test checks that only the gateway and the sbx client spawn `sbx`.
+  Each VM has a generation, bumped before every start, stop, create and removal the app asks for;
+  an agent prepared in one generation is not launched in another (`vm-unavailable`, "The
+  project's VM was stopped or restarted since the agent was prepared; it is prepared again on its
+  next turn."). Every start, stop, create and removal (a forced stop and the start-up reconcile
+  included) runs under the same lock as the gateway, so a forced stop waits for a launch's start
+  line and never stops a VM a pending exec would start again. Code already inside the lock passes
+  the lock's token explicitly; a change with a token whose lock was released throws. A client that
+  ends before its start line is let go, and its exit is replayed to the SDK and to the runtime
+  (Node records it on the child before the event, so a listener that comes later is still told);
+  a client that never started fails the spawn. A stop of an agent turn first cancels that turn's
+  launches still waiting in the gateway (an abort checked under the lock, right before the
+  spawn), and waits for each to be refused or attached, before it answers; a cancelled launch
+  never execs.
+- **Each turn has its own identity in the VM, and "stopped" is proven from the host.** The id that
+  names an agent's process-group file in the VM is `<agent run id>-<16 hex>`, new for every turn
+  (the config folder stays the agent's own, so a resumed session finds its transcript). The next
+  turn of an agent (rework, follow-up) starts only after the previous turn's stop and cleanup have
+  ended, so a late stop or cleanup of one turn cannot touch the next. The agent is root in its VM
+  and can delete or forge its group file, so the stop commands prove little. A stop sends TERM
+  through the gateway, waits the grace period and sends KILL; when the gateway finds the VM not
+  running (asked under the lock) the agent is gone and nothing is started. While the agent's host
+  `sbx exec` client is alive it is the agent: after TERM and KILL, if the client still lives after
+  a further grace period, the whole VM is stopped with `sbx stop` and the reason is kept in the
+  VM's last error. When the client has already ended (a clean exit, or killed by a signal), what
+  the CLI started may still run: the stop counts only when the script, asked once more after the
+  KILL, answers "nothing alive" (exit 10; for a clean exit that answer to the first TERM ends the
+  stop at once, with no wait). A failed or not confirming script, or a VM state sbx cannot give,
+  leaves the stop **not confirmed**. Before the CLI starts, the start script puts it into its own
+  cgroup v2, `/sys/fs/cgroup/acp/<id>`, with `sudo -n`; where cgroup v2 or `sudo` is missing only
+  the process group is used. **The agent has `sudo` in its VM, so this containment and the
+  script's answers are advisory**: a process it moves out of the cgroup and the group, or a
+  root-owned process, survives until the VM is stopped. Nothing on the host depends on it: the
+  snapshot seal and the host-only checks never trust the VM folder or what runs in the VM. The VM
+  runtime keeps **one registry per project** of turns not confirmed stopped, for runs and the
+  assistant alike: the turn's caller keeps its hold on the VM and its read checkout; no agent of
+  that project is prepared (`vm-unavailable`: "An earlier agent of this project did not stop; ACP
+  is stopping the VM."); and the retry is the runtime's alone (every sweep of either service and
+  every refused prepare asks it), running the stop again and then `sbx stop` of the VM. Once the
+  stop is confirmed the holds and the checkout are released. A forced cancellation of a run waits
+  for the same confirmation: its run keeps cancelling and its VM keeps counting as in use. The
+  start-up recovery of an interrupted conflict resolution leaves a resolver's worktree alone in a
+  VM project whose VM was not confirmed stopped, like every other start-up sweep; the next start
+  removes it. Residual risk: a process the agent detached and hid from the script survives the end
+  of its client until the VM is stopped; nothing in the VM folder is trusted by the host because
+  of it.
+- **Nothing in the VM folder is trusted by the host, and the host does not follow paths into it.**
+  An agent in the VM is root and can change, delete, forge or swap for a symbolic link any file
+  under `<dataDir>/projects/<id>/`, at any moment. A path check on the host can always be raced
+  (the agent swaps a level for a link, the host acts, the agent swaps it back before a post-check),
+  so the host does not try: **while a project's VM may run, the host never follows a path into
+  that project's folder** for a write, rename, removal, git work tree or file read (ADR-0043 §6).
+  Instead it:
+  - **writes inside the VM.** A worktree or checkout (made by git's worktree add in a host-only
+    stage folder, `<dataDir>/vm-staging/<uuid>`), the skills plugin, attachment copies and setup
+    outputs are packed by the host (folders, files, links as links) and streamed into
+    `sbx exec -i <vm> bash -c <place script>`: the VM's `mkdir` makes the new folder (it refuses
+    anything already at the path) and its `tar -x --no-same-owner` fills it. The VM is started
+    for this when stopped, as an agent launch would. The plugin and copies get a new randomly
+    named folder for every agent start; a read checkout keeps `read/<agent id>`. The host never
+    makes a folder there itself.
+  - **removes inside the VM, or with it held stopped.** A discarded worktree, a read, ticket or
+    review checkout and a run folder are removed with `rm -rf` in the VM while it runs (a link
+    there is removed itself and leads nowhere on the host). With the VM confirmed stopped by
+    `sbx ls` and the machine-wide VM lock held (no start can run meanwhile), the host removes it
+    through its trash (`<dataDir>/vm-trash/<uuid>`, one checked `rename`, then removed there).
+    Registrations are pruned through the owner's repository; git never removes such a tree.
+  - **runs git on a host-only copy of a VM tree.** Seal, status, changes and integrate work on a
+    snapshot: `sbx exec <vm> tar -c --format=pax --one-file-system` of the tree, without `.git`
+    (any level), the attachment copies, the declared setup outputs and `node_modules`, `.venv` and
+    `__pycache__` unless the tree's HEAD tracks one, read by a strict extractor into
+    `<dataDir>/vm-snapshots/<uuid>`: only folders, regular files and links (stored as links,
+    never followed); no absolute path, no `..`, no hard link, device or FIFO; nothing written
+    through an earlier link; at most 2 GiB of files and 200 000 entries (`VM_SNAPSHOT_LIMITS`),
+    otherwise the seal is refused with a sentence. Git then runs with `--git-dir` (the worktree's
+    git folder in the owner's repository, found from its `worktrees/*/gitdir` files, never from
+    the tree's `.git`) and `--work-tree=<the copy>`, its working folder the copy, with hooks and
+    fsmonitor off, no system config or attributes, no owner attributes file and no submodules. A
+    seal is refused when the tree's `.gitattributes` names a filter the owner does not configure.
+    A merge made in the copy (integrate, a moved base) is written back into the tree from inside
+    the VM: the files it changed are removed and re-extracted, the ones it deleted removed. A
+    resolver's merge (ADR-0030) is made in the stage folder before the tree is placed. The files
+    written back are packed from the copy only after every folder above each of them is checked,
+    with `lstat` from the copy's root, to be a real folder: a copy that holds `dir -> /host/folder`
+    makes the write-back fail instead of reading through the link. A setup output is moved out of
+    its host-only checkout only after the same check. The copy is removed after each operation. With the VM held stopped, the host packs the tree itself, never
+    through a link, after checking every level is a real folder. The git runner refuses any call
+    whose working folder, `--git-dir`, `--work-tree`, `-C` or absolute argument is inside
+    `<dataDir>/projects`. The tree's own `.gitignore` decides what is sealed; it can only leave
+    the agent's own files out.
+  - **answers an agent's git questions from the host (the git broker).** An agent in a VM has no
+    native git with authority; it will get four read-only tools, `git_status`, `git_diff`,
+    `git_log` and `git_show`, and no tool that commits, switches or resets a branch, stages,
+    fetches or pushes. The service exists (`workspace/git-broker.ts`); the tools are **not yet
+    exposed** to agents, so this is the host-side half. What it does:
+    - _Authority comes from host records._ The caller supplies no run, repository, path of a git
+      folder, ref name or git flag. The host resolves a view (a workspace, or the commits of a
+      ticket) for the caller's project, run and agent; a view of another run or project, one not
+      in the caller's allowed list, and an unknown view are all refused the same way
+      (`view_not_found`). A commit id is accepted only if it is a recorded anchor (the run's start,
+      the workspace head, the ticket tip, the target) or `git merge-base --is-ancestor` of one;
+      a commit that does not exist and one no anchor reaches get the same answer
+      (`commit_not_allowed`). Inputs are closed schemas: an extra key is a refusal; paths are
+      literal (no absolute path, `..`, NUL or control character, no leading `:`, no `.git`
+      folder), git runs with `--literal-pathspecs`, and a path always comes after `--`.
+    - _A tree is read from a host-only copy, in a temporary index._ `WorkspaceManager.inspect`
+      takes the same copy a seal uses (the VM's tar, the strict extractor, the same exclusions)
+      under the tree's lock. It never starts a VM and never repairs a tree: a stopped VM
+      (`vm_not_running`), a VM that is not the generation the caller started in (`vm_changed`,
+      checked by the exec gateway under its lock) and a tree marked behind its branch
+      (`tree_out_of_sync`) are refused. Git runs with the tree's trusted `--git-dir` and the copy
+      as `--work-tree`, an index file in a host-only folder (`<dataDir>/git-broker/i-*`) read from
+      the pinned head, and its own object folder in front of the repository's
+      (`GIT_OBJECT_DIRECTORY`, with the repository's as an alternate). The tree's index, refs,
+      objects and config are not changed, which a test checks by hashing every file of the
+      repository's `.git` before and after. The copy and the temporary folder are removed after
+      each read, and at start-up `sweep()` removes what a crash left. One tree read per workspace
+      runs at a time (`busy` for the second). The copy is a sample of a tree an agent can still
+      change, not an atomic snapshot.
+    - _No program the tree or its configuration names runs._ Hooks, fsmonitor, external diff and
+      textconv are off, system config and attributes are off, and the owner's attributes file is
+      empty. A tree whose attributes name any filter is refused (`filter_unsupported`) instead of
+      staged. The words `set`, `unset` and `unspecified`, which `check-attr` prints for "no
+      value", pass only when no configured driver has that name, and the staging call also
+      empties every configured driver's `clean`, `smudge` and `process` command. Signature
+      checks are off on every read (`log.showSignature=false`, `--no-show-signature`), so a
+      configured verifier never runs. A partial clone's missing object is never fetched
+      (one read-only environment for every git call the broker makes, and for the manager calls it
+      reaches in `WorkspaceManager.inspect`: `GIT_NO_LAZY_FETCH=1`, an empty `GIT_ALLOW_PROTOCOL`
+      and `protocol.allow=never`; git before 2.44 has no `GIT_NO_LAZY_FETCH`, and the empty
+      allow list is what stops it, since a `protocol.<name>.allow` setting would beat the `-c`).
+      A harness file that the base commit lists and that cannot be read is an error, not "no
+      setup outputs": the answer is `unavailable`. A forged `.git` is never in the copy, and a link is
+      stored as a link, so what a link points to on the host is never read.
+    - _What the copy leaves out is not a deletion._ A tracked file under a setup output or
+      another folder the copy leaves out stays in the temporary index as it is at the pinned
+      head, so it is neither reported as deleted nor part of a diff; the folder is listed in
+      `exclusions`.
+    - _History and commit diffs need no VM._ `git_log`, `git_show` and the two commit comparisons
+      (`change-vs-ticket`, `ticket-vs-start`) read the repository's objects with a trusted
+      `--git-dir`. A log cursor carries the commit the first page resolved and is checked like any
+      commit.
+    - _Output is bounded and honest._ 32 KiB per patch or file, 50 log entries, 200 files per
+      page; a cut says `truncated`, a binary file has no line counts (`null`, never 0) and no
+      content, and the answer names the commits it resolved, the VM generation, the capture time
+      and what the copy left out. Commit messages beyond the subject are never returned, and author
+      email addresses are not returned.
+    - _Nothing read is stored or logged._ The log gets the operation, the project, run, agent and
+      view ids, an outcome code and a count. Git's stderr, file names, paths and contents never go
+      to a log; a failure that is not a refusal is answered with one fixed sentence.
+    - _Not isolation between agents._ Agents of one project share the VM and are root there, so a
+      view limits what the host will say, not what an agent can read in the VM.
+  - **reads no VM agent's transcripts.** Observation never lists or opens the agents' config
+    folders (`<project folder>/claude/<agent>`). A Claude agent in a VM has its usage recorded from
+    the managed stream, like Codex (`managed` channel, provenance `observed`, one event per
+    observation, the largest output kept per message id; subagent messages count to the agent's
+    session); so does an assistant chat in the VM. The prepare script in the VM refuses a link at
+    `claude` or at the agent's folder; that check runs in the VM and is advisory only, since an
+    agent can put its config anywhere in its own VM, which reaches nothing on the host. The host
+    does not look at the folder after `prepare` either.
+  - **keeps a tree a failed write-back left behind its branch out of use.** When a merge's files
+    (integrate, a moved base) are not written into the agent's tree in the VM, the branch has
+    moved but the tree has not, and a seal would record the merge as reverted. Before git moves
+    HEAD, the tree is marked in `<dataDir>/vm-out-of-sync/` (host-only, written atomically, kept
+    across a restart) with the commit its files are at; the mark is cleared once the VM has the
+    merged files, or when the merge did not move HEAD. So a crash after HEAD moved, or while the
+    files go into the VM, leaves the tree marked, and on start-up the mark is read again. Every
+    later seal, changes, merge or integrate, and every new turn of that agent, first writes the
+    missing files in again: they are checked out of the branch's commit into a fresh host-only
+    folder (with its own index, nothing taken from the agent's tree), sent into the VM, and the
+    files the range removed are removed inside the VM; the tree is then copied again. The host
+    deletes nothing in a copy of the tree. While that fails it is refused ("The agent's folder in
+    the VM is missing a merge that could not be written into it; …"). Discarding the change clears
+    the mark.
+  - **never runs setup steps or checks in a VM folder.** For a VM project the setup steps run in
+    a host-only checkout of the worktree's commit (`<dataDir>/ticket-checkouts/<run>/<uuid>`); each
+    declared output is then placed into the worktree inside the VM, as above. A helper's checks
+    run in a host-only checkout of its sealed commit, set up first, and removed afterwards. "Check
+    this agent now" in a VM project runs on the sealed commit only.
+  - **stops each VM before start-up cleanup.** On start every project VM with a record is stopped
+    (`sbx stop`) before anything in its folder is removed, and its folder is cleaned only when
+    that worked. A folder with no VM record is cleaned only when `sbx ls` answers and lists no
+    `acp-p-<id>` sandbox for it; when `sbx` cannot be asked it is left this time.
+  - **removes a project's VM folder only after its sandbox is gone.** Project removal removes the
+    sandbox first; when that fails, or a same-named sandbox is not the app's, the folder is kept
+    (logged), and paths inside it are never removed on their own.
+
+  Residual risk: a seal is the tree as the VM's `tar` saw it; a change the agent makes while the
+  copy is taken may be in it or not, as with any seal of a live tree. While the VM is held
+  stopped the earlier `lstat`/`dev:ino` checks still run; they are defence in depth only. An agent
+  that sees its tree change (a write-back) can only change its own files. Emptied run folders in a
+  VM folder stay until the project's folder is removed. A project folder kept because its sandbox
+  could not be removed stays until the owner removes it. Setup outputs are built on the host, not
+  in the VM. The real `sbx` path (GNU `tar` options, binary stdio over `sbx exec`) is covered only
+  by the opt-in real test.
+
+- **A follow-up reads what was merged.** A lead's follow-up or a later read-only turn reads the
+  merge commit once the ticket branch is merged, the branch's tip while it is open, and the run's
+  base commit only when there is no (or a discarded) ticket branch.
+- **VM network: a project's allowlist is enforced only when the machine's global `sbx` policy is
+  deny-all (ADR-0043 §6 and §7).** Measured on `sbx` 0.56.0 with throwaway VMs (the opt-in tests
+  `tests/vm/policy.real.test.ts` and `tests/vm/policy-apply.real.test.ts` pin the facts):
+  - A rule scoped to one sandbox (`sbx policy allow|deny network --sandbox <vm> <host>`) is added
+    on top of the machine's global policy.
+  - A sandbox **deny beats every allow**, of any specificity. A sandbox deny of `**` also cuts
+    off the model hosts the VM's own provisioned rule (`kit:<vm>`) opens, and a sandbox allow of
+    one host does not reopen it. A sandbox deny of a wildcard that the global policy allows
+    (`**.githubusercontent.com`) cannot be carved open for one host.
+  - A sandbox **allow does widen** when nothing denies the host (it opened `example.com`, which
+    the "balanced" preset blocks), and a sandbox deny of an exact host narrows a global allow.
+  - So a VM can be held to "exactly these hosts" only when the global policy allows nothing
+    itself. **That is the owner's step, and ACP never takes it:** `sbx policy reset`, then
+    `sbx policy init deny-all`. ACP does not change the global policy, nor any sandbox that is
+    not `acp-p-*`.
+  - **Detecting it.** On every apply, ACP reads `sbx policy ls <vm> --json` and looks at the rules
+    with `scope: "global"` only: deny-all means a global network deny of `**` and no global
+    network allow. A global network **allow** is the one positive sign of "not deny-all"; global
+    network rules that show neither (no `**` deny and no allow) are a shape this code does not
+    know, and are treated as uncertain, not as "not enforced". (Written against the documented
+    shape and the `balanced` listing; confirm it against a real `init deny-all` before relying on
+    it.) The VM's own rules, the Claude kit's among them, never count.
+  - **Enforced** (global deny-all): applying makes the VM's allow rules for the project equal its
+    saved allowlist: one TCP rule per host (`sbx policy allow network --sandbox <vm> --protocol
+tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox <vm> --id`).
+    The ids ACP added are kept in `project_policy_rule` (migration 0021), and only those are ever
+    removed: the kit's rule, global rules and anything the owner added to the VM by hand are never
+    touched (a hand-added allow on the VM still applies, so the VM then allows more than the
+    allowlist). The Claude kit's rule keeps the model and sign-in hosts open
+    (`api.anthropic.com`, `platform.claude.com`, `downloads.claude.ai`, `claude.com`,
+    `mcp-proxy.anthropic.com`, `bridge.claudeusercontent.com`, and two package hosts).
+  - **When it is applied:** after a VM is created, after every start, before every agent starts
+    (the run's `prepare`: the agent's folder is not even prepared first), and on every `PUT`. All
+    of it under the machine-wide lock of VM switching, so a rule is never changed behind a
+    create, start or stop, or a launch. Reading the global policy for `GET` needs no lock.
+  - **Fail closed, in every uncertain case.** The agent is **not started** (`vm-unavailable`,
+    "The project's network policy could not be applied: <reason>.") when the VM's rules cannot be
+    made to match (sbx not answering, a rule not added or removed), when the rule list cannot be
+    read (an error, a timeout), when the global rules have a shape this code does not know, when a
+    rule addition has no known outcome, and on any unexpected exception, whether or not the
+    project was ever seen enforced. A failed apply after a create, start or `PUT` does not fail
+    that action; the VM stays as tight as the global policy, and the next agent start applies
+    again and is refused if it still fails.
+  - **Rule journal.** A rule addition is written to `project_policy_pending` (migration 0022)
+    before `sbx` is called. If the answer is lost (a timeout, a server stop), the next apply
+    lists the VM's rules and adopts an untracked rule only when it matches a journal row for the
+    same project and host **and was not on the VM before the app asked**: the row holds the ids of
+    the VM's rules for that host from before the call, and those (the owner's) are never adopted.
+    Adoption needs exactly one new rule. With none, or more than one, nothing proves which rule
+    the app made, so nothing is adopted or removed, the apply fails ("An earlier attempt to add a
+    network rule has an unknown outcome… Save the project's policy again to clear it") and agents
+    are refused until the owner saves the policy again after that failure was seen. The rule that
+    may then remain on the VM is not tracked, so the app never removes it; the owner can. A rule
+    is only ever removed when the app can prove it created it. Until every journal row is
+    resolved the policy is not `applied`.
+    `project_policy_apply.enforced_since` keeps the history that the project was enforced; a
+    failure never clears it.
+  - **Not enforced** (the rules positively show a global network allow, so the global policy is
+    not deny-all): nothing is added or removed, the state is `unenforced` with "The machine's sbx
+    network policy is not deny-all, so this allowlist cannot be enforced. Run `sbx policy reset`
+    and `sbx policy init deny-all`.", and agents are **not** refused: the page warns the owner.
+    The VM's network is then whatever the global policy allows. This is the only case in which an
+    agent starts without the policy applied.
+  - **A prepared launch is checked again.** `prepare` binds the agent to the policy hash that was
+    applied (or to the positive `unenforced`) **and to the saved policy's hash** for both. The exec
+    gateway asks, under its launch lock and right before it spawns the agent, whether the saved
+    policy still has that hash (a mismatch refuses), reads the global policy and the VM's rules
+    again from `sbx`, and for `applied` also checks that the apply record names the hash, the
+    journal is empty, the global policy is still deny-all and every rule the app added is still
+    on the VM for its host. A `PUT`, a failed apply, a switched global policy or a rule removed
+    by hand refuses the launch ("…changed, or could not be confirmed, before the agent
+    started…"; the agent is prepared again on its next turn). When the rules cannot be read or
+    have a shape the code does not know, the refusal is a separate, retryable one ("…could not be
+    checked just before the agent started… Try again."). A policy `PUT` writes under the same
+    machine-wide lock that this check holds until the spawn, and the saved hash is compared again
+    after the `sbx` read, so a save cannot slip in between. A host `sbx` reports as already
+    covered is never adopted or removed by the app (covered, not owned). After the check the stop signal is
+    looked at once more, so a stop that came while `sbx` was read never starts an agent.
+  - **Runs record the policy.** `orchestration_runs.policy_sha256` (migration 0021) holds the
+    SHA-256 of the saved policy the run's first agent started under in its VM, written once, and
+    only when the policy was applied (the VM's rules matched it). It is empty for a run on the
+    host, for a policy that was not enforced, and for older runs.
+  - **A save carries the revision it started from.** `PUT /api/projects/:id/policy` needs
+    `expectedSha256`, the hash of the policy the editor read (the default policy's hash while
+    none was saved). When the stored policy has changed since, nothing is written and the answer
+    is `409 policy_changed` with the stored policy, so two editors cannot overwrite each other.
+    The comparison and the write are one transaction.
+  - A change of the saved policy while an agent of the project runs can only tighten it
+    (`409 policy_widening_during_run`). A tightening is saved at once, and applied to the VM at
+    once only when the global policy is deny-all; otherwise the state is `unenforced`.
+  - `sbx policy` itself warns that network rules match the host a connection names: on
+    connections the proxy does not decrypt the HTTP Host inside the stream is not checked, on
+    cleartext HTTP only the first request per connection has its Host checked, and a connection
+    that names no host is allowed when any host the sandbox resolved to that address is allowed.
+    A host allowlist is not an exfiltration boundary even where it is enforced. A deny rule the
+    owner adds to the VM or globally beats the allowlist's allows (a stricter result, not a
+    wider one).
+  - The real-`sbx` behaviour is covered by opt-in tests only; `policy-apply.real.test.ts` skips
+    its deny-all part, with a message, on a machine whose global policy is not deny-all.
+- **Not yet shown against the real thing.** The wiring is tested with a fake VM runtime and fake
+  adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
+  real `sbx`. Until the ADR is accepted, treat this as experimental.
 
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).
