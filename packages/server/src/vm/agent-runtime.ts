@@ -786,5 +786,6 @@ export function createVmAgentRuntime(deps: VmAgentRuntimeDeps): VmAgentRuntime {
     retryUnconfirmed,
     // A VM being created counts: an agent that starts meanwhile is refused, not run on the host.
     usesVm: (projectId) => repo.get(projectId) !== undefined || service.creating(projectId),
+    generationOf: (vm) => generations.get(keyOf(vm)),
   };
 }

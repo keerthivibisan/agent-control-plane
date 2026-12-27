@@ -213,8 +213,12 @@ the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rew
   (`control/managed-usage.ts`), never from its transcripts;
 - the git broker (ADR-0043): `workspace/git-broker.ts` answers `git_status`, `git_diff`, `git_log`
   and `git_show` for a caller context the host derives (project, run, calling agent, view; the
-  contracts are in `@acp/core`, `workspace/git-broker.ts`). It is read-only and **not yet exposed
-  to agents**: the control tools and prompts come next. Views come from a `GitViewSource` the host
+  contracts are in `@acp/core`, `workspace/git-broker.ts`). It is read-only. `control/git-tools.ts`
+  exposes the four tools to the agents of a VM project through the control-tool channel (`leadTool`
+  in `control/service.ts`): the lead, a helper and a change reviewer, each with its own view, built
+  from the calling agent's identity (no tool input names a view) and refused for an agent that
+  holds no VM; a tree is read in the generation the agent was prepared in
+  (`VmAgentRuntime.generationOf`). Views come from a `GitViewSource` the host
   implements from its records; commit ids are accepted only when they are a recorded anchor or
   reachable from one. A workspace read goes through `WorkspaceManager.inspect` (the seal's host-only
   copy, never starting a VM, refusing a stopped VM, a changed generation or a tree marked behind)

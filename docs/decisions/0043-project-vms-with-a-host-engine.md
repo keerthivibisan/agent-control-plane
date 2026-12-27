@@ -285,9 +285,26 @@ measured `sbx` v0.56.0. It found the following:
     and commit diffs read the repository's objects and need no VM.
   - Output is bounded (32 KiB per patch or file, 50 log entries, 200 files per page) and says when
     it was cut. Nothing read is stored or logged.
-  - **[implemented]** the contracts (`@acp/core`), the read-only service and the manager's
-    `inspect` (`@acp/server`). **[planned]** exposing the tools to agents by role, and the
-    adversarial tests for that wiring.
+  - **[implemented]** PR 1: the contracts (`@acp/core`), the read-only service and the manager's
+    `inspect` (`@acp/server`).
+  - **[implemented]** PR 2, the agent tools. The four tools go to the agents of a VM project over
+    the existing control-tool channel (`spec.leadTools`), never to an agent on the host:
+    - the lead, a helper and a change reviewer have them (`managedToolNames` adds them when the
+      agent has a VM); the planner, the researcher, the final reviewer, the tester, the assistant
+      and a follow-up turn do not;
+    - the host picks the view from the calling agent's identity, never from an argument. The
+      agent-facing inputs have no view id (`GitStatusToolInputSchema` and the others) and are
+      closed. A helper sees its own workspace and the run's anchors (the commit it started from,
+      the ticket tip, the target). A change reviewer sees the sealed commits of the change it
+      reviews against the ticket, and never a tree (`commitsOnly`). The lead sees the ticket
+      branch and the tips of its helpers' branches (for `git_show`), and no tree;
+    - the tools refuse an agent that holds no VM, and a tree read is made only in the VM
+      generation the agent was prepared in (`VmAgentRuntime.generationOf`);
+    - the prompts of both adapters tell a VM agent to use the tools instead of a shell git, and
+      that the host commits its work;
+    - the adversarial tests (`tests/adversarial/git-broker-tools.test.ts`) cover another agent's
+      view, a hash no anchor reaches, flags and pathspec magic in refs, paths and cursors, path
+      traversal and links, content in the logs, and a push, fetch or commit that is refused.
 - ADR-0042's per-agent runtime, argv builder and image are not merged. Its adapter spawn hook and
   confined transcript roots are not used: a VM agent's transcripts are never read on the host.
 - To revisit:

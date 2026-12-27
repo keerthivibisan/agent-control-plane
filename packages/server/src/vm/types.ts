@@ -229,4 +229,9 @@ export interface VmAgentRuntime {
    * created (an agent that starts meanwhile is refused, never run on the host).
    */
   usesVm(projectId: string): boolean;
+  /**
+   * ADR-0043, the git broker: the VM generation this turn was prepared in, or undefined when the
+   * turn is not (or no longer) prepared. A read of the agent's tree is refused in another one.
+   */
+  generationOf?(vm: AgentVmSpec): number | undefined;
 }

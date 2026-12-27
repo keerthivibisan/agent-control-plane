@@ -136,6 +136,24 @@ export const GitShowInputSchema = z
   });
 export type GitShowInput = z.infer<typeof GitShowInputSchema>;
 
+// ------------------------------------------------------------------- the agent-facing inputs
+
+/**
+ * What an agent sends to each tool: the inputs above without `viewId`. The host binds the view
+ * from the calling agent's identity (the run, the agent and its role), so no argument can name
+ * another one. Closed like the full inputs: an unknown key is a validation failure. They are plain
+ * objects (no refinement), because the tool servers read their `shape`; the host rebuilds the full
+ * input with its own `viewId` and parses it with the refined schema before anything runs.
+ */
+export const GitStatusToolInputSchema = GitStatusInputSchema.omit({ viewId: true });
+export const GitDiffToolInputSchema = GitDiffInputSchema.omit({ viewId: true });
+export const GitLogToolInputSchema = GitLogInputSchema.omit({ viewId: true });
+export const GitShowToolInputSchema = z.strictObject({
+  commit: GitCommitIdSchema,
+  what: z.enum(['patch', 'file']).optional(),
+  path: GitLiteralPathSchema.optional(),
+});
+
 // ------------------------------------------------------------------------------- results
 
 const IsoSchema = z.iso.datetime();

@@ -1,4 +1,9 @@
-import { ASSISTANT_CONTROL_TOOL_NAMES, LEAD_TOOL_NAMES, MAX_CONTEXT_BYTES } from '@acp/core';
+import {
+  ASSISTANT_CONTROL_TOOL_NAMES,
+  GIT_BROKER_TOOL_NAMES,
+  LEAD_TOOL_NAMES,
+  MAX_CONTEXT_BYTES,
+} from '@acp/core';
 import type {
   ManagedAgentEvent,
   ManagedAgentSpec,
@@ -281,6 +286,8 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
           n !== 'report_findings' &&
           // ADR-0038 §1: the tester's test results.
           n !== 'report_test_results' &&
+          // ADR-0043: the git broker's tools come with an agent's VM, not with the role.
+          !GIT_BROKER_TOOL_NAMES.includes(n) &&
           // ADR-0035: the project assistant's own tools.
           !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
       ),

@@ -1,6 +1,7 @@
 import {
   ASSISTANT_CONTROL_TOOL_NAMES,
   CHANGE_DECISION_TOOL_NAMES,
+  GIT_BROKER_TOOL_NAMES,
   LEAD_TOOL_NAMES,
   LeadToolInputs,
 } from '@acp/core';
@@ -118,6 +119,8 @@ function roleControlTools(state: RunState, agent: EngineAgent): readonly string[
           n !== 'report_test_results' &&
           n !== 'ask_lead' &&
           n !== 'code_map' &&
+          // ADR-0043: the git broker's tools depend on the VM, which the engine does not know.
+          !GIT_BROKER_TOOL_NAMES.includes(n) &&
           !ASSISTANT_CONTROL_TOOL_NAMES.includes(n) &&
           (state.integration !== undefined || !CHANGE_DECISION_TOOL_NAMES.includes(n)) &&
           // ADR-0038 §4: fixes along When arrows exist only with the review loop.
@@ -193,6 +196,20 @@ export function leadToolCall(
     // ADR-0034 §4: any agent of the run may look up the code map; it changes no engine state.
     // The server answers from the map of the run's base commit, or refuses without one.
     const parsed = LeadToolInputs.code_map.safeParse(call.input);
+    if (!parsed.success) return invalid(parsed.error);
+    return readOnly(state, '');
+  }
+  if (GIT_BROKER_TOOL_NAMES.includes(call.name)) {
+    // ADR-0043: the lead, a helper and a change reviewer of a project's VM ask the host about git.
+    // The engine checks the role and the input; the server answers from the caller's own view
+    // (and refuses an agent that does not run in a VM). No engine state changes.
+    if (caller.kind !== 'lead' && caller.kind !== 'worker' && !isChangeReviewer(caller)) {
+      return {
+        ok: false,
+        refusal: refusal('not-lead', 'This agent has no git tools.'),
+      };
+    }
+    const parsed = LeadToolInputs[call.name].safeParse(call.input);
     if (!parsed.success) return invalid(parsed.error);
     return readOnly(state, '');
   }
@@ -687,6 +704,13 @@ export function leadToolCall(
       if (!parsed.success) return invalid(parsed.error);
       return submitReview(state, caller.id, parsed.data, ctx);
     }
+
+    // Answered above (ADR-0043): the git broker's tools; the server answers them.
+    case 'git_status':
+    case 'git_diff':
+    case 'git_log':
+    case 'git_show':
+      return readOnly(state, '');
 
     // Refused above (ADR-0035): only the project assistant has these.
     case 'ticket_status':
