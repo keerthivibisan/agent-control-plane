@@ -200,10 +200,15 @@ export function leadToolCall(
     return readOnly(state, '');
   }
   if (GIT_BROKER_TOOL_NAMES.includes(call.name)) {
-    // ADR-0043: the lead, a helper and a change reviewer of a project's VM ask the host about git.
+    // ADR-0043: the lead, a helper, the tester and a change reviewer of a project's VM ask the host about git.
     // The engine checks the role and the input; the server answers from the caller's own view
     // (and refuses an agent that does not run in a VM). No engine state changes.
-    if (caller.kind !== 'lead' && caller.kind !== 'worker' && !isChangeReviewer(caller)) {
+    if (
+      caller.kind !== 'lead' &&
+      caller.kind !== 'worker' &&
+      caller.kind !== 'tester' &&
+      !isChangeReviewer(caller)
+    ) {
       return {
         ok: false,
         refusal: refusal('not-lead', 'This agent has no git tools.'),

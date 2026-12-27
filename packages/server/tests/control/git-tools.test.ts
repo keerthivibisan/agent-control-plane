@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { GIT_BROKER_TOOL_NAMES, managedToolNames } from '@acp/core';
 import type { LogFields, Logger } from '../../src/logger.js';
-import { git, head, write } from '../workspace/helpers.js';
+import { git, head, spyingGit, write } from '../workspace/helpers.js';
 import { setupControl } from './helpers.js';
 import { fakeVmRuntime } from './vm-helpers.js';
 
@@ -137,6 +137,28 @@ describe('git tools of a VM project’s agents (ADR-0043)', { timeout: GIT_TIMEO
     expect(await s.worker.callLead('git_status', {})).toContain('g.txt');
   });
 
+  it('refuses a tree read when the agent’s VM generation is not known, and still reads commits', async () => {
+    const s = await setup();
+    write(s.worker.spec.cwd, 'g.txt', 'g\n');
+    const since = s.vm.prepares.length;
+    s.vm.generationOf = () => undefined;
+    await expect(s.worker.callLead('git_status', {})).rejects.toThrow(/^generation_unknown:/);
+    await expect(
+      s.worker.callLead('git_diff', { comparison: 'workspace-vs-head' }),
+    ).rejects.toThrow(/^generation_unknown:/);
+    await expect(
+      s.worker.callLead('git_diff', { comparison: 'workspace-vs-start' }),
+    ).rejects.toThrow(/^generation_unknown:/);
+    // Commits need no VM and no generation.
+    expect(await s.worker.callLead('git_log', { anchor: 'workspace-start' })).toContain(
+      head(s.repo),
+    );
+    expect(s.vm.prepares.length).toBe(since);
+    // Known again: the same read works.
+    s.vm.generationOf = () => 1;
+    expect(await s.worker.callLead('git_status', {})).toContain('g.txt');
+  });
+
   it('changes nothing in the owner’s repository', async () => {
     const s = await setup();
     const before = git(s.repo, 'for-each-ref') + git(s.repo, 'count-objects', '-v');
@@ -165,3 +187,50 @@ describe('git tools of a VM project’s agents (ADR-0043)', { timeout: GIT_TIMEO
     expect(logs.some((l) => l.message === 'git_broker.read')).toBe(true);
   });
 });
+
+describe(
+  'every git call of a tool answer is read-only (ADR-0043)',
+  { timeout: GIT_TIMEOUT_MS },
+  () => {
+    it('uses no system config, no lazy fetch and no transport, whichever tool and view', async () => {
+      const spy = spyingGit();
+      const vm = fakeVmRuntime();
+      const s = await setupControl({ vm, overrides: { git: spy.git } });
+      s.enableVm();
+      await s.startRun();
+      s.fake.lead().started();
+      await s.control.idle();
+      const worker = await s.startWorker();
+      worker.started();
+      await s.control.idle();
+      write(worker.spec.cwd, 'z.txt', 'z\n');
+
+      const start = head(s.repo);
+      spy.calls.length = 0;
+      await worker.callLead('git_status', {});
+      await worker.callLead('git_diff', { comparison: 'workspace-vs-start' });
+      await worker.callLead('git_log', { anchor: 'workspace-start' });
+      await worker.callLead('git_show', { commit: start });
+      // The lead's view as well: its start-commit and ticket lookups run the same way.
+      await s.fake
+        .lead()
+        .callLead('git_log', { anchor: 'target' })
+        .catch(() => undefined);
+
+      // What the service itself asked of git (the manager has its own runner): view lookups and the
+      // broker's reads. Every one of them is read-only.
+      const gitCalls = spy.calls.filter((c) => c.file === 'git');
+      expect(gitCalls.length).toBeGreaterThan(4);
+      const lookups = gitCalls.filter((c) => JSON.stringify(c.args).includes('^{commit}'));
+      expect(lookups.length).toBeGreaterThan(0);
+      for (const call of gitCalls) {
+        const env = (call.options as { env?: Record<string, string> }).env ?? {};
+        const label = JSON.stringify(call.args);
+        expect(env['GIT_NO_LAZY_FETCH'], label).toBe('1');
+        expect(env['GIT_ALLOW_PROTOCOL'], label).toBe('');
+        expect(env['GIT_CONFIG_NOSYSTEM'], label).toBe('1');
+        expect(call.args as string[], label).toContain('protocol.allow=never');
+      }
+    });
+  },
+);

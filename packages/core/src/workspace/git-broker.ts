@@ -284,6 +284,7 @@ export const GIT_BROKER_REFUSALS = [
   'bad_cursor',
   'vm_not_running',
   'vm_changed',
+  'generation_unknown',
   'tree_out_of_sync',
   'filter_unsupported',
   'busy',
@@ -302,6 +303,8 @@ export const GIT_BROKER_REFUSAL_TEXT: Record<GitBrokerRefusalCode, string> = {
   bad_cursor: 'That page selector is not valid; ask again without it.',
   vm_not_running: "The project's VM is not running, so the tree cannot be read now.",
   vm_changed: "The project's VM restarted since this agent started; the tree was not read.",
+  generation_unknown:
+    "The project's VM generation this agent started in is not known, so its tree was not read.",
   tree_out_of_sync:
     "The agent's folder in the VM is missing a merge that has to be written into it first; the host repairs this before the next turn.",
   filter_unsupported:

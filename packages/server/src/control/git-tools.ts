@@ -1,5 +1,7 @@
 import {
   GIT_BROKER_REFUSAL_TEXT,
+  GitBranchNameSchema,
+  GitCommitIdSchema,
   GIT_BROKER_TOOL_NAMES,
   LeadToolInputs,
   type GitFileChange,
@@ -9,8 +11,12 @@ import {
   type GitStatusResult,
 } from '@acp/core';
 import { isChangeReviewer, type EngineAgent } from '@acp/orchestrator';
+import { READ_ONLY_GIT_CONFIG, READ_ONLY_GIT_ENV } from '../workspace/git.js';
 import {
   GitBrokerError,
+  GitCommandError,
+  SAFE_GIT_CONFIG,
+  type GitRunner,
   type GitBroker,
   type GitBrokerAccess,
   type GitBrokerView,
@@ -23,8 +29,8 @@ import type { Workspace } from '../workspace/manager.js';
  * `git_log` and `git_show`. The host decides what each agent sees, from the agent's identity in
  * its own records; no tool input names a view, a run, a ref or a repository.
  *
- * - a helper (a worker, the tester excluded) sees its own workspace and the run's anchors: the
- *   commit it started from, the ticket branch and the target;
+ * - a helper and the tester see their own workspace and the run's anchors: the commit they
+ *   started from, the ticket branch and the target;
  * - a change reviewer sees the change under review: the sealed commits of the helper it reviews,
  *   against the ticket branch (no tree is read);
  * - the lead sees the run's ticket branch and its helpers' branch tips (for `git_show`).
@@ -62,14 +68,64 @@ export interface GitToolsDeps {
         baseCommit: string;
       }
     | undefined;
-  /** The ticket branch's tip now, or null. */
-  ticketTip(ref: {
-    projectRoot: string;
-    branch: string;
-    baseBranch: string;
-  }): Promise<string | null>;
-  /** The tip of a branch of the owner's repository now, or null. */
-  branchTip(projectRoot: string, branch: string): Promise<string | null>;
+  /**
+   * Every git lookup made to build a view (`createViewLookups`): one place, so none can run
+   * without the read-only safeguards.
+   */
+  lookups: ViewLookups;
+}
+
+/** The git questions a view needs answered, each asked read-only. */
+export interface ViewLookups {
+  /** The tip of a local branch of the repository at `root` now; null when the branch is absent. */
+  branchTip(root: string, branch: string): Promise<string | null>;
+  /** `commit`, when it is a commit of the repository at `root`; a refusal (`unavailable`) if not. */
+  requireCommit(root: string, commit: string): Promise<string>;
+}
+
+/**
+ * The only git calls made to build a view (ADR-0043): the ticket tip, the target tip and the
+ * recorded start commits. Each runs with the broker's read-only environment and configuration (no
+ * system config, no lazy fetch of a missing object, no transport, no program a repository names),
+ * a branch only as `refs/heads/<name>` after the name was checked, a commit only as a full hex id.
+ * Anything git cannot answer is `unavailable`: there is no fallback to a plainer call, and no
+ * git output reaches an error or a log.
+ */
+export function createViewLookups(git: GitRunner): ViewLookups {
+  const unavailable = () => new GitBrokerError('unavailable');
+  const run = async (root: string, args: readonly string[]): Promise<string | null> => {
+    try {
+      const out = await git([...SAFE_GIT_CONFIG, ...READ_ONLY_GIT_CONFIG, ...args], {
+        cwd: root,
+        env: READ_ONLY_GIT_ENV,
+      });
+      return out.stdout.trim();
+    } catch (error) {
+      // `--verify --quiet` answers exit 1 for a name that names nothing.
+      if (error instanceof GitCommandError && error.exitCode === 1) return null;
+      throw unavailable();
+    }
+  };
+  return {
+    async branchTip(root, branch) {
+      if (!GitBranchNameSchema.safeParse(branch).success) throw unavailable();
+      const tip = await run(root, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branch}^{commit}`,
+      ]);
+      if (tip === null) return null;
+      if (!GitCommitIdSchema.safeParse(tip).success) throw unavailable();
+      return tip;
+    },
+    async requireCommit(root, commit) {
+      if (!GitCommitIdSchema.safeParse(commit).success) throw unavailable();
+      const found = await run(root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
+      if (found !== commit) throw unavailable();
+      return commit;
+    },
+  };
 }
 
 export interface GitTools {
@@ -102,7 +158,7 @@ export function createGitTools(deps: GitToolsDeps): GitTools {
   /** The view id for the caller, from its role; null when it has none. */
   function viewIdOf(run: GitToolsRun, caller: EngineAgent): string | null {
     if (caller.kind === 'lead') return `${TICKET_VIEW}${run.runId}`;
-    if (caller.kind === 'worker') {
+    if (caller.kind === 'worker' || caller.kind === 'tester') {
       return run.workspaces.has(caller.id) ? `${WORKSPACE_VIEW}${caller.id}` : null;
     }
     if (isChangeReviewer(caller)) {
@@ -125,13 +181,10 @@ export function createGitTools(deps: GitToolsDeps): GitTools {
       const caller = run.agents.find((a) => a.id === request.callerAgentRunId);
       if (caller === undefined || viewIdOf(run, caller) !== request.viewId) return undefined;
       const row = deps.ticketBranchOf(run.runId);
-      const ref =
-        row === undefined
-          ? undefined
-          : { projectRoot: row.projectRoot, branch: row.branch, baseBranch: row.baseBranch };
-      const ticketTip = ref === undefined ? null : await deps.ticketTip(ref).catch(() => null);
+      const ticketTip =
+        row === undefined ? null : await deps.lookups.branchTip(row.projectRoot, row.branch);
       const target =
-        ref === undefined ? null : await deps.branchTip(ref.projectRoot, ref.baseBranch);
+        row === undefined ? null : await deps.lookups.branchTip(row.projectRoot, row.baseBranch);
       const repoRoot = row?.projectRoot;
       const common = { id: request.viewId, projectId: run.projectId, runId: run.runId };
 
@@ -143,22 +196,23 @@ export function createGitTools(deps: GitToolsDeps): GitTools {
         return {
           ...common,
           repoRoot,
-          start: row?.baseCommit ?? null,
+          start:
+            row === undefined ? null : await deps.lookups.requireCommit(repoRoot, row.baseCommit),
           ticketTip,
           target,
           helperBranches,
         } satisfies GitBrokerView;
       }
-      const reviewed =
-        caller.kind === 'worker' ? caller.id : (caller.reviewsAgentRunId ?? caller.id);
+      const ownsTree = caller.kind === 'worker' || caller.kind === 'tester';
+      const reviewed = ownsTree ? caller.id : (caller.reviewsAgentRunId ?? caller.id);
       const ws = run.workspaces.get(reviewed);
       if (ws === undefined) return undefined;
       return {
         ...common,
         repoRoot: ws.repoRoot,
         workspace: ws,
-        ...(caller.kind !== 'worker' && { commitsOnly: true }),
-        start: ws.baseCommit,
+        ...(!ownsTree && { commitsOnly: true }),
+        start: await deps.lookups.requireCommit(ws.repoRoot, ws.baseCommit),
         ticketTip,
         target,
       } satisfies GitBrokerView;
@@ -189,6 +243,8 @@ export function createGitTools(deps: GitToolsDeps): GitTools {
         callerAgentRunId: agentRunId,
         viewId,
         allowedViewIds: [viewId],
+        // A tree is read only in a generation the host knows the agent was prepared in.
+        generationRequired: true,
         ...(hold.generation !== undefined && { vmGeneration: hold.generation }),
       };
       try {

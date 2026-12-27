@@ -85,6 +85,12 @@ export interface GitBrokerAccess {
   allowedViewIds?: readonly string[];
   /** The VM generation the caller was prepared in; a workspace read refuses another one. */
   vmGeneration?: number;
+  /**
+   * A read of the tree needs `vmGeneration`: without one the read is refused
+   * (`generation_unknown`) instead of running unchecked. Set for every agent in a project's VM;
+   * a project without a VM has no generation to know.
+   */
+  generationRequired?: boolean;
 }
 
 /**
@@ -529,6 +535,10 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     const ws = request.view.workspace;
     if (ws === undefined || request.view.commitsOnly === true) {
       throw refuse('comparison_unavailable');
+    }
+    // Before the lock: a caller whose generation is unknown reads nothing, and holds nothing up.
+    if (access.generationRequired === true && access.vmGeneration === undefined) {
+      throw refuse('generation_unknown');
     }
     if (inFlight.has(ws.path)) throw refuse('busy');
     inFlight.add(ws.path);

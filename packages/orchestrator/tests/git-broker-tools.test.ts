@@ -33,20 +33,31 @@ describe('git broker tools (ADR-0043)', () => {
     }
   });
 
-  it('refuses the tester, and a final reviewer or planner, which have no view', () => {
+  it('refuses a researcher, a final reviewer and a planner, which have no view', () => {
     const { state, id } = startWorker(runningRun());
-    // A plain worker (no change yet) is allowed; a tester is not.
+    // A plain worker (no change yet) is allowed, and so is a tester (its own workspace).
     for (const name of GIT_BROKER_TOOL_NAMES) {
       expect(ok(leadTool(state, name, VALID[name as keyof typeof VALID], 'g', id)).value).toBe('');
     }
-    const tester = {
-      ...state,
-      agents: state.agents.map((a) => (a.id === id ? { ...a, kind: 'tester' as const } : a)),
-    };
-    for (const name of GIT_BROKER_TOOL_NAMES) {
-      expect(refused(leadTool(tester, name, VALID[name as keyof typeof VALID], 'g', id))).toBe(
-        'not-lead',
-      );
+    for (const kind of ['tester'] as const) {
+      const as = {
+        ...state,
+        agents: state.agents.map((a) => (a.id === id ? { ...a, kind } : a)),
+      };
+      for (const name of GIT_BROKER_TOOL_NAMES) {
+        expect(ok(leadTool(as, name, VALID[name as keyof typeof VALID], 'g', id)).value).toBe('');
+      }
+    }
+    for (const kind of ['researcher', 'planner'] as const) {
+      const as = {
+        ...state,
+        agents: state.agents.map((a) => (a.id === id ? { ...a, kind } : a)),
+      };
+      for (const name of GIT_BROKER_TOOL_NAMES) {
+        expect(refused(leadTool(as, name, VALID[name as keyof typeof VALID], 'g', id))).toBe(
+          'not-lead',
+        );
+      }
     }
   });
 

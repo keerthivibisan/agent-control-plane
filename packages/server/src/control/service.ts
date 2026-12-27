@@ -131,7 +131,7 @@ import {
   type Workspace,
   type WorkspaceManager,
 } from '../workspace/index.js';
-import { createGitTools } from './git-tools.js';
+import { createGitTools, createViewLookups } from './git-tools.js';
 import { STOP_UNCONFIRMED_REASON, VM_CHANGED_REASON, type VmAgentRuntime } from '../vm/types.js';
 import {
   createSkillsPlugins,
@@ -828,17 +828,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             baseCommit: row.baseCommit,
           };
     },
-    ticketTip: (ref) => deps.workspaces.ticketBranchTip(ref),
-    branchTip: async (projectRoot, branch) => {
-      // `refs/heads/` in front: the recorded name can never be read as an option.
-      const out = await deps
-        .git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], {
-          cwd: projectRoot,
-        })
-        .catch(() => null);
-      const commit = out?.stdout.trim() ?? '';
-      return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) ? commit : null;
-    },
+    lookups: createViewLookups(deps.git),
   });
   /** ADR-0043: each lead, planner, researcher or follow-up's read checkout, by agent run id. */
   const readCheckouts = new Map<string, ReadHold>();
@@ -3538,7 +3528,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             : {
                 runId: hold.runId,
                 projectId: hold.projectId,
-                generation: deps.vmRuntime?.generationOf?.(hold.vm),
+                generation: deps.vmRuntime?.generationOf(hold.vm),
               },
           name,
           input,

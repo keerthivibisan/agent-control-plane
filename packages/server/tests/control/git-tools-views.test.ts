@@ -3,7 +3,11 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { EngineAgent } from '@acp/orchestrator';
-import { createGitTools, type GitToolsRun } from '../../src/control/git-tools.js';
+import {
+  createGitTools,
+  createViewLookups,
+  type GitToolsRun,
+} from '../../src/control/git-tools.js';
 import {
   createGitBroker,
   createWorkspaceManager,
@@ -18,6 +22,7 @@ const P = 'proj-a';
 const LEAD = 'lead-1';
 const HELPER = 'helper-1';
 const OTHER = 'helper-2';
+const TESTER = 'tester-1';
 const REVIEWER = 'reviewer-1';
 const TIMEOUT = 60_000;
 
@@ -51,32 +56,33 @@ async function setup() {
   const workspaces = new Map<string, Workspace>();
   workspaces.set(HELPER, await wsOf(HELPER));
   workspaces.set(OTHER, await wsOf(OTHER));
+  workspaces.set(TESTER, await wsOf(TESTER));
   const agents = [
     agent(LEAD, 'lead'),
     agent(HELPER, 'worker'),
     agent(OTHER, 'worker'),
     agent(REVIEWER, 'reviewer', { reviewsAgentRunId: HELPER }),
     agent('final', 'reviewer'),
-    agent('tester', 'tester'),
+    agent(TESTER, 'tester'),
   ];
   const run: GitToolsRun = { runId: RUN, projectId: P, agents, workspaces };
+  const row = {
+    projectRoot: repo,
+    branch: 'acp/ticket/one',
+    baseBranch: 'main',
+    baseCommit: base,
+  };
   const tools = createGitTools({
     createBroker: (views) =>
       createGitBroker({ dataDir, git: spy.git, manager, views, now: () => new Date(0) }),
     runOf: (id) => (id === RUN ? run : undefined),
-    ticketBranchOf: () => ({
-      projectRoot: repo,
-      branch: 'acp/ticket/one',
-      baseBranch: 'main',
-      baseCommit: base,
-    }),
-    ticketTip: () => Promise.resolve(tip),
-    branchTip: () => Promise.resolve(base),
+    ticketBranchOf: () => row,
+    lookups: createViewLookups(spy.git),
   });
-  const hold = { runId: RUN, projectId: P, generation: undefined };
+  const hold = { runId: RUN, projectId: P, generation: 1 };
   const call = (who: string, name: string, input: unknown = {}) =>
     tools.reply(RUN, who, hold, name, input);
-  return { repo, base, tip, workspaces, tools, hold, call, run };
+  return { repo, base, tip, workspaces, tools, hold, call, run, row };
 }
 
 describe('views by role (ADR-0043)', { timeout: TIMEOUT }, () => {
@@ -135,13 +141,50 @@ describe('views by role (ADR-0043)', { timeout: TIMEOUT }, () => {
     );
   });
 
-  it('roles without a view of their own get none: the final reviewer and the tester', async () => {
+  it('the tester reads its own tree, as a helper does, and no other agent’s', async () => {
     const s = await setup();
-    for (const who of ['final', 'tester']) {
-      await expect(s.call(who, 'git_log', { anchor: 'target' })).rejects.toThrow(
-        /no repository view/,
-      );
-    }
+    const testerWs = s.workspaces.get(TESTER) as Workspace;
+    write(testerWs.path, 'spec-result.txt', 'tester file\n');
+    write((s.workspaces.get(HELPER) as Workspace).path, 'helper-only.txt', 'h\n');
+    const status = await s.call(TESTER, 'git_status', {});
+    expect(status).toContain('spec-result.txt');
+    expect(status).not.toContain('helper-only.txt');
+    expect(await s.call(TESTER, 'git_log', { anchor: 'workspace-start' })).toContain(s.base);
+    // Its view id is its own, and no other agent's view resolves for it.
+    const resolve = (viewId: string) =>
+      s.tools.views.resolve({ projectId: P, runId: RUN, callerAgentRunId: TESTER, viewId });
+    expect(await resolve(`ws:${TESTER}`)).toBeDefined();
+    expect(await resolve(`ws:${HELPER}`)).toBeUndefined();
+  });
+
+  it('the final reviewer has no view of its own', async () => {
+    const s = await setup();
+    await expect(s.call('final', 'git_log', { anchor: 'target' })).rejects.toThrow(
+      /no repository view/,
+    );
+  });
+
+  it('refuses a view whose recorded start commit the repository does not have', async () => {
+    const s = await setup();
+    const ws = s.workspaces.get(HELPER) as Workspace;
+    s.workspaces.set(HELPER, { ...ws, baseCommit: 'c'.repeat(40) });
+    await expect(s.call(HELPER, 'git_log', { anchor: 'target' })).rejects.toThrow(/^unavailable:/);
+  });
+
+  it('refuses the lead’s view when the ticket’s base commit or branch name cannot be used, and not when the branch is merely gone', async () => {
+    const s = await setup();
+    s.row.baseCommit = 'c'.repeat(40);
+    await expect(s.call(LEAD, 'git_log', { anchor: 'target' })).rejects.toThrow(/^unavailable:/);
+    s.row.baseCommit = s.base;
+    s.row.branch = '--output=x';
+    await expect(s.call(LEAD, 'git_log', { anchor: 'target' })).rejects.toThrow(/^unavailable:/);
+    // A branch the repository no longer has (deleted after its merge) is not an error: there is
+    // no ticket tip, and the target still answers.
+    s.row.branch = 'acp/ticket/gone';
+    expect(await s.call(LEAD, 'git_log', { anchor: 'target' })).toContain(s.base);
+    await expect(s.call(LEAD, 'git_log', { anchor: 'ticket-tip' })).rejects.toThrow(
+      /comparison_unavailable/,
+    );
   });
 
   it('refuses an unknown agent, a hold of another run or project, and a missing hold', async () => {

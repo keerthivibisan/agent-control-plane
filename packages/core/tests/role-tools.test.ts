@@ -151,11 +151,12 @@ describe('the git broker tools (ADR-0043)', () => {
   const vm = { vmName: 'acp-p-x', agentRunId: 'a-1', configDir: '/vm/claude/a-1' };
   const git = ['git_status', 'git_diff', 'git_log', 'git_show'];
 
-  it('go to the lead, a helper and a change reviewer that run in a VM, after their own tools', () => {
+  it('go to the lead, a helper, the tester and a change reviewer that run in a VM, after their own tools', () => {
     for (const spec of [
       { kind: 'lead' as const },
       { kind: 'worker' as const },
       { kind: 'worker' as const, canStartHelpers: true },
+      { kind: 'tester' as const },
       { kind: 'reviewer' as const, reviewScope: 'change' as const },
     ]) {
       const names = managedToolNames({ ...spec, vm });
@@ -175,11 +176,10 @@ describe('the git broker tools (ADR-0043)', () => {
     }
   });
 
-  it('skip roles with no view of their own, and a follow-up turn, even in a VM', () => {
+  it('skip roles with no view of their own (the tester has one, so it is not here), and a follow-up turn, even in a VM', () => {
     const none = [
       { kind: 'planner' as const },
       { kind: 'researcher' as const },
-      { kind: 'tester' as const },
       { kind: 'assistant' as const },
       { kind: 'reviewer' as const, reviewScope: 'final' as const },
       { kind: 'reviewer' as const },

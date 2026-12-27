@@ -233,5 +233,5 @@ export interface VmAgentRuntime {
    * ADR-0043, the git broker: the VM generation this turn was prepared in, or undefined when the
    * turn is not (or no longer) prepared. A read of the agent's tree is refused in another one.
    */
-  generationOf?(vm: AgentVmSpec): number | undefined;
+  generationOf(vm: AgentVmSpec): number | undefined;
 }
