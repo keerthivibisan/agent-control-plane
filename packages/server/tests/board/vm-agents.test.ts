@@ -473,6 +473,44 @@ describe('a ticket run in a VM project (ADR-0043)', () => {
     expect(head(s.repo)).toBe(head(s.repo, 'main'));
   }, 60_000);
 
+  it('answers the git tools through the service, every git call read-only, and refuses an unknown generation (ADR-0043)', async () => {
+    const s = await setup();
+    const { lead } = await approved(s);
+    const reply = await lead.callLead('start_agent', { role: 'Builder', task: 'Build' });
+    expect(reply).toContain('Started agent');
+    await s.settle();
+    const worker = s.fake.workers().at(-1);
+    if (worker === undefined) throw new Error('no worker');
+    worker.started();
+    await s.settle();
+    writeFileSync(join(worker.spec.cwd, 'fixed.txt'), 'ok\n');
+
+    const before = s.gitCalls.length;
+    expect(await worker.callLead('git_status', {})).toContain('fixed.txt');
+    // The lead's view is built from the ticket and target tips: the lookups of the service.
+    expect(await lead.callLead('git_log', { anchor: 'ticket-tip' })).not.toBe('');
+    const made = s.gitCalls.slice(before);
+    // Both tools ran git, including the lookups that build the views.
+    expect(made.length).toBeGreaterThan(2);
+    expect(made.some((c) => c.args.includes('--verify'))).toBe(true);
+    for (const call of made) {
+      expect(call.env).toMatchObject({
+        GIT_NO_LAZY_FETCH: '1',
+        GIT_ALLOW_PROTOCOL: '',
+        GIT_CONFIG_NOSYSTEM: '1',
+      });
+      const at = call.args.indexOf('protocol.allow=never');
+      expect(at).toBeGreaterThan(0);
+      expect(call.args[at - 1]).toBe('-c');
+    }
+
+    // The runtime does not know the generation the helper started in: nothing of its tree is read.
+    s.vm.generationOf = () => undefined;
+    await expect(worker.callLead('git_status', {})).rejects.toThrow(
+      'VM generation this agent started in is not known',
+    );
+  }, 60_000);
+
   it('does not start a rework turn in a tree a failed write-back left behind its branch', async () => {
     const s = await setup();
     const { runId, lead } = await approved(s);

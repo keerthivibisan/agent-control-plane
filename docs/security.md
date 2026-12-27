@@ -546,14 +546,15 @@ runs as before.
     fetches or pushes. The service is `workspace/git-broker.ts`; `control/git-tools.ts` gives the
     tools to the agents of a VM project. What it does:
     - _Who gets the tools, and which view._ Only an agent that holds its project's VM: the lead, a
-      helper and a change reviewer (the planner, researcher, final reviewer, tester, assistant and
-      a follow-up turn have none, and an agent on the host is refused). The host builds the view
+      helper, the tester and a change reviewer (the planner, researcher, final reviewer, assistant
+      and a follow-up turn have none, and an agent on the host is refused). The host builds the view
       from the calling agent's identity and its own records; the tools take no view id (an extra
-      key is refused). A helper sees its own workspace; a change reviewer the sealed change under
+      key is refused). A helper and the tester each see their own workspace; a change reviewer the sealed change under
       review, never a tree; the lead the ticket branch and the tips of its helpers' branches, no
       tree. A request names a view only as a string the host built and checks again against the
       caller's role and run. A tree read is made only in the VM generation the agent was prepared
-      in. The prompts tell the agent to use the tools and that the host commits.
+      in; if that generation is not known, the read is refused (`generation_unknown`) and nothing
+      is read. The prompts tell the agent to use the tools and that the host commits.
     - _Authority comes from host records._ The caller supplies no run, repository, path of a git
       folder, ref name or git flag. The host resolves a view (a workspace, or the commits of a
       ticket) for the caller's project, run and agent; a view of another run or project, one not

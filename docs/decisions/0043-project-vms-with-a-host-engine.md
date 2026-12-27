@@ -289,17 +289,22 @@ measured `sbx` v0.56.0. It found the following:
     `inspect` (`@acp/server`).
   - **[implemented]** PR 2, the agent tools. The four tools go to the agents of a VM project over
     the existing control-tool channel (`spec.leadTools`), never to an agent on the host:
-    - the lead, a helper and a change reviewer have them (`managedToolNames` adds them when the
-      agent has a VM); the planner, the researcher, the final reviewer, the tester, the assistant
-      and a follow-up turn do not;
+    - the lead, a helper, the tester and a change reviewer have them (`managedToolNames` adds them
+      when the agent has a VM); the planner, the researcher, the final reviewer, the assistant and
+      a follow-up turn do not;
     - the host picks the view from the calling agent's identity, never from an argument. The
       agent-facing inputs have no view id (`GitStatusToolInputSchema` and the others) and are
       closed. A helper sees its own workspace and the run's anchors (the commit it started from,
-      the ticket tip, the target). A change reviewer sees the sealed commits of the change it
+      the ticket tip, the target); the tester has its own workspace view, the same as a helper's. A change reviewer sees the sealed commits of the change it
       reviews against the ticket, and never a tree (`commitsOnly`). The lead sees the ticket
       branch and the tips of its helpers' branches (for `git_show`), and no tree;
     - the tools refuse an agent that holds no VM, and a tree read is made only in the VM
-      generation the agent was prepared in (`VmAgentRuntime.generationOf`);
+      generation the agent was prepared in (`VmAgentRuntime.generationOf`, required on the VM
+      runtime). If that generation is not known, the tree read is refused with `generation_unknown`
+      and nothing is read; log, show and commit comparisons need no tree and are not affected;
+    - every git call made to build a view (the ticket tip, the target tip, the helpers' tips and the
+      base commits) runs through one lookup helper with the read-only environment and config; a
+      missing object is `unavailable`, never a fallback to a plain git call;
     - the prompts of both adapters tell a VM agent to use the tools instead of a shell git, and
       that the host commits its work;
     - the adversarial tests (`tests/adversarial/git-broker-tools.test.ts`) cover another agent's
