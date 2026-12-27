@@ -10,6 +10,7 @@ import { git, head } from '../workspace/helpers.js';
 import { CONTROL_NOW, setupControl } from './helpers.js';
 import { stringMatching } from '../vm/fakes.js';
 import { fakeVmRuntime } from './vm-helpers.js';
+import { createOrchestrationRepositories } from '@acp/db';
 
 /*
  * ADR-0043 (proposed), phase 2b: every agent of a project that has a VM runs in it, at every
@@ -41,6 +42,10 @@ const vmOf = (s: Setup, agentRunId: string): AgentVmSpec => ({
 
 const stopsOf = (s: Setup, agentRunId: string) =>
   s.vm.stops.filter((v) => v.agentRunId.startsWith(`${agentRunId}-`));
+
+/** The run rows of a control test's database. */
+const runsOf = (s: { db: Parameters<typeof createOrchestrationRepositories>[0] }) =>
+  createOrchestrationRepositories(s.db).runs;
 
 describe('agents of a VM project (ADR-0043)', () => {
   it('gives the lead and a helper their VM and a folder inside the VM folder', async () => {
@@ -94,6 +99,59 @@ describe('agents of a VM project (ADR-0043)', () => {
     const lead = s.fake.lead();
     expect(lead.spec.cwd).toBe(s.repo);
     expect(lead.spec.vm).toBeUndefined();
+  });
+
+  describe('the policy hash of a run (ADR-0043 §7)', () => {
+    const SHA_A = 'a'.repeat(64);
+    const SHA_B = 'b'.repeat(64);
+
+    it('is recorded when the lead starts in a VM whose rules matched the policy', async () => {
+      const vm = fakeVmRuntime();
+      vm.policySha256 = SHA_A;
+      const s = await setupControl({ vm });
+      s.enableVm();
+      const run = await s.startRun();
+      s.fake.lead().started();
+      await s.control.idle();
+      expect(runsOf(s).getPolicySha256(run.id)).toBe(SHA_A);
+    });
+
+    it('is kept from the first agent: a later start does not replace it', async () => {
+      const s = await setup();
+      s.vm.policySha256 = SHA_A;
+      await s.startWorker();
+      expect(runsOf(s).getPolicySha256(s.runId)).toBe(SHA_A);
+      s.vm.policySha256 = SHA_B;
+      await s.startWorker();
+      expect(runsOf(s).getPolicySha256(s.runId)).toBe(SHA_A);
+    });
+
+    it('stays empty when the policy was not enforced, or the runtime says nothing', async () => {
+      const s = await setup();
+      expect(runsOf(s).getPolicySha256(s.runId)).toBeNull();
+      s.vm.policySha256 = null;
+      await s.startWorker();
+      expect(runsOf(s).getPolicySha256(s.runId)).toBeNull();
+    });
+
+    it('stays empty for a run on the host, and is not recorded when the agent is refused', async () => {
+      const vm = fakeVmRuntime();
+      vm.policySha256 = SHA_A;
+      const host = await setupControl({ vm });
+      const hostRun = await host.startRun();
+      host.fake.lead().started();
+      await host.control.idle();
+      expect(runsOf(host).getPolicySha256(hostRun.id)).toBeNull();
+
+      const rvm = fakeVmRuntime();
+      rvm.policySha256 = SHA_A;
+      rvm.failWith = "The project's network policy could not be applied: x.";
+      const r2 = await setupControl({ vm: rvm });
+      r2.enableVm();
+      const run = await r2.startRun();
+      await r2.control.idle();
+      expect(runsOf(r2).getPolicySha256(run.id)).toBeNull();
+    });
   });
 
   describe('when the VM cannot be prepared', () => {

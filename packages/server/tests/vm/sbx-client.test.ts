@@ -615,4 +615,171 @@ describe('createSbxClient', { timeout: 30_000 }, () => {
       expect(records).toEqual([]);
     });
   });
+
+  describe('policy (ADR-0043 §7)', () => {
+    const RULE_ID = '7af915ab-2282-4e26-9f45-c80c082c540f';
+    const rule = (i: number, over: Record<string, unknown> = {}) => ({
+      id: `rule-${String(i)}`,
+      name: `rule-${String(i)}`,
+      policy_id: 'a02ff081-a305-4541-9fdc-af11fbba6c1c',
+      scope: `sandbox:${NAME}`,
+      applies_to: `sandbox:${NAME}`,
+      resource_type: 'network',
+      decision: 'allow',
+      resources: [`host-${String(i)}.example.org:443`],
+      origin: 'scoped',
+      layer: 'local',
+      status: 'active',
+      editable: true,
+      sandbox_id: NAME,
+      provenance: { created_via: 'cli' },
+      actions: ['net:connect:tcp'],
+      ...over,
+    });
+    const rulesJson = (...rules: unknown[]) => JSON.stringify({ rules });
+
+    it('policyRules runs sbx policy ls --json for the global rules, or a VM’s', async () => {
+      const { spawn, calls } = setup({ stdout: rulesJson(rule(1, { scope: 'global' })) });
+      const client = createSbxClient({ spawn });
+      expect(await client.policyRules()).toMatchObject({
+        ok: true,
+        value: [{ id: 'rule-1', scope: 'global', decision: 'allow' }],
+      });
+      expectSbxCall(calls[0], ['--no-input', 'policy', 'ls', '--json']);
+      await client.policyRules(NAME);
+      expectSbxCall(calls[1], ['--no-input', 'policy', 'ls', NAME, '--json']);
+    });
+
+    it('policyRules reads a listing far above the 64 KiB cap of the other commands', async () => {
+      const many = Array.from({ length: 300 }, (_, i) => rule(i));
+      const text = rulesJson(...many);
+      expect(text.length).toBeGreaterThan(64 * 1024);
+      const { spawn } = setup({ stdout: text });
+      const result = await createSbxClient({ spawn }).policyRules(NAME);
+      expect(result.ok && result.value).toHaveLength(300);
+    });
+
+    it('policyRules reports bad output, not fewer rules, for output cut at its cap', async () => {
+      const many = Array.from({ length: 3000 }, (_, i) => rule(i));
+      const text = rulesJson(...many);
+      expect(text.length).toBeGreaterThan(1024 * 1024);
+      const { spawn } = setup({ stdout: text });
+      expect(await createSbxClient({ spawn }).policyRules(NAME)).toEqual({
+        ok: false,
+        failure: 'bad-output',
+      });
+    });
+
+    it('policyRules maps bad output, an error exit, a missing sbx and a refused name', async () => {
+      for (const stdout of ['', 'not json', '[]', '{"rules":[{"id":"x"}]}']) {
+        const { spawn } = setup({ stdout });
+        expect(await createSbxClient({ spawn }).policyRules()).toEqual({
+          ok: false,
+          failure: 'bad-output',
+        });
+      }
+      const failing = setup({ stdout: rulesJson(), exit: { policy: 1 } });
+      expect(await createSbxClient({ spawn: failing.spawn }).policyRules()).toEqual({
+        ok: false,
+        failure: 'exit',
+      });
+      expect(await createSbxClient({ spawn: notInstalled }).policyRules()).toEqual({
+        ok: false,
+        failure: 'not-installed',
+      });
+      const refused = setup();
+      expect(await createSbxClient({ spawn: refused.spawn }).policyRules('other-sandbox')).toEqual({
+        ok: false,
+        failure: 'exit',
+      });
+      expect(refused.calls).toHaveLength(0);
+    });
+
+    it('policyAllow runs sbx policy allow with the exact argv and reads the new rule id', async () => {
+      const { spawn, calls } = setup({
+        stdout: `Added rule ${RULE_ID} to policy local (scope: sandbox:${NAME}): example.com [tcp]\n`,
+      });
+      expect(await createSbxClient({ spawn }).policyAllow(NAME, 'Example.com:443')).toEqual({
+        ok: true,
+        value: { kind: 'added', ruleId: RULE_ID },
+      });
+      expectSbxCall(calls[0], [
+        '--no-input',
+        'policy',
+        'allow',
+        'network',
+        '--sandbox',
+        NAME,
+        '--protocol',
+        'tcp',
+        'example.com:443',
+      ]);
+    });
+
+    it('policyAllow reads "already covered" as success with no new rule', async () => {
+      const { spawn } = setup({
+        stdout: `Already covered in policy local (scope: sandbox:${NAME}): example.com [tcp] (by rule "${RULE_ID}")\n`,
+      });
+      expect(await createSbxClient({ spawn }).policyAllow(NAME, 'example.com')).toEqual({
+        ok: true,
+        value: { kind: 'covered' },
+      });
+    });
+
+    it('policyAllow does not call an answer it cannot read a success', async () => {
+      const { spawn } = setup({ stdout: `done ${SECRET}\n` });
+      const { logger, records } = recordingLogger();
+      expect(await createSbxClient({ spawn, logger }).policyAllow(NAME, 'example.com')).toEqual({
+        ok: false,
+        failure: 'bad-output',
+      });
+      expect(JSON.stringify(records)).not.toContain(SECRET);
+      const failing = setup({ stdout: 'Added rule x to policy y', exit: { policy: 1 } });
+      expect(
+        await createSbxClient({ spawn: failing.spawn }).policyAllow(NAME, 'a.example.org'),
+      ).toEqual({
+        ok: false,
+        failure: 'exit',
+      });
+    });
+
+    it('policyRemove runs sbx policy rm with the exact argv', async () => {
+      const { spawn, calls } = setup({ stdout: `Removed rule from policy local: id=${RULE_ID}\n` });
+      expect(await createSbxClient({ spawn }).policyRemove(NAME, RULE_ID)).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expectSbxCall(calls[0], [
+        '--no-input',
+        'policy',
+        'rm',
+        'network',
+        '--force',
+        '--sandbox',
+        NAME,
+        '--id',
+        RULE_ID,
+      ]);
+      const failing = setup({ exit: { policy: 1 } });
+      expect(await createSbxClient({ spawn: failing.spawn }).policyRemove(NAME, RULE_ID)).toEqual({
+        ok: false,
+        failure: 'exit',
+      });
+    });
+
+    it('starts nothing for a host, a name or a rule id core refuses', async () => {
+      const { spawn, calls } = setup();
+      const { logger, records } = recordingLogger();
+      const client = createSbxClient({ spawn, logger });
+      const refused = { ok: false, failure: 'exit' };
+      for (const host of ['--help', '**', '203.0.113.7', 'a.example.org;ls', '']) {
+        expect(await client.policyAllow(NAME, host), host).toEqual(refused);
+      }
+      expect(await client.policyAllow('default', 'a.example.org')).toEqual(refused);
+      expect(await client.policyRemove(NAME, '--all')).toEqual(refused);
+      expect(await client.policyRemove('other-sandbox', RULE_ID)).toEqual(refused);
+      expect(calls).toHaveLength(0);
+      expect(records.every((r) => r.message === 'sbx.command_failed')).toBe(true);
+    });
+  });
 });
