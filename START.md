@@ -145,7 +145,10 @@ the database has unwritten changes in its `-wal` file.
 
 **To go back** (for example to an older version of the app): stop the app, move `acp.sqlite`,
 `acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, copy the backup you want to
-`ACP_DATA_DIR/acp.sqlite`, and start the version of the app that made it. Work done after the
+`ACP_DATA_DIR/acp.sqlite`, and start the **previous** version of the app, the one you ran before
+the upgrade. The backup's name says which migration came next (`acp-before-0019-…` holds the
+schema up to 0018), so do not start the new version on it: it would apply the same migrations
+again. Work done after the
 backup is not in it. These are the only automatic backups: the app makes no other copy of your
 data, so back up the data folder yourself if you want more.
 

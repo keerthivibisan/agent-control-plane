@@ -9,7 +9,7 @@ import {
   statSync,
   statfsSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
 import { BackupError } from './errors.js';
 
@@ -101,6 +101,9 @@ export function backupBeforeMigration(
 ): string {
   const { dir } = options;
   const keep = options.keep ?? DEFAULT_BACKUPS_KEPT;
+  if (!Number.isInteger(keep) || keep < 1) {
+    throw new RangeError(`keep must be a whole number of at least 1, got ${String(keep)}`);
+  }
   const fail = (reason: string, cause?: unknown): BackupError =>
     new BackupError(
       `Cannot back up the database before migration ${String(firstPending).padStart(4, '0')}: ${reason} ` +
@@ -143,9 +146,12 @@ export function backupBeforeMigration(
     const sizeBytes = statSync(path).size;
     if (sizeBytes === 0) throw new Error('the copy is empty');
 
-    const old = listBackups(dir);
+    // The new copy is never pruned, even if a clock change makes an older backup sort after it:
+    // it counts as one of the kept backups, and the others are pruned oldest first.
+    const current = basename(path);
+    const old = listBackups(dir).filter((name) => name !== current);
     let removed = 0;
-    for (const name of old.slice(0, Math.max(0, old.length - keep))) {
+    for (const name of old.slice(0, Math.max(0, old.length - (keep - 1)))) {
       try {
         rmSync(join(dir, name));
         removed++;
@@ -153,6 +159,7 @@ export function backupBeforeMigration(
         // An old backup that cannot be removed does not fail the new one.
       }
     }
+    if (!existsSync(path)) throw new Error('the copy disappeared after it was written');
     options.onBackup?.({ path, sizeBytes, removed });
     return path;
   } catch (error) {

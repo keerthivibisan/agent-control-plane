@@ -202,6 +202,44 @@ describe('backup before migration', () => {
     expect(existsSync(join(dir, 'acp-before-0001-20250101-000000.sqlite.d'))).toBe(true);
   });
 
+  it('never prunes the new backup, even when older ones carry later timestamps', () => {
+    const dir = join(tempDir(), 'backups');
+    mkdirSync(dir, { mode: 0o700 });
+    // A clock set back: six backups that sort after the one about to be made.
+    const later = [1, 2, 3, 4, 5, 6].map((n) => `acp-before-0001-2030010${n}-000000.sqlite`);
+    for (const f of later) writeFileSync(join(dir, f), 'old');
+
+    const path = existing(ONE);
+    const made: string[] = [];
+    openDatabase(path, {
+      migrationsDir: migrations(TWO),
+      backup: backupOptions(dir, { onBackup: (i) => made.push(i.path) }),
+    }).close();
+
+    expect(made).toHaveLength(1);
+    expect(existsSync(made[0] ?? '')).toBe(true);
+    const kept = listBackups(dir);
+    expect(kept).toHaveLength(DEFAULT_BACKUPS_KEPT);
+    expect(kept).toContain('acp-before-0002-20261227-140501.sqlite');
+    expect(kept).not.toContain('acp-before-0001-20300101-000000.sqlite');
+    expect(kept).not.toContain('acp-before-0001-20300102-000000.sqlite');
+  });
+
+  it('refuses a retention count below one before writing anything', () => {
+    const dir = join(tempDir(), 'backups');
+    const path = existing(ONE);
+    for (const keep of [0, -1, 1.5, Number.NaN]) {
+      expect(() =>
+        openDatabase(path, {
+          migrationsDir: migrations(TWO),
+          backup: backupOptions(dir, { keep }),
+        }),
+      ).toThrow(/keep must be/);
+    }
+    expect(listBackups(dir)).toEqual([]);
+    expect(versionsIn(path)).toEqual([1]);
+  });
+
   it('does not overwrite a backup made in the same second', () => {
     const dir = join(tempDir(), 'backups');
     const opts = backupOptions(dir);
