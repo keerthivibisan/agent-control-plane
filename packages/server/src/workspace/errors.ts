@@ -1,3 +1,4 @@
+import type { GatewayRefusal } from '../vm/vm-exec.js';
 /**
  * Why the workspace manager refused or failed. Refusals (`base-dirty`, `base-moved`, ...) are
  * expected outcomes the panel explains to the owner; P3-D maps them to an ErrorDto (ADR-0013 §5).
@@ -87,7 +88,7 @@ export class GitCommandError extends Error {
  */
 export class VmRefusedError extends WorkspaceError {
   constructor(
-    readonly why: 'not-running' | 'stale' | 'unknown' | 'bad-argv',
+    readonly why: GatewayRefusal,
     message: string,
   ) {
     super('invalid-workspace', message);
