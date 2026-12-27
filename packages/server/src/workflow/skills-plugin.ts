@@ -38,11 +38,25 @@ export interface BuiltSkillsPlugin {
   refused: string[];
 }
 
+/**
+ * ADR-0043: where a VM project's plugin goes instead of `<dataDir>/runs/<runId>`: the run's folder
+ * inside the project's VM folder, which the VM can see. Its agents can swap any folder there for a
+ * link at any moment, so the plugin is built in a host-only `stage()` folder and moved, in one
+ * checked `place`, to a new randomly named folder in `dir` (each build gets its own).
+ */
+export interface SkillsPluginTarget {
+  dir: string;
+  stage: () => Promise<string>;
+  place: (staged: string, parent: string, name: string) => Promise<string>;
+}
+
 export interface SkillsPlugins {
   build(input: {
     runId: string;
     projectRoot: string;
     skills: readonly string[];
+    /** Omitted: the legacy folder under the data folder. */
+    into?: SkillsPluginTarget;
   }): Promise<BuiltSkillsPlugin>;
   /** Removes the run's plugin directory (the run ended). Idempotent. */
   remove(runId: string): Promise<void>;
@@ -84,11 +98,14 @@ export function createSkillsPlugins(deps: SkillsPluginDeps): SkillsPlugins {
   }
 
   return {
-    async build({ runId, projectRoot, skills }) {
-      const path = pluginDir(runId);
-      await mkdir(join(path, '.claude-plugin'), { recursive: true, mode: 0o700 });
+    async build({ runId, projectRoot, skills, into }) {
+      // The data folder is the app's: the plugin is written in place. For a VM it is written in a
+      // host-only stage folder first.
+      const path = into === undefined ? pluginDir(runId) : join(await into.stage(), PLUGIN_DIR);
+      const metaDir = join(path, '.claude-plugin');
+      await mkdir(metaDir, { recursive: true, mode: 0o700 });
       await writeAtomic(
-        join(path, '.claude-plugin', 'plugin.json'),
+        join(metaDir, 'plugin.json'),
         `${JSON.stringify({ name: SKILLS_PLUGIN_NAME })}\n`,
       );
       const source = await projectSkillsDir(projectRoot, deps.skills);
@@ -106,7 +123,9 @@ export function createSkillsPlugins(deps: SkillsPluginDeps): SkillsPlugins {
         await writeAtomic(join(target, SKILL_FILE), reducedSkill(name, text));
         copied.push(name);
       }
-      return { path, skills: copied, refused };
+      if (into === undefined) return { path, skills: copied, refused };
+      const placed = await into.place(path, into.dir, `${PLUGIN_DIR}-${randomUUID()}`);
+      return { path: placed, skills: copied, refused };
     },
 
     remove: removeRun,

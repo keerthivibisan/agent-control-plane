@@ -30,11 +30,13 @@ export interface CapabilityRefusal {
   /** One owner-facing sentence (app data only: provider and agent file names), for the ticket. */
   line: string;
   /** A fixed code for logs and diagnostics. */
-  code: 'full-auto' | 'profile-tools' | 'lead-tools' | 'follow-up';
+  code: 'vm' | 'full-auto' | 'profile-tools' | 'lead-tools' | 'follow-up';
 }
 
 /**
  * Why this spec cannot run on this provider, or null when it can. Checked in this order:
+ * - a spec for the project's VM (`vm`, ADR-0043) on an adapter without `projectVm`:
+ *   `vm-unavailable`, so the agent never runs on the host instead;
  * - Full auto or its tightened sandbox (`fullAuto`, `sandbox`) on an adapter without `fullAuto`:
  *   `sandbox-unavailable` (Codex has it since CX-3b: its permission profiles deny reads);
  * - an agent file whose `tools` narrow the role, on an adapter without `profileTools`: dropping the
@@ -47,6 +49,9 @@ export function capabilityRefusal(
   provider: ManagedProviderId,
 ): CapabilityRefusal | null {
   const name = MANAGED_PROVIDER_NAMES[provider];
+  if (spec.vm !== undefined && capabilities.projectVm !== true) {
+    return { failure: 'vm-unavailable', line: vmProviderLine(provider), code: 'vm' };
+  }
   if ((spec.fullAuto !== undefined || spec.sandbox !== undefined) && !capabilities.fullAuto) {
     return {
       failure: 'sandbox-unavailable',
@@ -76,6 +81,11 @@ export function capabilityRefusal(
     };
   }
   return null;
+}
+
+/** Why a provider's agent is not started in a project VM (ADR-0043): app copy, never from a provider. */
+export function vmProviderLine(provider: ManagedProviderId): string {
+  return `${MANAGED_PROVIDER_NAMES[provider]} cannot run inside a project VM yet.`;
 }
 
 /** True when the spec's project skills must be left out: the adapter cannot load them. */

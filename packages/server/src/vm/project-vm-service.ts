@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath, rm, statfs } from 'node:fs/promises';
+import { lstat, mkdir, realpath, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   PROJECT_VM_NAME,
@@ -14,12 +14,15 @@ import type { ProjectVmDto } from '@acp/core/api';
 import type { ProjectVmRepository } from '@acp/db';
 import { HttpError, badRequest, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
+import { createVmLayout } from '../workspace/index.js';
 import type {
   SbxAvailability,
   SbxClient,
   SbxFailure,
   SbxResult,
   ProjectVmService,
+  VmExecLock,
+  VmFolderAccess,
 } from './types.js';
 
 /**
@@ -32,7 +35,13 @@ import type {
  * - one action per project at a time (`vm_busy`), and while one project's VM is being created or
  *   started no other project's create or start runs (`vm_busy`), so two projects can never stop
  *   each other's VM in a loop;
- * - at most one project VM runs at a time: create and start stop the others first (ADR-0043 §2);
+ * - at most one project VM runs at a time: create and start stop the others first (ADR-0043 §2),
+ *   but never one whose agents are running or starting (`inUse`, or a lease of `ensureRunning`):
+ *   that is a 409 `vm_in_use`, and nothing is stopped. One machine-wide lock covers every switch
+ *   (the others' stop and the start) and `ensureRunning`, so an agent never passes the "VM is
+ *   running" check while another project's switch is about to stop that VM;
+ * - a project whose agents run or start has its VM neither created nor removed (409
+ *   `project_busy`), and while its VM is being created its agents are refused, not run on the host;
  * - a failed create leaves no record: the VM is removed on a best effort and the answer is a 502
  *   with a fixed sentence. The startup reconcile removes whatever that left behind;
  * - the project folder is the VM's one workspace; it is only made, or deleted, after `lstat`
@@ -45,6 +54,8 @@ export const MIN_FREE_BYTES = 10 * 1024 ** 3;
 /** How long `sbx version` is trusted. */
 const AVAILABLE_CACHE_MS = 30_000;
 const DEFAULT_LIST_CACHE_MS = 2_000;
+/** A start's lease on a VM that nobody released (a bug in the caller) stops counting after this. */
+const LEASE_MAX_MS = 2 * 60_000;
 
 export interface ProjectVmServiceDeps {
   repo: ProjectVmRepository;
@@ -57,6 +68,12 @@ export interface ProjectVmServiceDeps {
   freeBytes?: (path: string) => Promise<number>;
   /** How long the list of VMs is reused by `status`. Default 2 s; every action drops it. */
   statusCacheMs?: number;
+  /**
+   * ADR-0043 phase 2b: whether a project has agents running (or starting) in its VM. Another
+   * project's create or start never stops such a VM. Omitted: no project is ever in use. A throw
+   * counts as in use (fail closed).
+   */
+  inUse?: (projectId: string) => boolean;
 }
 
 type Action = 'create' | 'start' | 'stop' | 'remove';
@@ -87,11 +104,62 @@ async function lstatOrNull(path: string) {
   }
 }
 
+/** Proof that the machine-wide lock is held: `held` turns false when it is let go. */
+interface LockToken {
+  held: boolean;
+}
+
 const folderUnsafe = (message: string): HttpError =>
   new HttpError(409, 'vm_folder_unsafe', message);
 
-export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmService {
-  const { repo, sbx, logger } = deps;
+export function createProjectVmService(
+  deps: ProjectVmServiceDeps,
+): ProjectVmService & VmFolderAccess & VmExecLock {
+  const { repo, logger } = deps;
+  /**
+   * ADR-0043 §6: the generation of each VM, by name: bumped before every start, stop, create and
+   * removal the app asks for. An agent prepared in one generation is not launched in another (its
+   * VM was stopped, or stopped and started, since).
+   */
+  const generations = new Map<string, number>();
+  const bump = (name: string): void => {
+    generations.set(name, (generations.get(name) ?? 0) + 1);
+  };
+  /** What only reads: no lock needed. */
+  const sbx: Pick<SbxClient, 'available' | 'list'> = {
+    available: () => deps.sbx.available(),
+    list: () => deps.sbx.list(),
+  };
+  /**
+   * ADR-0043 §6: every start, stop, create and removal of a VM, only with the machine-wide lock
+   * held (`token` from `exclusive`): it is serialised with every `sbx exec` of the gateway, so a
+   * VM is never stopped while a launch waits for its start line, and never started behind a host
+   * operation. Each bumps the VM's generation.
+   */
+  function life(token: LockToken): Pick<SbxClient, 'create' | 'start' | 'stop' | 'remove'> {
+    const held = (name: string) => {
+      if (!token.held) throw new Error('A VM was changed without the machine-wide lock');
+      bump(name);
+    };
+    return {
+      create: (input) => {
+        held(input.name);
+        return deps.sbx.create(input);
+      },
+      start: (name) => {
+        held(name);
+        return deps.sbx.start(name);
+      },
+      stop: (name) => {
+        held(name);
+        return deps.sbx.stop(name);
+      },
+      remove: (name) => {
+        held(name);
+        return deps.sbx.remove(name);
+      },
+    };
+  }
   const freeBytes = deps.freeBytes ?? defaultFreeBytes;
   const statusCacheMs = deps.statusCacheMs ?? DEFAULT_LIST_CACHE_MS;
   const projectsDir = join(deps.dataDir, 'projects');
@@ -100,6 +168,10 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
   const inflight = new Map<string, Promise<void>>();
   /** Projects whose VM and folder are being removed with them: no new action starts. */
   const removing = new Set<string>();
+  /** The machine-wide lock of VM switching and `ensureRunning` (a queue of waiters). */
+  let switchTail: Promise<void> = Promise.resolve();
+  /** The leases of agent starts, by project: when each was taken. */
+  const leases = new Map<string, Set<{ at: number }>>();
 
   // ---- sbx answers, reused briefly. A cached promise also joins concurrent callers. ----
   let availableCache: { at: number; value: Promise<SbxAvailability> } | undefined;
@@ -126,6 +198,58 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
   const dropListCache = (): void => {
     listCache = undefined;
   };
+
+  /**
+   * Runs `run` alone on this machine: no other switch of VMs, `ensureRunning`, exec of the gateway
+   * or lifecycle change (`life`) runs at the same time. Not re-entrant: `run` must not call it
+   * again; it gets the token that proves it holds the lock.
+   */
+  async function exclusive<T>(run: (token: LockToken) => Promise<T>): Promise<T> {
+    const before = switchTail;
+    let release: () => void = () => undefined;
+    switchTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await before;
+    const token = { held: true };
+    try {
+      return await run(token);
+    } finally {
+      token.held = false;
+      release();
+    }
+  }
+
+  // Re-entry is explicit: code already inside the lock (a switch's `stopOthers`, `ensureRunning`'s
+  // start, `create`) passes its `token` to `life` and never takes the lock again; `life` refuses
+  // a token that is no longer held.
+
+  /** An agent start holds its project's VM until `release` (idempotent). */
+  function takeLease(projectId: string): () => void {
+    const lease = { at: deps.now().getTime() };
+    const held = leases.get(projectId) ?? new Set<{ at: number }>();
+    held.add(lease);
+    leases.set(projectId, held);
+    return () => {
+      const current = leases.get(projectId);
+      current?.delete(lease);
+      if (current?.size === 0) leases.delete(projectId);
+    };
+  }
+
+  function hasLease(projectId: string): boolean {
+    const held = leases.get(projectId);
+    if (held === undefined) return false;
+    const now = deps.now().getTime();
+    for (const lease of [...held]) {
+      if (now - lease.at >= LEASE_MAX_MS) {
+        held.delete(lease);
+        logger.log('warn', 'project vm: a lease was never released', { projectId });
+      }
+    }
+    if (held.size === 0) leases.delete(projectId);
+    return held.size > 0;
+  }
 
   // ---- helpers ----
   function projectOrThrow(projectId: string): void {
@@ -254,18 +378,63 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
     return real === expected;
   }
 
+  /** Create and remove never run under agents that start or run in the project (409). */
+  function refuseWhileInUse(projectId: string): void {
+    if (isInUse(projectId)) {
+      throw new HttpError(
+        409,
+        'project_busy',
+        'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+      );
+    }
+  }
+
+  /** Whether the project has agents in its VM; a failing check counts as yes (fail closed). */
+  function isInUse(projectId: string): boolean {
+    if (hasLease(projectId)) return true;
+    if (deps.inUse === undefined) return false;
+    try {
+      return deps.inUse(projectId);
+    } catch (error) {
+      logger.log('warn', 'project vm: in-use check failed', errorFields(error));
+      return true;
+    }
+  }
+
   /**
    * Stops every other running project VM: those with a record, and those that are ACP-owned
    * without one (a leftover the reconcile has not removed yet). A failure stops the action.
+   * Phase 2b: a VM whose agents are running is never stopped; the action is refused (409
+   * `vm_in_use`) before any VM is stopped.
    */
-  async function stopOthers(projectId: string, sandboxes: readonly SbxSandbox[]): Promise<void> {
+  async function stopOthers(
+    projectId: string,
+    sandboxes: readonly SbxSandbox[],
+    token: LockToken,
+  ): Promise<void> {
     const own = nameOf(projectId);
-    const recorded = new Set(repo.list().map((r) => r.name));
+    const records = repo.list();
+    const recorded = new Set(records.map((r) => r.name));
     const root = await projectsRoot();
+    const others: SbxSandbox[] = [];
     for (const entry of sandboxes) {
       if (entry.status !== 'running' || entry.name === own) continue;
       if (!recorded.has(entry.name) && !(root.ok && (await isAcpOwned(entry, root.real)))) continue;
-      const stopped = await sbx.stop(entry.name);
+      others.push(entry);
+    }
+    // Only a VM with a record can hold agents: an agent starts through the record.
+    for (const entry of others) {
+      const owner = records.find((r) => r.name === entry.name);
+      if (owner !== undefined && isInUse(owner.projectId)) {
+        throw new HttpError(
+          409,
+          'vm_in_use',
+          "Another project's VM is running agents. Wait until they finish, or stop that project's runs, then try again; only one VM runs at a time.",
+        );
+      }
+    }
+    for (const entry of others) {
+      const stopped = await life(token).stop(entry.name);
       if (!stopped.ok) {
         logger.log('warn', 'project vm: other vm not stopped', {
           projectId,
@@ -388,32 +557,43 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
           'Less than 10 GiB of disk is free where the app keeps its data',
         );
       }
+      // Agents that started before this slot was taken are seen here; those that start later find
+      // `creating` and are refused, so none runs on the host while the VM comes up.
+      refuseWhileInUse(projectId);
       const workspace = await ensureFolder(projectId);
-      await stopOthers(projectId, sandboxes);
-      let created: SbxResult<void>;
-      try {
-        created = await sbx.create({ name, memoryMiB, workspace });
-      } catch (error) {
-        if (!(error instanceof ProjectVmArgvError)) throw error;
-        throw folderUnsafe('The data folder path cannot be used for a VM');
-      }
-      if (!created.ok) {
-        logger.log('warn', 'project vm: create failed', { projectId, failure: created.failure });
-        // A half-made VM would be an orphan: remove it on a best effort.
-        await sbx.remove(name).catch(() => undefined);
-        throw new HttpError(
-          502,
-          'vm_create_failed',
-          `The VM could not be created. ${FAILURE_TEXT[created.failure]}`,
-        );
-      }
-      try {
-        repo.insert({ projectId, name, memoryMiB, workspace });
-      } catch (error) {
-        // E.g. the project was removed while the VM was being made: leave no VM without a record.
-        await sbx.remove(name).catch(() => undefined);
-        throw error;
-      }
+      // The others are listed again inside the lock: one may have been started meanwhile. The
+      // whole create is under it (ADR-0043 §6): no exec or other switch runs while the VM comes up.
+      await exclusive(async (token) => {
+        await stopOthers(projectId, await liveList(), token);
+        let created: SbxResult<void>;
+        try {
+          created = await life(token).create({ name, memoryMiB, workspace });
+        } catch (error) {
+          if (!(error instanceof ProjectVmArgvError)) throw error;
+          throw folderUnsafe('The data folder path cannot be used for a VM');
+        }
+        if (!created.ok) {
+          logger.log('warn', 'project vm: create failed', { projectId, failure: created.failure });
+          // A half-made VM would be an orphan: remove it on a best effort.
+          await life(token)
+            .remove(name)
+            .catch(() => undefined);
+          throw new HttpError(
+            502,
+            'vm_create_failed',
+            `The VM could not be created. ${FAILURE_TEXT[created.failure]}`,
+          );
+        }
+        try {
+          repo.insert({ projectId, name, memoryMiB, workspace });
+        } catch (error) {
+          // E.g. the project was removed while the VM was being made: leave no VM without a record.
+          await life(token)
+            .remove(name)
+            .catch(() => undefined);
+          throw error;
+        }
+      });
       logger.log('info', 'project vm created', { projectId, memoryMiB });
     });
   }
@@ -421,22 +601,24 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
   async function start(projectId: string): Promise<ProjectVmDto> {
     projectOrThrow(projectId);
     const name = nameOf(projectId);
-    return guarded(projectId, 'start', async () => {
-      if (repo.get(projectId) === undefined) throw absent();
-      const sandboxes = await liveList();
-      await stopOthers(projectId, sandboxes);
-      const started = await sbx.start(name);
-      if (!started.ok) {
-        logger.log('warn', 'project vm: start failed', { projectId, failure: started.failure });
-        repo.setLastError(
-          projectId,
-          `The VM could not be started. ${FAILURE_TEXT[started.failure]}`,
-        );
-        throw new HttpError(502, 'vm_start_failed', 'The VM could not be started');
-      }
-      repo.setLastError(projectId, null);
-      logger.log('info', 'project vm started', { projectId });
-    });
+    return guarded(projectId, 'start', () =>
+      exclusive(async (token) => {
+        if (repo.get(projectId) === undefined) throw absent();
+        const sandboxes = await liveList();
+        await stopOthers(projectId, sandboxes, token);
+        const started = await life(token).start(name);
+        if (!started.ok) {
+          logger.log('warn', 'project vm: start failed', { projectId, failure: started.failure });
+          repo.setLastError(
+            projectId,
+            `The VM could not be started. ${FAILURE_TEXT[started.failure]}`,
+          );
+          throw new HttpError(502, 'vm_start_failed', 'The VM could not be started');
+        }
+        repo.setLastError(projectId, null);
+        logger.log('info', 'project vm started', { projectId });
+      }),
+    );
   }
 
   async function stop(projectId: string): Promise<ProjectVmDto> {
@@ -444,7 +626,7 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
     const name = nameOf(projectId);
     return guarded(projectId, 'stop', async () => {
       if (repo.get(projectId) === undefined) throw absent();
-      const stopped = await sbx.stop(name);
+      const stopped = await exclusive((token) => life(token).stop(name));
       if (!stopped.ok) {
         logger.log('warn', 'project vm: stop failed', { projectId, failure: stopped.failure });
         repo.setLastError(
@@ -462,7 +644,8 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
     const name = nameOf(projectId);
     return guarded(projectId, 'remove', async () => {
       if (repo.get(projectId) === undefined) throw absent();
-      const removed = await sbx.remove(name);
+      refuseWhileInUse(projectId);
+      const removed = await exclusive((token) => life(token).remove(name));
       if (!removed.ok) {
         logger.log('warn', 'project vm: remove failed', { projectId, failure: removed.failure });
         repo.setLastError(
@@ -474,6 +657,204 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
       repo.remove(projectId);
       logger.log('info', 'project vm removed', { projectId });
     });
+  }
+
+  // ---- before an agent starts (phase 2b) ----
+  const BUSY_REASON = "Another action on this project's VM is still running.";
+  const UNKNOWN_REASON = "The project's VM could not be checked.";
+
+  const sentence = (text: string): string => (text.endsWith('.') ? text : `${text}.`);
+
+  /** The app's own sentence for a refused or failed action; never `sbx`'s words. */
+  function reasonOf(projectId: string, error: unknown): string {
+    if (error instanceof HttpError) {
+      // `start` keeps the cause (the app's sentence) in the record; the 502 text is the short form.
+      if (error.code === 'vm_start_failed') {
+        return repo.get(projectId)?.lastError ?? sentence(error.message);
+      }
+      return sentence(error.message);
+    }
+    logger.log('warn', 'project vm: ensure running failed', errorFields(error));
+    return UNKNOWN_REASON;
+  }
+
+  async function ensureRunning(
+    projectId: string,
+  ): Promise<{ ok: true; name: string; release: () => void } | { ok: false; reason: string }> {
+    try {
+      if (removing.has(projectId)) {
+        return { ok: false, reason: 'This project is being removed.' };
+      }
+      if (repo.get(projectId) === undefined) {
+        return { ok: false, reason: 'This project has no VM; create one first.' };
+      }
+      const name = nameOf(projectId);
+      // The owner's start of this VM in flight: wait for it, then look at the VM as it is.
+      if (busy.get(projectId) === 'start') await inflight.get(projectId);
+      if (busy.has(projectId) || removing.has(projectId)) return { ok: false, reason: BUSY_REASON };
+
+      // Alone on the machine from the first look at the VM until the lease is taken: another
+      // project's switch cannot stop this VM in between, and several agents of this project start
+      // one after another (the first starts the VM, the others find it running).
+      return await exclusive(async (token) => {
+        if (removing.has(projectId) || repo.get(projectId) === undefined) {
+          return { ok: false as const, reason: 'This project has no VM; create one first.' };
+        }
+        const running = (sandboxes: readonly SbxSandbox[]): boolean =>
+          sandboxes.find((s) => s.name === name)?.status === 'running';
+
+        // A running VM needs no slot: agents of one project must not block each other.
+        const first = await liveList();
+        if (running(first) && !busy.has(projectId)) {
+          return { ok: true as const, name, release: takeLease(projectId) };
+        }
+
+        await locked(projectId, 'start', async () => {
+          // Everything is read again under the slot: the VM may have changed while this waited.
+          if (repo.get(projectId) === undefined) throw absent();
+          const sandboxes = await liveList();
+          if (running(sandboxes)) return;
+          if (!sandboxes.some((s) => s.name === name)) {
+            throw new HttpError(
+              409,
+              'vm_gone',
+              "This project's VM no longer exists in Docker Sandboxes; remove it and create a new one.",
+            );
+          }
+          await stopOthers(projectId, sandboxes, token);
+          const started = await life(token).start(name);
+          if (!started.ok) {
+            logger.log('warn', 'project vm: start failed', {
+              projectId,
+              failure: started.failure,
+            });
+            repo.setLastError(
+              projectId,
+              `The VM could not be started. ${FAILURE_TEXT[started.failure]}`,
+            );
+            throw new HttpError(502, 'vm_start_failed', 'The VM could not be started');
+          }
+          repo.setLastError(projectId, null);
+          logger.log('info', 'project vm started', { projectId });
+        });
+        return { ok: true as const, name, release: takeLease(projectId) };
+      });
+    } catch (error) {
+      try {
+        return { ok: false, reason: reasonOf(projectId, error) };
+      } catch {
+        return { ok: false, reason: UNKNOWN_REASON };
+      }
+    }
+  }
+
+  const FORCED_STOP_NOTE =
+    'An agent did not stop when asked, so the VM was stopped. Its work is not trusted.';
+
+  async function forceStop(projectId: string): Promise<boolean> {
+    try {
+      const name = nameOf(projectId);
+      // An action in flight (a start, say) finishes first; the slot is then ours.
+      for (let i = 0; i < 3 && busy.has(projectId); i++) await inflight.get(projectId);
+      if (repo.get(projectId) === undefined) return true;
+      const stopped = await locked(projectId, 'stop', async () => {
+        // Under the machine-wide lock: never while a launch waits for its start line, and never
+        // between the gateway's check of the VM and its exec.
+        const result = await exclusive((token) => life(token).stop(name));
+        if (!result.ok) {
+          logger.log('warn', 'project vm: forced stop failed', {
+            projectId,
+            failure: result.failure,
+          });
+          repo.setLastError(
+            projectId,
+            `An agent did not stop and the VM could not be stopped. ${FAILURE_TEXT[result.failure]}`,
+          );
+          return false;
+        }
+        repo.setLastError(projectId, FORCED_STOP_NOTE);
+        logger.log('warn', 'project vm stopped because an agent did not stop', { projectId });
+        return true;
+      });
+      return stopped;
+    } catch (error) {
+      logger.log('warn', 'project vm: forced stop failed', errorFields(error));
+      return false;
+    }
+  }
+
+  function creating(projectId: string): boolean {
+    return busy.get(projectId) === 'create';
+  }
+
+  /**
+   * ADR-0043 §6: the exec gateway's lock. `run` gets the VM's state as sbx reports it now (never
+   * cached) and its generation, while the machine-wide lock of VM switching is held, so nothing
+   * the app does can stop or start a VM until `run` is done. Not re-entrant.
+   */
+  async function withExecLock<T>(
+    projectId: string,
+    run: (vm: {
+      name: string;
+      state: 'running' | 'down' | 'unknown';
+      generation: number;
+    }) => Promise<T>,
+  ): Promise<T> {
+    const name = nameOf(projectId);
+    return exclusive(async () => {
+      dropListCache();
+      const listed = await list().catch(() => null);
+      let state: 'running' | 'down' | 'unknown' = 'unknown';
+      if (listed !== null && listed.ok) {
+        const status = listed.value.find((v) => v.name === name)?.status;
+        state =
+          status === 'running'
+            ? 'running'
+            : status === undefined || status === 'stopped'
+              ? 'down'
+              : 'unknown';
+      }
+      return run({ name, state, generation: generations.get(name) ?? 0 });
+    });
+  }
+
+  /**
+   * ADR-0043 §6: one access to the project's VM folder. Under the machine-wide lock the VM's state
+   * is read from sbx (never from a cache): running, `running` gets a lease (no switch stops the VM
+   * meanwhile) and runs after the lock is let go; stopped or gone, `stopped` runs while the lock
+   * is held, so no start (the owner's, an agent's, a switch) can run until the host is done.
+   */
+  async function useVm<T>(
+    projectId: string,
+    ops: { running: (name: string) => Promise<T>; stopped: () => Promise<T> },
+  ): Promise<T> {
+    const name = nameOf(projectId);
+    let lease: (() => void) | undefined;
+    const held = await exclusive(async () => {
+      dropListCache();
+      const listed = await list();
+      if (!listed.ok) throw new HttpError(503, 'sbx_unavailable', FAILURE_TEXT[listed.failure]);
+      const status = listed.value.find((s) => s.name === name)?.status;
+      if (status === 'running') {
+        lease = takeLease(projectId);
+        return { inVm: true as const };
+      }
+      if (status === undefined || status === 'stopped') {
+        return { inVm: false as const, value: await ops.stopped() };
+      }
+      // `starting`, `stopping` or a state this app does not know: neither is safe.
+      throw new HttpError(
+        409,
+        'vm_state_unknown',
+        "The project's VM is neither running nor stopped; try again in a moment",
+      );
+    });
+    if (!held.inVm) return held.value;
+    try {
+      return await ops.running(name);
+    } finally {
+      lease?.();
+    }
   }
 
   // ---- removing a project, and the startup reconcile ----
@@ -503,8 +884,13 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
           return 'refused';
       }
     }
-    await rm(real, { recursive: true, force: true });
-    return 'removed';
+    // ADR-0043: moved out of the agents' reach first (a VM may still run), then removed.
+    const outcome = await createVmLayout({ dataDir: deps.dataDir }).trash(folder);
+    if (outcome === 'left') {
+      logger.log('warn', 'project vm: folder left unremoved', { projectId });
+      return 'refused';
+    }
+    return outcome === 'missing' ? 'missing' : 'removed';
   }
 
   /**
@@ -534,7 +920,7 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
         return 'skipped';
       }
     }
-    const removed = await sbx.remove(name);
+    const removed = await exclusive((token) => life(token).remove(name));
     if (removed.ok) return 'removed';
     logger.log('warn', 'project vm: not removed with its project', {
       projectId,
@@ -561,12 +947,18 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
       } catch (error) {
         logger.log('warn', 'project vm: record not removed', errorFields(error));
       }
-      let folder: 'removed' | 'missing' | 'refused' | 'failed';
-      try {
-        folder = await removeFolder(projectId, protect);
-      } catch (error) {
-        folder = 'failed';
-        logger.log('warn', 'project vm: folder not removed', errorFields(error));
+      let folder: 'removed' | 'missing' | 'refused' | 'failed' | 'kept';
+      if (vm !== 'removed' && vm !== 'missing') {
+        // ADR-0043 §6: a sandbox that may still run (or one this app does not own, which may
+        // mount it) keeps the folder: the host removes in it only once no VM can.
+        folder = 'kept';
+      } else {
+        try {
+          folder = await removeFolder(projectId, protect);
+        } catch (error) {
+          folder = 'failed';
+          logger.log('warn', 'project vm: folder not removed', errorFields(error));
+        }
       }
       logger.log('info', 'project vm removed with its project', { projectId, vm, folder });
     } catch (error) {
@@ -611,7 +1003,9 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
           // and the record is read again under it, not taken from a snapshot made before.
           const result = await locked<'kept' | 'removed' | 'failed'>(id, 'remove', async () => {
             if (repo.get(id) !== undefined) return 'kept';
-            return (await sbx.remove(entry.name)).ok ? 'removed' : 'failed';
+            return (await exclusive((token) => life(token).remove(entry.name))).ok
+              ? 'removed'
+              : 'failed';
           });
           if (result === 'removed') removed++;
           else if (result === 'failed') failed++;
@@ -628,5 +1022,18 @@ export function createProjectVmService(deps: ProjectVmServiceDeps): ProjectVmSer
     return { removed };
   }
 
-  return { status, create, start, stop, remove, removeForProject, reconcile };
+  return {
+    status,
+    create,
+    start,
+    stop,
+    remove,
+    removeForProject,
+    reconcile,
+    ensureRunning,
+    forceStop,
+    creating,
+    useVm,
+    withExecLock,
+  };
 }

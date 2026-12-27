@@ -679,16 +679,24 @@ export const FULL_AUTO_FAILURE_ACTIVITY: Readonly<Record<ManagedFailureCode, str
     'Could not start: its provider is not available on this computer (not installed, too old or not signed in)',
   'unsafe-git-location':
     "Could not start: the project's git folder is where the agent's sandbox could change it",
+  'vm-unavailable':
+    "Could not start: the project's virtual machine could not be prepared (Docker Sandboxes is missing, not signed in or not running)",
 };
 
 /** The engine's message to the lead about it: every later helper would fail the same way. */
 export function fullAutoFailureNote(role: string, id: string, code: ManagedFailureCode): string {
   // ADR-0031: the provider's own refusals are not about Full auto, so they say so plainly.
-  if (code === 'provider-unavailable' || code === 'unsafe-git-location') {
+  if (
+    code === 'provider-unavailable' ||
+    code === 'unsafe-git-location' ||
+    code === 'vm-unavailable'
+  ) {
     const reason =
       code === 'provider-unavailable'
         ? 'its provider is not available on this computer'
-        : "the project's git folder is where its sandbox could change it";
+        : code === 'vm-unavailable'
+          ? "the project's virtual machine could not be prepared (ADR-0043)"
+          : "the project's git folder is where its sandbox could change it";
     return `${role} (agentId ${id}) could not start: ${reason}, so it did no work and never ran unprotected. Every helper of the same provider would fail the same way: do not start more of them. Once every change is decided, call request_review so the owner sees why.`;
   }
   const why =

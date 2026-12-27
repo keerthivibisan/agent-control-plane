@@ -1,14 +1,34 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { GitBranchNameSchema, HARNESS_MANIFEST_PATH } from '@acp/core';
 import { z } from 'zod';
 import { errorFields, silentLogger, type Logger } from '../logger.js';
 import { changedFiles, parseNumstat, type ChangedFile } from './diff.js';
 import { GitCommandError, WorkspaceError } from './errors.js';
 import { AGENT_ATTACHMENTS_DIR } from '../attachments/agent-copies.js';
-import { createGitRunner, type GitRunner } from './git.js';
+import {
+  VM_TREE_GIT_ENV,
+  createGitRunner,
+  isInsideRoot,
+  type GitResult,
+  type GitRunner,
+} from './git.js';
 import { assertSafeId, branchFor, isSafeId } from './ids.js';
+import { createVmLayout, type VmFolderReach } from './vm-layout.js';
+import { addVmWorktree, commonDirOf, registeredAdminDir } from './vm-worktree.js';
 import { outputPathspecs, readSmallFile, setupOutputsOf } from './setup-outputs.js';
 import {
   ALWAYS_PROTECTED,
@@ -39,6 +59,9 @@ import {
  *   default branch.
  * - Git operations are serialized per worktree and per repository (U-V: concurrent `git add` in one
  *   worktree collided on its index). A worktree's lock is always taken before its repository's.
+ * - ADR-0043 (proposed): a project with a VM sees one host folder, `<dataDir>/projects/<id>/`, so
+ *   its helpers' worktrees, ticket checkouts and read checkouts live there (`vm-layout.ts`). Every
+ *   other project keeps the folders above, unchanged.
  */
 
 export interface Workspace {
@@ -55,6 +78,11 @@ export interface Workspace {
   baseBranch: string;
   /** The commit the worktree started from; reviews diff against it. */
   baseCommit: string;
+  /**
+   * ADR-0043: the project the worktree belongs to. A worktree inside a project's VM folder is
+   * only accepted when this names that project; the legacy folder does not need it.
+   */
+  projectId?: string | undefined;
 }
 
 /** For P3-D: a workspace read back from the database is parsed and re-checked before use. */
@@ -67,6 +95,7 @@ export const WorkspaceSchema = z.object({
   branch: z.string().min(1),
   baseBranch: z.string().min(1),
   baseCommit: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/),
+  projectId: z.string().min(1).optional(),
 });
 
 export interface WorkspaceChanges {
@@ -100,6 +129,11 @@ export interface MergeOptions {
 
 /** ADR-0021: where a new worktree starts instead of the project's HEAD. */
 export interface CreateOptions {
+  /**
+   * ADR-0043: the project the worktree is for. For a project with a VM the worktree is made inside
+   * its VM folder; without a VM (or without this) it is made in the legacy folder.
+   */
+  projectId?: string;
   /** The ticket branch and its tip commit: the worktree starts there and reviews diff against it. */
   from?: { branch: string; commit: string };
   /**
@@ -213,6 +247,32 @@ export interface CleanupResult {
   failed: number;
 }
 
+/**
+ * ADR-0043: a read-only role's detached checkout inside a project's VM folder
+ * (`<vm folder>/read/<runId>`, or `read/assistant`).
+ */
+export interface ReadCheckout {
+  projectId: string;
+  /** The run id, or `assistant`. */
+  name: string;
+  /** Top of the project's git repository; the checkout is registered there. */
+  repoRoot: string;
+  /** The checkout itself. */
+  path: string;
+  /** Where the role works: the checkout plus the project's subfolder inside its repository. */
+  cwd: string;
+  /** The commit checked out. */
+  commit: string;
+}
+
+/** The owner's checkout and the commit a read checkout shows. */
+export interface ReadCheckoutInput {
+  projectId: string;
+  /** The registered project folder (the owner's checkout); the repository is found from it. */
+  projectRoot: string;
+  commit: string;
+}
+
 export interface WorkspaceManager {
   create(
     projectRoot: string,
@@ -274,6 +334,12 @@ export interface WorkspaceManager {
   sealedHead(ws: Workspace): Promise<string | null>;
   /** Commits the helper's pending edits (one commit, attributed to the app) and reports the change. */
   seal(ws: Workspace, options?: { role?: string }): Promise<SealResult>;
+  /**
+   * ADR-0043 §6: before a new turn in an agent's VM tree. When a merge's files could not be
+   * written into the tree (it is behind its branch), they are written again; otherwise it throws
+   * `VM_TREE_BEHIND`. Nothing to do for a tree that is in step, or outside a VM folder.
+   */
+  syncVmTree(ws: Workspace): Promise<void>;
   /**
    * F-1: the worktree's git directories, absolute (`--git-dir`, its private folder under the
    * repository's `worktrees/`, and `--git-common-dir`, the repository's `.git`), each also as its
@@ -349,14 +415,62 @@ export interface WorkspaceManager {
   ): Promise<{ headCommit: string; baseHead: string }>;
   /** Deletes the ticket branch (`branch -D`). Only for a branch the database records as the run's. */
   discardTicketBranch(ref: TicketBranchRef): Promise<void>;
-  /** A temporary detached checkout of `commit` under `<dataDir>/ticket-checkouts/<runId>/`. */
-  checkoutCommit(projectRoot: string, runId: string, commit: string): Promise<CommitCheckout>;
+  /**
+   * A temporary detached checkout of `commit` under `<dataDir>/ticket-checkouts/<runId>/`, or, for
+   * a project with a VM (`options.projectId`, ADR-0043), under its VM folder.
+   */
+  checkoutCommit(
+    projectRoot: string,
+    runId: string,
+    commit: string,
+    options?: { projectId?: string },
+  ): Promise<CommitCheckout>;
   removeCheckout(checkout: CommitCheckout): Promise<void>;
   /**
-   * On start: removes every temporary commit checkout (none survives a restart). One of a run
-   * `runExists` says is gone (ADR-0036) is deleted with the file system only, no git command.
+   * On start: removes every temporary commit checkout (none survives a restart), in the legacy
+   * folder and in every project's VM folder. One of a run `runExists` says is gone (ADR-0036) is
+   * deleted with the file system only, no git command.
    */
   cleanupCheckouts(runExists?: (runId: string) => boolean): Promise<number>;
+
+  // ------------------------------------------------------------- ADR-0043 read checkouts
+
+  /**
+   * For a project with a VM only (else `invalid-workspace`): creates, or moves to `commit`, the
+   * detached checkout `<vm folder>/read/<runId>` for the run's read-only roles. A refresh removes
+   * and re-adds it, so edits made in it are gone and no git command runs inside the VM folder.
+   */
+  readCheckout(input: ReadCheckoutInput & { runId: string }): Promise<ReadCheckout>;
+  /** Removes the run's read checkout. Idempotent. */
+  dropReadCheckout(input: { projectId: string; projectRoot: string; runId: string }): Promise<void>;
+  /** The project assistant's read checkout, `<vm folder>/read/assistant`, at `commit`. */
+  assistantCheckout(input: ReadCheckoutInput): Promise<ReadCheckout>;
+  /**
+   * On start: removes the read checkouts of every project's VM folder that no run needs: the
+   * assistant's always (no chat survives a restart), a run's when `runExists` says the run is gone
+   * (file system only, no git command; ADR-0036) or, without `runExists`, every one.
+   */
+  cleanupReadCheckouts(runExists?: (runId: string) => boolean): Promise<number>;
+
+  // ------------------------------------------------------------- ADR-0043 run folders
+
+  /**
+   * For a project with a VM only (else undefined): the run's folder inside its VM folder,
+   * `<vm folder>/runs/<runId>/<segments…>`, made one level at a time with a link check at each
+   * (an agent in the VM is root and could plant one). It holds what the VM must see but the
+   * data folder's `runs/` cannot show it: the lead's attachment copies and the skills plugin.
+   */
+  vmRunFolder(
+    projectId: string,
+    runId: string,
+    segments?: readonly string[],
+  ): Promise<({ path: string } & VmPlacer) | undefined>;
+  /** ADR-0043: how to put files in a project's VM folder, or undefined when it has no VM. */
+  vmPlacer(projectId: string): Promise<VmPlacer | undefined>;
+  /** Removes `<vm folder>/runs/<runId>`; a link in its place is removed itself, never followed. */
+  removeVmRunFolder(projectId: string, runId: string): Promise<void>;
+  /** On start: removes every run folder of every project's VM folder (no agent survives). */
+  cleanupVmRunFolders(): Promise<number>;
 
   // ------------------------------------------------------------- ADR-0030 conflict resolution
 
@@ -402,6 +516,20 @@ export interface WorkspaceManager {
   ): Promise<LineCounts | null>;
 }
 
+/**
+ * ADR-0043: writing into a project's VM folder, which its agents can change at any moment. Build
+ * the content in `stage()` (host-only), then `place` it at a new name in a folder made with
+ * `childDir`; nothing is written file by file through an agent-writable folder.
+ */
+export interface VmPlacer {
+  /** `<parent>/<name>`, made when absent; refuses a link or a file in its place. */
+  childDir: (parent: string, name: string) => Promise<string>;
+  /** A fresh, empty host-only folder outside every project folder. */
+  stage: () => Promise<string>;
+  /** Moves `staged` (inside a `stage()` folder) to `<parent>/<name>`, checked; see `VmLayout`. */
+  place: (staged: string, parent: string, name: string) => Promise<string>;
+}
+
 export interface LineCounts {
   files: number;
   additions: number | null;
@@ -412,6 +540,26 @@ export interface WorkspaceManagerDeps {
   dataDir: string;
   git?: GitRunner;
   logger?: Logger;
+  /**
+   * ADR-0043: the VM workspace the database records for a project, or undefined when it has no VM.
+   * Only such a project's agent folders move into `<dataDir>/projects/<id>/`.
+   */
+  projectRootOf?: (projectId: string) => string | undefined;
+  /**
+   * ADR-0043: the project's registered folder (the owner's checkout). Start-up cleanup of a VM
+   * folder asks this repository, never the folder's own `.git`; absent, such folders are removed
+   * with the file system only.
+   */
+  ownerRootOf?: (projectId: string) => string | undefined;
+  /** ADR-0043: which project folders start-up sweeps may enter (see `VmLayoutDeps`). */
+  vmSweepable?: (projectId: string) => boolean;
+  /** Tests only: the `rename` that places a folder in a VM folder (see `VmLayoutDeps`). */
+  vmRename?: (from: string, to: string) => Promise<void>;
+  /**
+   * ADR-0043 §6: how a VM folder is reached (`sbx exec`). Without it every write, removal and
+   * snapshot of a VM folder is refused.
+   */
+  vmReach?: VmFolderReach | undefined;
 }
 
 export const DEFAULT_MAX_DIFF_BYTES = 512 * 1024;
@@ -426,6 +574,36 @@ export const SAFE_GIT_CONFIG: readonly string[] = [
   'submodule.recurse=false',
 ];
 
+/**
+ * ADR-0043: added to every host git call on a tree a project's VM can write (after the trusted
+ * `--git-dir` and `--work-tree`). No attributes file of the owner's (the tree's own
+ * `.gitattributes` still apply, but only drivers the owner configured can run, and a seal refuses
+ * a filter the owner did not configure), and no submodule is looked into.
+ */
+export const VM_TREE_GIT_CONFIG: readonly string[] = [
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'diff.ignoreSubmodules=all',
+  '-c',
+  'status.submoduleSummary=false',
+];
+
+/**
+ * ADR-0043: the folders a project's VM can write, as given and as real paths. Git never discovers
+ * a repository inside them (`confinedRoots` of the git runner, and the manager's own check).
+ */
+export function vmConfinedRoots(dataDir: string): string[] {
+  const roots = [join(dataDir, 'projects')];
+  try {
+    const real = join(realpathSync(dataDir), 'projects');
+    if (!roots.includes(real)) roots.push(real);
+  } catch {
+    // The data folder does not exist yet: its real path is the one given.
+  }
+  return roots;
+}
+
 /** Commits the manager makes are attributed to the app, so they never need the owner's identity. */
 export const COMMIT_CONFIG: readonly string[] = [
   '-c',
@@ -439,16 +617,37 @@ export const COMMIT_CONFIG: readonly string[] = [
 /** A full commit id, as `rev-parse` prints it. */
 const FULL_COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const CHECKOUTS_DIR = 'ticket-checkouts';
+/** The assistant's read checkout is named like this; a run id can never be (see `readCheckout`). */
+const ASSISTANT_CHECKOUT = 'assistant';
+/**
+ * ADR-0043 §6: the answer while an agent's VM tree is behind its branch (a merge's files could not
+ * be written into it). Every use that reads the tree tries again first.
+ */
+export const VM_TREE_BEHIND =
+  "The agent's folder in the VM is missing a merge that could not be written into it; it is written again before its next seal or turn, or discard the change.";
+
 /** The most conflicting file names kept on a refusal (core's `ChangeReviewDto.conflictFiles`). */
 const MAX_CONFLICT_FILES = 100;
 const DIFF_BASE = ['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv'] as const;
 
 export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceManager {
-  const git = deps.git ?? createGitRunner();
-  const logger = deps.logger ?? silentLogger;
   if (!isAbsolute(deps.dataDir)) {
     throw new WorkspaceError('invalid-workspace', 'dataDir must be an absolute path');
   }
+  const confinedRoots = vmConfinedRoots(deps.dataDir);
+  const git = deps.git ?? createGitRunner({ confinedRoots });
+  const logger = deps.logger ?? silentLogger;
+  const inConfined = (path: string) => confinedRoots.some((root) => isInsideRoot(path, root));
+
+  /** ADR-0043: the project folders of projects with a VM; absent, every project is legacy. */
+  const vm = createVmLayout({
+    dataDir: deps.dataDir,
+    projectRootOf: deps.projectRootOf,
+    ...(deps.vmRename !== undefined && { rename: deps.vmRename }),
+    ...(deps.vmSweepable !== undefined && { sweepable: deps.vmSweepable }),
+    exec: deps.vmReach?.exec,
+    argv: deps.vmReach?.argv,
+  });
 
   let rootPromise: Promise<string> | undefined;
   /** `<dataDir>/worktrees`, created on first use and resolved through symlinks (macOS /private). */
@@ -482,6 +681,14 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   const repoKey = (repoRoot: string) => `repo:${repoRoot}`;
 
   async function run(args: readonly string[], cwd: string, maxOutputBytes?: number) {
+    // ADR-0043: inside a VM folder git would trust a `.git` an agent can rewrite; such a tree is
+    // only reached through `treeGit`, with its git folder from the owner's repository.
+    if (inConfined(cwd)) {
+      throw new WorkspaceError(
+        'invalid-workspace',
+        'Host git does not run in a VM folder without its trusted git folder',
+      );
+    }
     return git([...SAFE_GIT_CONFIG, ...args], {
       cwd,
       ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
@@ -513,6 +720,441 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     }
   }
 
+  /** Git bound to one tree: `run`, `out`, `probe` and `test` without a `cwd`. */
+  interface BoundGit {
+    run(args: readonly string[], maxOutputBytes?: number, input?: string): Promise<GitResult>;
+    out(args: readonly string[]): Promise<string>;
+    probe(args: readonly string[]): Promise<string | null>;
+    test(args: readonly string[]): Promise<boolean>;
+  }
+
+  function bind(
+    exec: (args: readonly string[], maxOutputBytes?: number, input?: string) => Promise<GitResult>,
+  ): BoundGit {
+    return {
+      run: exec,
+      out: async (args) => (await exec(args)).stdout,
+      async probe(args) {
+        try {
+          return (await exec(args)).stdout.trim();
+        } catch (error) {
+          if (error instanceof GitCommandError) return null;
+          throw error;
+        }
+      },
+      async test(args) {
+        try {
+          await exec(args);
+          return true;
+        } catch (error) {
+          if (error instanceof GitCommandError && error.exitCode === 1) return false;
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** Git in a trusted folder (the owner's repository, a host-only checkout). */
+  const at = (cwd: string): BoundGit =>
+    bind((args, maxOutputBytes) => run(args, cwd, maxOutputBytes));
+
+  const placer: VmPlacer = {
+    childDir: (parent, name) => vm.childDir(parent, name),
+    stage: () => vm.stage(),
+    place: (staged, parent, name) => vm.place(staged, parent, name),
+  };
+
+  /** Git in the owner's repository, for `vm-worktree.ts`. */
+  const trustedGit = (args: readonly string[], cwd: string) => run(args, cwd);
+
+  /**
+   * ADR-0043: adds a worktree into `<parent>/<name>` of a VM folder without git ever writing
+   * there (`addVmWorktree`), and remembers its git folder.
+   */
+  async function addInVm(
+    repoRoot: string,
+    parent: string,
+    name: string,
+    add: (path: string) => string[],
+    prepare?: (staged: string) => Promise<void>,
+  ): Promise<string> {
+    return addVmWorktree({
+      vm,
+      git: trustedGit,
+      repoRoot,
+      parent,
+      name,
+      add,
+      ...(prepare !== undefined && { prepare }),
+    });
+  }
+
+  /**
+   * ADR-0030 in a VM project: the resolver's merge of the target, made in the new worktree while
+   * it is still in its host-only stage (git writes only there). Conflicts stay for the resolver;
+   * any other failure refuses the worktree.
+   */
+  async function mergeForResolver(staged: string, target: string): Promise<void> {
+    try {
+      await run([...COMMIT_CONFIG, 'merge', '--quiet', '--no-commit', '--no-ff', target], staged);
+    } catch (error) {
+      const merging = await probe(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], staged);
+      if (merging === null || merging === '') {
+        throw new WorkspaceError(
+          'git-failed',
+          `Could not prepare the merge for the resolver (${errorName(error)})`,
+        );
+      }
+    }
+  }
+
+  /** A VM tree's git folder by tree path, re-checked against the owner's repository on each use. */
+  const adminDirs = new Map<string, string>();
+
+  /**
+   * ADR-0043: the git folder (`<common dir>/worktrees/<name>`) the owner's repository keeps for
+   * the worktree at `path`. Found from the repository only, never from the tree: its `gitdir` file
+   * must name exactly `<path>/.git`. The tree's own `.git` is never read, so a forged one (a file
+   * or a whole folder with its own config, hooks or filters) has no effect.
+   */
+  async function adminDirOf(repoRoot: string, path: string): Promise<string> {
+    const want = join(path, '.git');
+    const recordedIs = async (dir: string) =>
+      (await readFile(join(dir, 'gitdir'), 'utf8').catch(() => null))?.trim() === want;
+    const cached = adminDirs.get(path);
+    if (cached !== undefined && (await recordedIs(cached))) return cached;
+    adminDirs.delete(path);
+    if (!isAbsolute(repoRoot) || inConfined(repoRoot)) {
+      throw new WorkspaceError('invalid-workspace', "The tree's repository is not the owner's");
+    }
+    const common = await commonDirOf(trustedGit, repoRoot);
+    if (inConfined(common)) {
+      throw new WorkspaceError('invalid-workspace', "The tree's repository is not the owner's");
+    }
+    const dir = await registeredAdminDir(common, path);
+    if (dir !== null) {
+      adminDirs.set(path, dir);
+      return dir;
+    }
+    throw new WorkspaceError(
+      'invalid-workspace',
+      "The VM tree is not a worktree registered in the project's repository",
+    );
+  }
+
+  /**
+   * ADR-0043 §6: the git of each VM tree whose operation is running (`withTree`), by tree path.
+   * Operations on one tree are serial (`worktreeKey`), so there is at most one per path.
+   */
+  const vmSessions = new Map<string, BoundGit>();
+
+  /**
+   * Git for a worktree or checkout. Outside a VM folder: git in the folder, as always. Inside one,
+   * only within `withTree`: the work tree is then a host-only copy, never the agent's folder.
+   */
+  function treeGit(w: { repoRoot: string; path: string }): Promise<BoundGit> {
+    if (!inConfined(w.path)) {
+      return Promise.resolve(
+        bind((args, maxOutputBytes, input) =>
+          git([...SAFE_GIT_CONFIG, ...args], {
+            cwd: w.path,
+            ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+            ...(input === undefined ? {} : { input }),
+          }),
+        ),
+      );
+    }
+    const session = vmSessions.get(w.path);
+    if (session === undefined) {
+      return Promise.reject(
+        new WorkspaceError(
+          'invalid-workspace',
+          "Host git reaches an agent's VM tree only through a host-only copy",
+        ),
+      );
+    }
+    return Promise.resolve(session);
+  }
+
+  /** ADR-0043 §6: heavy folders left out of a snapshot, unless the tree's HEAD tracks one. */
+  const SNAPSHOT_SKIPPED_NAMES = ['node_modules', '.venv', '__pycache__'] as const;
+
+  /**
+   * Runs `fn` with git for the tree `w`. Outside a VM folder: git in the tree. Inside one (ADR-0043
+   * §6): the git folder is the one the owner's repository registered (`adminDirOf`), and the work
+   * tree is a host-only folder: an empty one, or with `snapshot`, a copy of the agent's tree made
+   * by the VM (`VmLayout.snapshot`) without `.git`, the attachment copies, the declared setup
+   * outputs and heavy folders the tree's HEAD does not track. Host git never runs in, reads or
+   * writes the agent's folder; a change git makes to the copy (a merge) is written back into the
+   * tree from inside the VM (`writeBack`). The copy is removed afterwards.
+   */
+  async function withTree<T>(
+    w: Workspace,
+    snapshot: boolean,
+    fn: (g: BoundGit, copy: string | null) => Promise<T>,
+  ): Promise<T> {
+    if (!inConfined(w.path)) return fn(await treeGit(w), null);
+    const nested = vmSessions.get(w.path);
+    if (nested !== undefined) return fn(nested, null);
+    const gitDir = await adminDirOf(w.repoRoot, w.path);
+    const empty = await vm.stage();
+    let workTree = empty;
+    const g = bind((args, maxOutputBytes, input) =>
+      git(
+        [
+          `--git-dir=${gitDir}`,
+          `--work-tree=${workTree}`,
+          ...SAFE_GIT_CONFIG,
+          ...VM_TREE_GIT_CONFIG,
+          ...args,
+        ],
+        {
+          cwd: workTree,
+          env: VM_TREE_GIT_ENV,
+          ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+          ...(input === undefined ? {} : { input }),
+        },
+      ),
+    );
+    vmSessions.set(w.path, g);
+    let copy: string | null = null;
+    try {
+      if (snapshot) {
+        const outputs = await setupOutputs(w);
+        const tracked = await g.out(['ls-tree', '-r', '-z', '--name-only', 'HEAD']);
+        const parts = new Set(tracked.split('\0').flatMap((p) => p.split('/')));
+        const names = [
+          AGENT_ATTACHMENTS_DIR,
+          ...SNAPSHOT_SKIPPED_NAMES.filter((n) => !parts.has(n)),
+        ];
+        copy = await vm.snapshot(w.path, { names, paths: outputs });
+        workTree = copy;
+        // A tree left behind its branch (a write-back that failed, or never ended) is brought up
+        // to it first, and then copied again: the first copy is what the VM had before.
+        if (await resyncIfBehind(w, g, gitDir)) {
+          await vm.dropSnapshot(copy);
+          copy = null;
+          copy = await vm.snapshot(w.path, { names, paths: outputs });
+          workTree = copy;
+        }
+      }
+      return await fn(g, copy);
+    } finally {
+      vmSessions.delete(w.path);
+      await rm(empty, { recursive: true, force: true });
+      if (copy !== null) await vm.dropSnapshot(copy);
+    }
+  }
+
+  /** The files a commit range changed: written (added, changed) and removed. */
+  async function changesBetween(
+    g: BoundGit,
+    from: string,
+    to: string,
+  ): Promise<{ write: string[]; remove: string[] }> {
+    const raw = (
+      await g.out(['diff-tree', '-r', '-z', '--no-renames', '--name-status', from, to])
+    ).split('\0');
+    const write: string[] = [];
+    const remove: string[] = [];
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const status = raw[i] ?? '';
+      const name = raw[i + 1] ?? '';
+      if (name === '') continue;
+      if (status === 'D') remove.push(name);
+      else write.push(name);
+    }
+    return { write, remove };
+  }
+
+  /**
+   * ADR-0043 §6: after git changed the host-only copy of a VM tree from `from` to `to` (a merge),
+   * writes the files that changed into the agent's tree from inside the VM, and removes those that
+   * went. Nothing else in the tree is touched.
+   */
+  async function writeBack(
+    w: Workspace,
+    g: BoundGit,
+    copy: string | null,
+    from: string,
+    to: string,
+  ): Promise<void> {
+    if (copy === null) return;
+    if (from !== to) {
+      const { write, remove } = await changesBetween(g, from, to);
+      try {
+        await vm.overwrite(w.path, copy, write, remove);
+      } catch (error) {
+        logger.log('warn', 'workspace.vm_write_back_failed', errorFields(error));
+        // HEAD moved but the tree did not: the mark written before the merge stays, so no seal
+        // runs (it would record the old files as reverting the merge) until it is written again.
+        throw new WorkspaceError('invalid-workspace', VM_TREE_BEHIND);
+      }
+    }
+    await clearBehind(w.path);
+  }
+
+  /**
+   * ADR-0043 §6: a merge into a VM tree's branch, made in its host-only copy. The intent is written
+   * to disk first (`markBehind`, the commit the tree is at), so a crash after HEAD moves, or while
+   * the files go into the VM, leaves the tree marked behind; `writeBack` clears it once the VM has
+   * the files. A merge that did not move HEAD clears it too.
+   */
+  async function mergeInCopy(
+    w: Workspace,
+    g: BoundGit,
+    copy: string | null,
+    merge: () => Promise<void>,
+  ): Promise<string> {
+    const from = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+    if (copy !== null) await markBehind(w.path, from);
+    try {
+      await merge();
+    } catch (error) {
+      const now = (await g.probe(['rev-parse', '--verify', 'HEAD^{commit}'])) ?? '';
+      if (copy !== null && now === from) await clearBehind(w.path);
+      throw error;
+    }
+    const to = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+    await writeBack(w, g, copy, from, to);
+    return to;
+  }
+
+  // ---- ADR-0043 §6: VM trees left behind their branch by a write-back that failed ----
+
+  /** `<dataDir>/vm-out-of-sync/<sha256 of the tree path>.json`: host-only, survives a restart. */
+  const behindDir = join(deps.dataDir, 'vm-out-of-sync');
+  const BehindSchema = z.object({
+    path: z.string(),
+    from: z.string().regex(/^[0-9a-f]{40,64}$/),
+  });
+  /** The commit each marked tree's files are at (in the VM); its branch may be further on. */
+  let behind: Map<string, string> | undefined;
+  const behindFile = (path: string) =>
+    join(behindDir, `${createHash('sha256').update(path).digest('hex')}.json`);
+
+  /** The trees marked behind, read from disk on first use (the start-up check). */
+  async function behindTrees(): Promise<Map<string, string>> {
+    if (behind !== undefined) return behind;
+    const found = new Map<string, string>();
+    for (const name of await readdir(behindDir).catch(() => [] as string[])) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const parsed = BehindSchema.parse(
+          JSON.parse(await readFile(join(behindDir, name), 'utf8')),
+        );
+        found.set(parsed.path, parsed.from);
+      } catch (error) {
+        logger.log('warn', 'workspace.vm_behind_marker_unreadable', errorFields(error));
+      }
+    }
+    behind ??= found;
+    return behind;
+  }
+
+  async function markBehind(path: string, from: string): Promise<void> {
+    const trees = await behindTrees();
+    // The earliest commit the tree is still at stays the start of the range.
+    const at = trees.get(path) ?? from;
+    await mkdir(behindDir, { recursive: true, mode: 0o700 });
+    const file = behindFile(path);
+    await writeFile(`${file}.tmp`, JSON.stringify({ path, from: at }), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+    trees.set(path, at);
+  }
+
+  async function clearBehind(path: string): Promise<void> {
+    const trees = await behindTrees();
+    if (!trees.delete(path)) return;
+    await rm(behindFile(path), { force: true });
+  }
+
+  /**
+   * Writes a behind tree's missing merge into it again. The files the branch changed since the
+   * commit the tree is at are checked out of the branch's commit into a fresh host-only folder
+   * (with its own index; nothing from the agent's tree, so no link of it is ever followed) and
+   * sent into the VM; the files the range removed are removed there. True when it wrote anything
+   * (the caller copies the tree again); false when the tree was not marked, or its branch never
+   * moved (the mark is then cleared). Throws `VM_TREE_BEHIND` while it cannot.
+   */
+  async function resyncIfBehind(w: Workspace, g: BoundGit, gitDir: string): Promise<boolean> {
+    const from = (await behindTrees()).get(w.path);
+    if (from === undefined) return false;
+    const to = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+    if (to === from) {
+      await clearBehind(w.path);
+      return false;
+    }
+    const stage = await vm.stage();
+    try {
+      const { write, remove } = await changesBetween(g, from, to);
+      const fresh = join(stage, 'files');
+      await mkdir(fresh, { mode: 0o700 });
+      if (write.length > 0) {
+        await git(
+          [
+            `--git-dir=${gitDir}`,
+            `--work-tree=${fresh}`,
+            ...SAFE_GIT_CONFIG,
+            ...VM_TREE_GIT_CONFIG,
+            'checkout',
+            to,
+            '--pathspec-from-file=-',
+            '--pathspec-file-nul',
+          ],
+          {
+            cwd: fresh,
+            // Its own index: the tree's index (the one in the owner's git folder) is not touched.
+            env: { ...VM_TREE_GIT_ENV, GIT_INDEX_FILE: join(stage, 'index') },
+            input: write.map((p) => `:(literal)${p}`).join('\0'),
+          },
+        );
+      }
+      await vm.overwrite(w.path, fresh, write, remove);
+    } catch (error) {
+      logger.log('warn', 'workspace.vm_resync_failed', errorFields(error));
+      throw new WorkspaceError('invalid-workspace', VM_TREE_BEHIND);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+    await clearBehind(w.path);
+    logger.log('info', 'workspace.vm_tree_resynced', {});
+    return true;
+  }
+
+  /**
+   * ADR-0043: refuses to seal a VM tree whose `.gitattributes` names a filter driver the owner's
+   * configuration does not define. Git would skip such a filter, but nothing an agent writes
+   * chooses what git runs on the host.
+   */
+  async function refuseForeignFilters(g: BoundGit): Promise<void> {
+    const configured = new Set<string>();
+    const listed = await g.probe([
+      'config',
+      '--get-regexp',
+      '^filter\\..*\\.(clean|smudge|process|required)$',
+    ]);
+    for (const line of (listed ?? '').split('\n')) {
+      const key = line.split(' ')[0] ?? '';
+      if (key.startsWith('filter.')) configured.add(key.slice(7, key.lastIndexOf('.')));
+    }
+    const files = await g.out(['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+    if (files === '') return;
+    const attrs = (
+      await g.run(['check-attr', '-z', '--stdin', 'filter'], undefined, files)
+    ).stdout.split('\0');
+    for (let i = 0; i + 2 < attrs.length; i += 3) {
+      const value = attrs[i + 2] ?? '';
+      if (value === 'unspecified' || value === 'unset' || value === 'set') continue;
+      if (!configured.has(value)) {
+        throw new WorkspaceError(
+          'invalid-workspace',
+          "The agent's tree names a git filter the project does not configure",
+        );
+      }
+    }
+  }
+
   async function validate(ws: Workspace): Promise<Workspace> {
     const parsed = WorkspaceSchema.safeParse(ws);
     if (!parsed.success) throw new WorkspaceError('invalid-workspace', 'Malformed workspace');
@@ -521,10 +1163,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     assertSafeId(w.agentId, 'agentId');
     const root = await worktreesRoot();
     // A record from the database is only trusted if it names exactly what `create` would have
-    // made, so a tampered row can never point `discard` at another directory or branch.
+    // made, so a tampered row can never point `discard` at another directory or branch. Two
+    // layouts exist: the legacy folder, and the VM folder of the project the record names.
     const ok =
       isAbsolute(w.repoRoot) &&
-      w.path === join(root, w.runId, w.agentId) &&
+      (w.path === join(root, w.runId, w.agentId) || (await inVmFolder(w))) &&
       w.branch === branchFor(w.runId, w.agentId) &&
       (w.cwd === w.path || w.cwd.startsWith(w.path + sep)) &&
       !relative(w.path, w.cwd).split(sep).includes('..') &&
@@ -533,11 +1176,21 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     return w;
   }
 
+  /** ADR-0043: the worktree is where `create` puts it for a project with a VM, for that project. */
+  async function inVmFolder(w: Workspace): Promise<boolean> {
+    const place = await vm.locate(w.path);
+    if (place === undefined || w.projectId !== place.projectId) return false;
+    const vmRoot = await vm.rootOf(place.projectId);
+    return vmRoot !== undefined && w.path === join(vmRoot, 'worktrees', w.runId, w.agentId);
+  }
+
   async function requireWorktree(w: Workspace): Promise<void> {
-    if (!(await exists(w.path))) {
+    const g = await treeGit(w);
+    // ADR-0043 §6: a VM tree is never looked at from the host; a missing one fails its snapshot.
+    if (!inConfined(w.path) && !(await exists(w.path))) {
       throw new WorkspaceError('invalid-workspace', 'The worktree no longer exists');
     }
-    const head = await probe(['symbolic-ref', '--quiet', 'HEAD'], w.path);
+    const head = await g.probe(['symbolic-ref', '--quiet', 'HEAD']);
     if (head !== `refs/heads/${w.branch}`) {
       throw new WorkspaceError(
         'workspace-branch-changed',
@@ -555,13 +1208,14 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * those of the owner's checkout (whose setup steps are the ones that ran). Never staged.
    */
   async function setupOutputs(w: Workspace): Promise<string[]> {
+    const g = await treeGit(w);
     const subdir = relative(w.path, w.cwd).split(sep).join('/');
     const prefix = subdir === '' ? '' : `${subdir}/`;
     const key = `${w.repoRoot}\0${w.baseCommit}\0${prefix}`;
     let fromBase = baseOutputs.get(key);
     if (fromBase === undefined) {
       fromBase = setupOutputsOf(
-        await probe(['show', `${w.baseCommit}:${prefix}${HARNESS_MANIFEST_PATH}`], w.path),
+        await g.probe(['show', `${w.baseCommit}:${prefix}${HARNESS_MANIFEST_PATH}`]),
       );
       baseOutputs.set(key, fromBase);
     }
@@ -579,32 +1233,28 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * a folder the repository already tracks is left as it was.
    */
   async function stageAll(w: Workspace): Promise<void> {
+    const g = await treeGit(w);
+    if (inConfined(w.path)) await refuseForeignFilters(g);
     const outputs = await setupOutputs(w);
-    await run(
-      [
-        'add',
-        '--all',
-        '--',
-        ':/',
-        `:(top,exclude)${AGENT_ATTACHMENTS_DIR}`,
-        ...outputPathspecs('', outputs, 'top,exclude'),
-      ],
-      w.path,
-    );
-    await run(
-      [
-        'rm',
-        '-r',
-        '--cached',
-        '--quiet',
-        '--ignore-unmatch',
-        '--',
-        `:(top)${AGENT_ATTACHMENTS_DIR}`,
-      ],
-      w.path,
-    );
+    await g.run([
+      'add',
+      '--all',
+      '--',
+      ':/',
+      `:(top,exclude)${AGENT_ATTACHMENTS_DIR}`,
+      ...outputPathspecs('', outputs, 'top,exclude'),
+    ]);
+    await g.run([
+      'rm',
+      '-r',
+      '--cached',
+      '--quiet',
+      '--ignore-unmatch',
+      '--',
+      `:(top)${AGENT_ATTACHMENTS_DIR}`,
+    ]);
     if (outputs.length > 0) {
-      await run(['reset', '--quiet', '--', ...outputPathspecs('', outputs, 'top')], w.path);
+      await g.run(['reset', '--quiet', '--', ...outputPathspecs('', outputs, 'top')]);
     }
   }
 
@@ -614,10 +1264,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * its history.
    */
   async function refuseCommittedCopies(w: Workspace, commit: string): Promise<void> {
-    const listed = await out(
-      ['rev-list', `${w.baseCommit}..${commit}`, '--', `:(top)${AGENT_ATTACHMENTS_DIR}`],
-      w.path,
-    );
+    const g = await treeGit(w);
+    const listed = await g.out([
+      'rev-list',
+      `${w.baseCommit}..${commit}`,
+      '--',
+      `:(top)${AGENT_ATTACHMENTS_DIR}`,
+    ]);
     if (listed.trim() !== '') {
       throw new WorkspaceError(
         'invalid-workspace',
@@ -626,10 +1279,12 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     }
     const outputs = await setupOutputs(w);
     if (outputs.length === 0) return;
-    const touched = await out(
-      ['rev-list', `${w.baseCommit}..${commit}`, '--', ...outputPathspecs('', outputs, 'top')],
-      w.path,
-    );
+    const touched = await g.out([
+      'rev-list',
+      `${w.baseCommit}..${commit}`,
+      '--',
+      ...outputPathspecs('', outputs, 'top'),
+    ]);
     if (touched.trim() !== '') {
       throw new WorkspaceError(
         'invalid-workspace',
@@ -639,6 +1294,8 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   }
 
   async function removeIfEmpty(dir: string): Promise<void> {
+    // ADR-0043 §6: nothing in a VM folder is removed from the host (an empty folder stays).
+    if (inConfined(dir)) return;
     try {
       await rmdir(dir);
     } catch {
@@ -646,7 +1303,25 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     }
   }
 
+  /**
+   * ADR-0043: removes a folder of a VM folder through the trash (`VmLayout.trash`): moved out of
+   * the agents' reach in one checked rename, only then removed. A move that did not check out is
+   * left and logged, never removed.
+   */
+  async function trashVm(path: string): Promise<void> {
+    // In the VM while it runs, through the host trash while it is held stopped (`VmLayout.remove`).
+    const outcome = await vm.remove(path);
+    if (outcome === 'left') logger.log('warn', 'workspace.vm_folder_left_unremoved', {});
+  }
+
   async function removeWorktree(repoCwd: string | null, path: string): Promise<void> {
+    if (inConfined(path)) {
+      // Git never removes a VM tree in place (it would recurse through folders an agent can
+      // swap); the tree goes through the trash, and its registration is pruned afterwards.
+      await trashVm(path);
+      if (repoCwd !== null) await probe(['worktree', 'prune'], repoCwd);
+      return;
+    }
     if (repoCwd !== null) {
       try {
         await run(['worktree', 'remove', '--force', '--force', path], repoCwd);
@@ -858,8 +1533,8 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   }
 
   /** Names of unmerged files in `cwd` (a merge in progress), at most MAX_CONFLICT_FILES. */
-  async function conflictNames(cwd: string): Promise<string[]> {
-    const names = await probe(['diff', '--name-only', '--diff-filter=U', '-z'], cwd);
+  async function conflictNames(g: BoundGit): Promise<string[]> {
+    const names = await g.probe(['diff', '--name-only', '--diff-filter=U', '-z']);
     return (names ?? '')
       .split('\0')
       .filter((n) => n !== '')
@@ -870,15 +1545,21 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
    * `merge --no-ff <commit>` in `cwd` with the app's identity; on any failure the merge is aborted
    * and refused as `merge-conflict` with the conflicting file names.
    */
-  async function mergeOrAbort(cwd: string, commit: string, message: string): Promise<void> {
+  async function mergeOrAbort(g: BoundGit, commit: string, message: string): Promise<void> {
     try {
-      await run(
-        [...COMMIT_CONFIG, 'merge', '--quiet', '--no-edit', '--no-ff', '-m', message, commit],
-        cwd,
-      );
+      await g.run([
+        ...COMMIT_CONFIG,
+        'merge',
+        '--quiet',
+        '--no-edit',
+        '--no-ff',
+        '-m',
+        message,
+        commit,
+      ]);
     } catch {
-      const files = await conflictNames(cwd);
-      await probe(['merge', '--abort'], cwd);
+      const files = await conflictNames(g);
+      await g.probe(['merge', '--abort']);
       throw new WorkspaceError(
         'merge-conflict',
         files.length > 0
@@ -890,13 +1571,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   }
 
   async function diffRange(
-    cwd: string,
+    g: BoundGit,
     range: string,
     maxDiffBytes: number,
   ): Promise<WorkspaceChanges> {
-    const nameStatus = await out([...DIFF_BASE, '-z', '--name-status', range, '--'], cwd);
-    const numstat = await out([...DIFF_BASE, '-z', '--numstat', range, '--'], cwd);
-    const diff = await run([...DIFF_BASE, range, '--'], cwd, maxDiffBytes);
+    const nameStatus = await g.out([...DIFF_BASE, '-z', '--name-status', range, '--']);
+    const numstat = await g.out([...DIFF_BASE, '-z', '--numstat', range, '--']);
+    const diff = await g.run([...DIFF_BASE, range, '--'], maxDiffBytes);
     return {
       files: changedFiles(nameStatus, numstat),
       diff: diff.stdout,
@@ -919,16 +1600,37 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     subdir: string,
     runId: string,
     commit: string,
+    vmRoot?: string,
   ): Promise<CommitCheckout> {
     assertSafeId(runId, 'runId');
-    const runDir = join(await checkoutsRoot(), runId);
-    await mkdir(runDir, { recursive: true });
-    const path = join(runDir, randomUUID());
+    let runDir: string;
+    if (vmRoot === undefined) {
+      runDir = join(await checkoutsRoot(), runId);
+      await mkdir(runDir, { recursive: true });
+    } else {
+      // ADR-0043: inside the project's VM folder, whose agents could have planted a link.
+      runDir = await vm.childDir(await vm.kindDir(vmRoot, CHECKOUTS_DIR), runId);
+    }
+    let path = join(runDir, randomUUID());
     try {
-      await run(['worktree', 'add', '--quiet', '--detach', path, commit], repoRoot);
+      if (vmRoot === undefined) {
+        await run(['worktree', 'add', '--quiet', '--detach', path, commit], repoRoot);
+      } else {
+        path = await addInVm(repoRoot, runDir, basename(path), (staged) => [
+          '--quiet',
+          '--detach',
+          staged,
+          commit,
+        ]);
+      }
     } catch (error) {
-      await removeWorktree(repoRoot, path);
+      // ADR-0043: a failed placement may have left part of it in the VM; removing it is best effort.
+      await removeWorktree(repoRoot, path).catch((cleanup: unknown) => {
+        logger.log('warn', 'workspace.checkout_cleanup_failed', errorFields(cleanup));
+      });
       await removeIfEmpty(runDir);
+      // ADR-0043: a refused placement says why itself.
+      if (error instanceof WorkspaceError) throw error;
       throw new WorkspaceError(
         'git-failed',
         `Could not prepare a temporary checkout (${errorName(error)})`,
@@ -938,8 +1640,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   }
 
   async function dropCheckout(checkout: CommitCheckout): Promise<void> {
-    const runDir = join(await checkoutsRoot(), checkout.runId);
-    // Only ever a folder this manager made: `<dataDir>/ticket-checkouts/<run>/<uuid>`.
+    // Only ever a folder this manager made: `<dataDir>/ticket-checkouts/<run>/<uuid>`, or the same
+    // inside a project's VM folder (ADR-0043): `<dataDir>/projects/<id>/ticket-checkouts/<run>/<uuid>`.
+    let runDir = join(await checkoutsRoot(), checkout.runId);
+    const place = await vm.locate(checkout.path);
+    if (place !== undefined) runDir = join(place.folder, CHECKOUTS_DIR, checkout.runId);
     const rel = relative(runDir, checkout.path);
     if (!isSafeId(checkout.runId) || rel === '' || rel.includes(sep) || rel.startsWith('.')) {
       throw new WorkspaceError('invalid-workspace', 'Not a temporary checkout');
@@ -954,22 +1659,26 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       assertSafeId(runId, 'runId');
       assertSafeId(agentId, 'agentId');
       const { repoRoot, subdir } = await repoOf(projectRoot);
+      // ADR-0043: a project with a VM gets its worktree inside its VM folder; any other, the legacy one.
+      const projectId = options.projectId;
+      const vmRoot = projectId === undefined ? undefined : await vm.rootOf(projectId);
+      const target0 = options.mergeTarget?.commit;
+      if (target0 !== undefined) assertCommit(target0, 'The target commit');
       const ws = await serial(repoKey(repoRoot), () =>
-        createIn(repoRoot, subdir, runId, agentId, options.from),
+        createIn(repoRoot, subdir, runId, agentId, options.from, vmRoot, projectId, target0),
       );
-      if (options.mergeTarget === undefined) return ws;
+      // ADR-0043 §6: a VM worktree's merge was made in its host-only stage, before it was placed.
+      if (options.mergeTarget === undefined || vmRoot !== undefined) return ws;
       assertCommit(options.mergeTarget.commit, 'The target commit');
       const target = options.mergeTarget.commit;
       return serial(worktreeKey(ws.path), async () => {
+        const g = await treeGit(ws);
         try {
-          await run(
-            [...COMMIT_CONFIG, 'merge', '--quiet', '--no-commit', '--no-ff', target],
-            ws.path,
-          );
+          await g.run([...COMMIT_CONFIG, 'merge', '--quiet', '--no-commit', '--no-ff', target]);
         } catch (error) {
           // Exit 1 with conflicts is the expected case: they stay for the resolver. Anything
           // else (no merge in progress afterwards) is a failure, and the worktree goes.
-          const merging = await probe(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], ws.path);
+          const merging = await g.probe(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
           if (merging === null || merging === '') {
             await removeWorktree(repoRoot, ws.path).catch(() => undefined);
             await deleteBranch(repoRoot, ws.branch).catch(() => undefined);
@@ -985,13 +1694,17 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
 
     async changes(ws, options = {}) {
       const w = await validate(ws);
-      return serial(worktreeKey(w.path), () => changesOf(w, options.maxDiffBytes));
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, true, () => changesOf(w, options.maxDiffBytes)),
+      );
     },
 
     async merge(ws, options = {}) {
       const w = await validate(ws);
       return serial(worktreeKey(w.path), () =>
-        serial(repoKey(w.repoRoot), () => mergeIn(w, options)),
+        serial(repoKey(w.repoRoot), () =>
+          withTree(w, true, (_, copy) => mergeIn(w, options, copy)),
+        ),
       );
     },
 
@@ -1004,39 +1717,25 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           if (repoCwd !== null) await deleteBranch(repoCwd, w.branch);
         };
         await (repoCwd === null ? remove() : serial(repoKey(repoCwd), remove));
+        // Gone with its tree: nothing is left to write back.
+        await clearBehind(w.path);
       });
-      await removeIfEmpty(join(await worktreesRoot(), w.runId));
+      // `validate` proved the path is `<worktrees folder>/<run>/<agent>`, in either layout.
+      await removeIfEmpty(dirname(w.path));
+    },
+
+    async syncVmTree(ws) {
+      const w = await validate(ws);
+      if (!inConfined(w.path) || !(await behindTrees()).has(w.path)) return;
+      // A snapshot brings a behind tree up to its branch, or refuses with `VM_TREE_BEHIND`.
+      await serial(worktreeKey(w.path), () => withTree(w, true, () => Promise.resolve()));
     },
     async cleanupOrphans(keep, runExists) {
       const keepSet = new Set<string>();
       for (const k of keep) keepSet.add(`${k.runId}/${k.agentId}`);
-      const root = await worktreesRoot();
       const result: CleanupResult = { removed: [], kept: 0, failed: 0 };
-      for (const runEntry of await readdir(root, { withFileTypes: true })) {
-        // Anything this manager would not have created is left alone.
-        if (!runEntry.isDirectory() || !isSafeId(runEntry.name)) continue;
-        const runId = runEntry.name;
-        const runDir = join(root, runId);
-        for (const agentEntry of await readdir(runDir, { withFileTypes: true })) {
-          if (!agentEntry.isDirectory() || !isSafeId(agentEntry.name)) continue;
-          const agentId = agentEntry.name;
-          if (keepSet.has(`${runId}/${agentId}`)) {
-            result.kept++;
-            continue;
-          }
-          try {
-            if (runExists !== undefined && !runExists(runId)) {
-              await removeWorktree(null, join(runDir, agentId));
-            } else {
-              await removeOrphan(join(runDir, agentId), branchFor(runId, agentId));
-            }
-            result.removed.push({ runId, agentId });
-          } catch (error) {
-            result.failed++;
-            logger.log('warn', 'workspace.orphan_cleanup_failed', errorFields(error));
-          }
-        }
-        await removeIfEmpty(runDir);
+      for (const root of await folderRoots('worktrees', await worktreesRoot())) {
+        await sweepWorktrees(root, keepSet, runExists, result);
       }
       return result;
     },
@@ -1105,13 +1804,13 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
 
     async sealedHead(ws) {
       const w = await validate(ws);
-      return serial(worktreeKey(w.path), async () => {
-        await requireWorktree(w);
-        // Untracked files too (`--untracked-files=all`): they would be part of a later seal.
-        // ADR-0027 §3: setup outputs are never sealed, so they do not count as pending either.
-        const outputs = await setupOutputs(w);
-        const pending = await out(
-          [
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, true, async (g) => {
+          await requireWorktree(w);
+          // Untracked files too (`--untracked-files=all`): they would be part of a later seal.
+          // ADR-0027 §3: setup outputs are never sealed, so they do not count as pending either.
+          const outputs = await setupOutputs(w);
+          const pending = await g.out([
             'status',
             '--porcelain=v1',
             '-z',
@@ -1119,83 +1818,96 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
             ...(outputs.length === 0
               ? []
               : ['--', ':/', ...outputPathspecs('', outputs, 'top,exclude')]),
-          ],
-          w.path,
-        );
-        if (pending !== '') return null;
-        return (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
-      });
+          ]);
+          if (pending !== '') return null;
+          return (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+        }),
+      );
     },
 
     async seal(ws, options = {}) {
       const w = await validate(ws);
-      return serial(worktreeKey(w.path), async () => {
-        await requireWorktree(w);
-        await stageAll(w);
-        // ADR-0030: a resolver's worktree holds a merge in progress; it is concluded even when the
-        // result's tree equals HEAD's (a merge commit still records the target as merged).
-        const merging = await probe(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], w.path);
-        const inMerge = merging !== null && merging !== '';
-        if (inMerge || !(await test(['diff', '--cached', '--quiet', 'HEAD', '--'], w.path))) {
-          await run(
-            [
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, true, async (g) => {
+          await requireWorktree(w);
+          await stageAll(w);
+          // ADR-0030: a resolver's worktree holds a merge in progress; it is concluded even when the
+          // result's tree equals HEAD's (a merge commit still records the target as merged).
+          const merging = await g.probe(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+          const inMerge = merging !== null && merging !== '';
+          if (inMerge || !(await g.test(['diff', '--cached', '--quiet', 'HEAD', '--']))) {
+            await g.run([
               ...COMMIT_CONFIG,
               'commit',
               '--quiet',
               '--no-verify',
               '-m',
               commitMessage(w, options.role),
-            ],
-            w.path,
-          );
-        }
-        const headCommit = (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
-        await refuseCommittedCopies(w, headCommit);
-        const names = await out(
-          [...DIFF_BASE, '-z', '--name-only', w.baseCommit, headCommit, '--'],
-          w.path,
-        );
-        const all = names.split('\0').filter((n) => n !== '');
-        return {
-          changed: all.length > 0,
-          headCommit,
-          changedFiles: all.length,
-          files: all.slice(0, SEAL_FILES_MAX),
-        };
-      });
+            ]);
+          }
+          const headCommit = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+          await refuseCommittedCopies(w, headCommit);
+          const names = await g.out([
+            ...DIFF_BASE,
+            '-z',
+            '--name-only',
+            w.baseCommit,
+            headCommit,
+            '--',
+          ]);
+          const all = names.split('\0').filter((n) => n !== '');
+          return {
+            changed: all.length > 0,
+            headCommit,
+            changedFiles: all.length,
+            files: all.slice(0, SEAL_FILES_MAX),
+          };
+        }),
+      );
     },
 
     async gitDirs(ws) {
       const w = await validate(ws);
-      return serial(worktreeKey(w.path), async () => {
-        await requireWorktree(w);
-        const raw = (await out(['rev-parse', '--git-dir', '--git-common-dir'], w.path))
-          .split('\n')
-          .map((l) => l.trim())
-          .filter((l) => l !== '');
-        if (raw.length !== 2) {
-          throw new WorkspaceError('git-failed', 'Git did not say where its folders are');
-        }
-        const dirs: string[] = [];
-        for (const dir of raw) {
-          // Relative answers are relative to the worktree folder git ran in.
-          const given = isAbsolute(dir) ? dir : join(w.path, dir);
-          if (!dirs.includes(given)) dirs.push(given);
-          const real = await realpath(given).catch(() => null);
-          if (real !== null && !dirs.includes(real)) dirs.push(real);
-        }
-        return dirs;
-      });
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, false, async (g) => {
+          await requireWorktree(w);
+          const raw = (await g.out(['rev-parse', '--git-dir', '--git-common-dir']))
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l !== '');
+          if (raw.length !== 2) {
+            throw new WorkspaceError('git-failed', 'Git did not say where its folders are');
+          }
+          const dirs: string[] = [];
+          for (const dir of raw) {
+            // Relative answers are relative to the worktree folder git ran in.
+            const given = isAbsolute(dir) ? dir : join(w.path, dir);
+            if (!dirs.includes(given)) dirs.push(given);
+            const real = await realpath(given).catch(() => null);
+            if (real !== null && !dirs.includes(real)) dirs.push(real);
+          }
+          return dirs;
+        }),
+      );
     },
 
     async detachForeignBranch(ws) {
       const w = await validate(ws);
       return serial(worktreeKey(w.path), async () => {
-        if (!(await exists(w.path))) return false;
-        const head = await probe(['symbolic-ref', '--quiet', 'HEAD'], w.path);
-        if (head === null || head === '' || head === `refs/heads/${w.branch}`) return false;
-        await run(['checkout', '--quiet', '--detach'], w.path);
-        return true;
+        const inVm = inConfined(w.path);
+        if (!inVm && !(await exists(w.path))) return false;
+        return withTree(w, false, async (g) => {
+          const head = await g.probe(['symbolic-ref', '--quiet', 'HEAD']);
+          if (head === null || head === '' || head === `refs/heads/${w.branch}`) return false;
+          if (inVm) {
+            // ADR-0043 §6: only HEAD (in the owner's git folder) moves; the tree is not touched.
+            const commit = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+            await g.run(['update-ref', '--no-deref', 'HEAD', commit]);
+          } else {
+            await g.run(['checkout', '--quiet', '--detach']);
+          }
+          return true;
+        });
       });
     },
 
@@ -1276,50 +1988,53 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     async integrate(ws, ticketTip) {
       const w = await validate(ws);
       assertCommit(ticketTip, 'The ticket branch tip');
-      return serial(worktreeKey(w.path), async () => {
-        await requireWorktree(w);
-        // Integration happens on a sealed change only: no edit may slip in unreviewed.
-        await stageAll(w);
-        if (!(await test(['diff', '--cached', '--quiet', 'HEAD', '--'], w.path))) {
-          throw new WorkspaceError(
-            'workspace-unsealed',
-            "The helper's copy has changes that were not sealed; seal it first",
-          );
-        }
-        const known = await probe(
-          ['rev-parse', '--verify', '--quiet', `${ticketTip}^{commit}`],
-          w.path,
-        );
-        if (known !== ticketTip) {
-          throw new WorkspaceError('ticket-branch-missing', 'The ticket branch tip is unknown');
-        }
-        let head = (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
-        // Everything on the helper's branch is already on the ticket branch.
-        if (await test(['merge-base', '--is-ancestor', head, ticketTip], w.path)) {
-          return { outcome: 'no-changes', commit: ticketTip };
-        }
-        if (!(await test(['merge-base', '--is-ancestor', ticketTip, head], w.path))) {
-          await mergeOrAbort(w.path, ticketTip, `Merge the ticket branch into ${w.branch}`);
-          head = (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
-        }
-        if (await test(['diff', '--quiet', ticketTip, head, '--'], w.path)) {
-          return { outcome: 'no-changes', commit: head };
-        }
-        return { outcome: 'integrated', commit: head };
-      });
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, true, async (g, copy) => {
+          await requireWorktree(w);
+          // Integration happens on a sealed change only: no edit may slip in unreviewed.
+          await stageAll(w);
+          if (!(await g.test(['diff', '--cached', '--quiet', 'HEAD', '--']))) {
+            throw new WorkspaceError(
+              'workspace-unsealed',
+              "The helper's copy has changes that were not sealed; seal it first",
+            );
+          }
+          const known = await g.probe([
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            `${ticketTip}^{commit}`,
+          ]);
+          if (known !== ticketTip) {
+            throw new WorkspaceError('ticket-branch-missing', 'The ticket branch tip is unknown');
+          }
+          let head = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+          // Everything on the helper's branch is already on the ticket branch.
+          if (await g.test(['merge-base', '--is-ancestor', head, ticketTip])) {
+            return { outcome: 'no-changes', commit: ticketTip };
+          }
+          if (!(await g.test(['merge-base', '--is-ancestor', ticketTip, head]))) {
+            head = await mergeInCopy(w, g, copy, () =>
+              mergeOrAbort(g, ticketTip, `Merge the ticket branch into ${w.branch}`),
+            );
+          }
+          if (await g.test(['diff', '--quiet', ticketTip, head, '--'])) {
+            return { outcome: 'no-changes' as const, commit: head };
+          }
+          return { outcome: 'integrated' as const, commit: head };
+        }),
+      );
     },
 
     async changeDiff(ws, against, options = {}) {
       const w = await validate(ws);
       assertCommit(against, 'The commit to compare with');
-      return serial(worktreeKey(w.path), async () => {
-        await requireWorktree(w);
-        return diffRange(
-          w.path,
-          `${against}...HEAD`,
-          options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES,
-        );
-      });
+      return serial(worktreeKey(w.path), () =>
+        withTree(w, false, async (g) => {
+          await requireWorktree(w);
+          return diffRange(g, `${against}...HEAD`, options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES);
+        }),
+      );
     },
 
     async advanceTicketBranch(ref, expected, next) {
@@ -1346,7 +2061,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           if (!known) return null;
         }
         return diffRange(
-          repoRoot,
+          at(repoRoot),
           `${base}...${head}`,
           options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES,
         );
@@ -1367,7 +2082,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           throw new WorkspaceError('base-branch-changed', `${ref.baseBranch} no longer exists`);
         }
         const changes = await diffRange(
-          repoRoot,
+          at(repoRoot),
           `${baseHead}...${tip}`,
           options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES,
         );
@@ -1479,7 +2194,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
         const checkout = await addCheckout(repoRoot, subdir, ref.runId, expectedTip);
         let headCommit: string;
         try {
-          await mergeOrAbort(checkout.path, baseHead, `Merge ${ref.baseBranch} into ${ref.branch}`);
+          await mergeOrAbort(
+            at(checkout.path),
+            baseHead,
+            `Merge ${ref.baseBranch} into ${ref.branch}`,
+          );
           headCommit = (
             await out(['rev-parse', '--verify', 'HEAD^{commit}'], checkout.path)
           ).trim();
@@ -1509,10 +2228,12 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       });
     },
 
-    async checkoutCommit(projectRoot, runId, commit) {
+    async checkoutCommit(projectRoot, runId, commit, options = {}) {
       assertCommit(commit, 'The commit');
       const { repoRoot, subdir } = await repoOf(projectRoot);
-      return serial(repoKey(repoRoot), () => addCheckout(repoRoot, subdir, runId, commit));
+      const vmRoot =
+        options.projectId === undefined ? undefined : await vm.rootOf(options.projectId);
+      return serial(repoKey(repoRoot), () => addCheckout(repoRoot, subdir, runId, commit, vmRoot));
     },
 
     async removeCheckout(checkout) {
@@ -1523,33 +2244,122 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     },
 
     async cleanupCheckouts(runExists) {
-      const root = await checkoutsRoot();
       let removed = 0;
-      for (const runEntry of await readdir(root, { withFileTypes: true })) {
-        if (!runEntry.isDirectory() || !isSafeId(runEntry.name)) continue;
-        const runDir = join(root, runEntry.name);
-        for (const entry of await readdir(runDir, { withFileTypes: true })) {
-          if (!entry.isDirectory()) continue;
-          const path = join(runDir, entry.name);
+      for (const root of await folderRoots(CHECKOUTS_DIR, await checkoutsRoot())) {
+        for (const runEntry of await readdir(root, { withFileTypes: true })) {
+          if (!runEntry.isDirectory() || !isSafeId(runEntry.name)) continue;
+          const runDir = join(root, runEntry.name);
+          removed += await sweepCheckouts(runDir, runExists?.(runEntry.name) === false);
+          await removeIfEmpty(runDir);
+        }
+      }
+      return removed;
+    },
+
+    async readCheckout(input) {
+      assertSafeId(input.runId, 'runId');
+      // The assistant's folder has a fixed name; a run can never take it.
+      if (input.runId === ASSISTANT_CHECKOUT) {
+        throw new WorkspaceError('invalid-id', 'runId is reserved');
+      }
+      return refreshRead(input, input.runId);
+    },
+
+    assistantCheckout: (input) => refreshRead(input, ASSISTANT_CHECKOUT),
+
+    async dropReadCheckout(input) {
+      assertSafeId(input.runId, 'runId');
+      const vmRoot = await vm.rootOf(input.projectId, { missing: 'undefined' });
+      if (vmRoot === undefined) return;
+      // ADR-0043 §6: a path only; the removal itself runs in the VM (or with it held stopped).
+      const path = join(await vm.kindDir(vmRoot, 'read'), input.runId);
+      // The repository may be gone with its project: then only the folder is removed.
+      const repo = await repoOf(input.projectRoot).then(
+        (r) => r.repoRoot,
+        () => null,
+      );
+      await (repo === null
+        ? clearReadPath(null, path)
+        : serial(repoKey(repo), () => clearReadPath(repo, path)));
+    },
+
+    async cleanupReadCheckouts(runExists) {
+      let removed = 0;
+      let folders: string[] = [];
+      try {
+        folders = await vm.projectFolders();
+      } catch (error) {
+        logger.log('warn', 'workspace.vm_folders_unreadable', errorFields(error));
+      }
+      for (const folder of folders) {
+        let dir: string | null;
+        try {
+          dir = await vm.existingKindDir(folder, 'read');
+        } catch (error) {
+          logger.log('warn', 'workspace.vm_folder_unreadable', errorFields(error));
+          continue;
+        }
+        if (dir === null) continue;
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
+          const assistant = entry.name === ASSISTANT_CHECKOUT;
+          // A run that still exists keeps its checkout; it is refreshed before its next use.
+          if (!assistant && runExists?.(entry.name) === true) continue;
+          const path = join(dir, entry.name);
           try {
-            if (runExists !== undefined && !runExists(runEntry.name)) {
-              await removeWorktree(null, path);
-              removed++;
-              continue;
-            }
-            // Ask git only when the folder is the top of a worktree (see removeOrphan).
-            const top = await probe(['rev-parse', '--show-toplevel'], path);
-            const isCheckout = top !== null && top !== '' && (await realpath(top)) === path;
-            const common = isCheckout
-              ? await probe(['rev-parse', '--path-format=absolute', '--git-common-dir'], path)
-              : null;
-            await removeWorktree(common, path);
+            const gone = !assistant && runExists !== undefined;
+            await removeWorktree(gone ? null : await worktreeCommonDir(path), path);
             removed++;
           } catch (error) {
-            logger.log('warn', 'workspace.checkout_cleanup_failed', errorFields(error));
+            logger.log('warn', 'workspace.read_checkout_cleanup_failed', errorFields(error));
           }
         }
-        await removeIfEmpty(runDir);
+      }
+      return removed;
+    },
+
+    async vmRunFolder(projectId, runId, segments = []) {
+      assertSafeId(runId, 'runId');
+      const vmRoot = await vm.rootOf(projectId);
+      if (vmRoot === undefined) return undefined;
+      let path = await vm.childDir(await vm.kindDir(vmRoot, 'runs'), runId);
+      for (const segment of segments) path = await vm.childDir(path, segment);
+      return { path, ...placer };
+    },
+
+    async vmPlacer(projectId) {
+      return (await vm.rootOf(projectId)) === undefined ? undefined : placer;
+    },
+
+    async removeVmRunFolder(projectId, runId) {
+      assertSafeId(runId, 'runId');
+      const vmRoot = await vm.rootOf(projectId, { missing: 'undefined' });
+      if (vmRoot === undefined) return;
+      // ADR-0043 §6: removed in the VM (a link there is removed itself), or with it held stopped.
+      await trashVm(join(await vm.kindDir(vmRoot, 'runs'), runId));
+    },
+
+    async cleanupVmRunFolders() {
+      let removed = 0;
+      let folders: string[] = [];
+      try {
+        folders = await vm.projectFolders();
+      } catch (error) {
+        logger.log('warn', 'workspace.vm_folders_unreadable', errorFields(error));
+      }
+      for (const folder of folders) {
+        try {
+          const dir = await vm.existingKindDir(folder, 'runs');
+          if (dir === null) continue;
+          for (const entry of await readdir(dir, { withFileTypes: true })) {
+            // A link or file in the folder is not ours to judge; a safe-id folder is a run's.
+            if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
+            await trashVm(join(dir, entry.name));
+            removed++;
+          }
+        } catch (error) {
+          logger.log('warn', 'workspace.vm_run_folder_cleanup_failed', errorFields(error));
+        }
       }
       return removed;
     },
@@ -1597,7 +2407,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
               checkout.path,
             );
           } catch {
-            const files = await conflictNames(checkout.path);
+            const files = await conflictNames(at(checkout.path));
             await probe(['merge', '--abort'], checkout.path);
             if (files.length === 0) {
               throw new WorkspaceError('git-failed', 'Git could not merge the target');
@@ -1725,12 +2535,167 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     }
   }
 
+  /**
+   * The folders to sweep at start: the legacy one and the `kind` folder of every project's VM
+   * folder that has one (ADR-0043). Never made here, never followed through a link.
+   */
+  async function folderRoots(
+    kind: 'worktrees' | 'ticket-checkouts',
+    legacy: string,
+  ): Promise<string[]> {
+    const roots = [legacy];
+    let folders: string[];
+    try {
+      folders = await vm.projectFolders();
+    } catch (error) {
+      logger.log('warn', 'workspace.vm_folders_unreadable', errorFields(error));
+      return roots;
+    }
+    for (const folder of folders) {
+      try {
+        const dir = await vm.existingKindDir(folder, kind);
+        if (dir !== null) roots.push(dir);
+      } catch (error) {
+        logger.log('warn', 'workspace.vm_folder_unreadable', errorFields(error));
+      }
+    }
+    return roots;
+  }
+
+  /**
+   * ADR-0043: makes `<vm folder>/read/<name>` a detached worktree at `commit`. An existing one is
+   * removed first and added again: git then only runs in the owner's repository, never inside a
+   * folder the project's agents can write, and edits they made in it are gone.
+   */
+  async function refreshRead(input: ReadCheckoutInput, name: string): Promise<ReadCheckout> {
+    assertCommit(input.commit, 'The commit');
+    const vmRoot = await vm.rootOf(input.projectId);
+    if (vmRoot === undefined) {
+      throw new WorkspaceError('invalid-workspace', 'The project has no VM, so no read checkout');
+    }
+    const { repoRoot, subdir } = await repoOf(input.projectRoot);
+    return serial(repoKey(repoRoot), async () => {
+      const readDir = await vm.kindDir(vmRoot, 'read');
+      const path = join(readDir, name);
+      await clearReadPath(repoRoot, path);
+      try {
+        // Same path every time (a follow-up turn resumes its session by its folder), but git
+        // only ever writes in a host-only stage folder; the result is moved there and checked.
+        await addInVm(repoRoot, readDir, name, (staged) => [
+          '--quiet',
+          '--detach',
+          staged,
+          input.commit,
+        ]);
+      } catch (error) {
+        await clearReadPath(repoRoot, path);
+        // ADR-0043: a refused placement says why itself.
+        if (error instanceof WorkspaceError) throw error;
+        throw new WorkspaceError(
+          'git-failed',
+          `Could not prepare a read checkout (${errorName(error)})`,
+        );
+      }
+      return {
+        projectId: input.projectId,
+        name,
+        repoRoot,
+        path,
+        cwd: subdir === '' ? path : join(path, subdir),
+        commit: input.commit,
+      };
+    });
+  }
+
+  /** Removes a read checkout and its registration, whatever state it is in (a link included). */
+  async function clearReadPath(repoRoot: string | null, path: string): Promise<void> {
+    if (inConfined(path)) {
+      // ADR-0043: through the trash, then the registration is pruned (see `removeWorktree`).
+      await removeWorktree(repoRoot, path);
+      return;
+    }
+    if (
+      repoRoot !== null &&
+      (await lstat(path).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      try {
+        await run(['worktree', 'remove', '--force', '--force', path], repoRoot);
+      } catch (error) {
+        logger.log('warn', 'workspace.worktree_remove_failed', errorFields(error));
+      }
+    }
+    // Never follows a link: a planted one is removed itself.
+    await rm(path, { recursive: true, force: true });
+    if (repoRoot !== null) await probe(['worktree', 'prune'], repoRoot);
+  }
+
+  /**
+   * Removes every folder in a run's checkout folder, links excluded. When the run is gone
+   * (`runGone`, ADR-0036) with the file system only; else with git, asked only from the top of a
+   * worktree (see `removeOrphan`). Returns how many were removed.
+   */
+  async function sweepCheckouts(runDir: string, runGone: boolean): Promise<number> {
+    let removed = 0;
+    for (const entry of await readdir(runDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const path = join(runDir, entry.name);
+      try {
+        await removeWorktree(runGone ? null : await worktreeCommonDir(path), path);
+        removed++;
+      } catch (error) {
+        logger.log('warn', 'workspace.checkout_cleanup_failed', errorFields(error));
+      }
+    }
+    return removed;
+  }
+
+  /** One `<root>/<run>/<agent>` folder tree of worktrees: keeps what is active, removes the rest. */
+  async function sweepWorktrees(
+    root: string,
+    keepSet: ReadonlySet<string>,
+    runExists: ((runId: string) => boolean) | undefined,
+    result: CleanupResult,
+  ): Promise<void> {
+    for (const runEntry of await readdir(root, { withFileTypes: true })) {
+      // Anything this manager would not have created is left alone (links included).
+      if (!runEntry.isDirectory() || !isSafeId(runEntry.name)) continue;
+      const runId = runEntry.name;
+      const runDir = join(root, runId);
+      for (const agentEntry of await readdir(runDir, { withFileTypes: true })) {
+        if (!agentEntry.isDirectory() || !isSafeId(agentEntry.name)) continue;
+        const agentId = agentEntry.name;
+        if (keepSet.has(`${runId}/${agentId}`)) {
+          result.kept++;
+          continue;
+        }
+        try {
+          if (runExists !== undefined && !runExists(runId)) {
+            await removeWorktree(null, join(runDir, agentId));
+          } else {
+            await removeOrphan(join(runDir, agentId), branchFor(runId, agentId));
+          }
+          result.removed.push({ runId, agentId });
+        } catch (error) {
+          result.failed++;
+          logger.log('warn', 'workspace.orphan_cleanup_failed', errorFields(error));
+        }
+      }
+      await removeIfEmpty(runDir);
+    }
+  }
+
   async function createIn(
     repoRoot: string,
     subdir: string,
     runId: string,
     agentId: string,
     from: CreateOptions['from'],
+    vmRoot: string | undefined,
+    projectId: string | undefined,
+    mergeTarget?: string,
   ): Promise<Workspace> {
     let baseBranch: string | null;
     let baseCommit: string | null;
@@ -1761,11 +2726,14 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       baseCommit = from.commit;
     }
 
-    const root = await worktreesRoot();
+    // A VM folder is writable by the project's agents: its folders are made with `lstat` checks.
+    const root =
+      vmRoot === undefined ? await worktreesRoot() : await vm.kindDir(vmRoot, 'worktrees');
     const runDir = join(root, runId);
     const path = join(runDir, agentId);
     const branch = branchFor(runId, agentId);
-    if (await exists(path)) {
+    // ADR-0043 §6: a VM folder is not looked at from the host; placing there refuses a taken path.
+    if (vmRoot === undefined && (await exists(path))) {
       throw new WorkspaceError('workspace-exists', 'A workspace for this agent already exists');
     }
     if (
@@ -1773,11 +2741,26 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     ) {
       throw new WorkspaceError('workspace-exists', `Branch ${branch} already exists`);
     }
-    await mkdir(runDir, { recursive: true });
+    if (vmRoot === undefined) await mkdir(runDir, { recursive: true });
+    else await vm.childDir(root, runId);
     try {
-      await run(['worktree', 'add', '--quiet', '-b', branch, path, baseCommit], repoRoot);
+      if (vmRoot === undefined) {
+        await run(['worktree', 'add', '--quiet', '-b', branch, path, baseCommit], repoRoot);
+      } else {
+        const start = baseCommit;
+        await addInVm(
+          repoRoot,
+          runDir,
+          agentId,
+          (staged) => ['--quiet', '-b', branch, staged, start],
+          mergeTarget === undefined ? undefined : (staged) => mergeForResolver(staged, mergeTarget),
+        );
+      }
     } catch (error) {
+      if (vmRoot !== undefined) await deleteBranch(repoRoot, branch).catch(() => undefined);
       await removeIfEmpty(runDir);
+      // ADR-0043: a refused placement says why itself.
+      if (error instanceof WorkspaceError) throw error;
       throw new WorkspaceError('git-failed', `Could not create the worktree (${errorName(error)})`);
     }
     return {
@@ -1789,6 +2772,7 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
       branch,
       baseBranch,
       baseCommit,
+      ...(vmRoot !== undefined && projectId !== undefined && { projectId }),
     };
   }
 
@@ -1798,14 +2782,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
   ): Promise<WorkspaceChanges> {
     await requireWorktree(w);
     await stageAll(w);
+    const g = await treeGit(w);
     const base = ['diff', '--cached', '-M', '--no-color', '--no-ext-diff', '--no-textconv'];
-    const nameStatus = await out([...base, '-z', '--name-status', w.baseCommit, '--'], w.path);
-    const numstat = await out([...base, '-z', '--numstat', w.baseCommit, '--'], w.path);
-    const diff = await run(
-      [...base, w.baseCommit, '--'],
-      w.path,
-      maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES,
-    );
+    const nameStatus = await g.out([...base, '-z', '--name-status', w.baseCommit, '--']);
+    const numstat = await g.out([...base, '-z', '--numstat', w.baseCommit, '--']);
+    const diff = await g.run([...base, w.baseCommit, '--'], maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES);
     return {
       files: changedFiles(nameStatus, numstat),
       diff: diff.stdout,
@@ -1813,7 +2794,11 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     };
   }
 
-  async function mergeIn(w: Workspace, options: MergeOptions): Promise<MergeResult> {
+  async function mergeIn(
+    w: Workspace,
+    options: MergeOptions,
+    copy: string | null,
+  ): Promise<MergeResult> {
     await requireWorktree(w);
 
     // 1. The owner's tree: clean (tracked files) and still on the base branch.
@@ -1834,22 +2819,20 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
 
     // 2. The agent's pending edits become one commit on its branch.
     await stageAll(w);
-    if (!(await test(['diff', '--cached', '--quiet', 'HEAD', '--'], w.path))) {
-      await run(
-        [
-          ...COMMIT_CONFIG,
-          'commit',
-          '--quiet',
-          '--no-verify',
-          '-m',
-          commitMessage(w, options.role),
-        ],
-        w.path,
-      );
+    const g = await treeGit(w);
+    if (!(await g.test(['diff', '--cached', '--quiet', 'HEAD', '--']))) {
+      await g.run([
+        ...COMMIT_CONFIG,
+        'commit',
+        '--quiet',
+        '--no-verify',
+        '-m',
+        commitMessage(w, options.role),
+      ]);
     }
-    let tip = (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
+    let tip = (await g.out(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
     await refuseCommittedCopies(w, tip);
-    if (await test(['diff', '--quiet', w.baseCommit, tip, '--'], w.path)) {
+    if (await g.test(['diff', '--quiet', w.baseCommit, tip, '--'])) {
       return { outcome: 'no-changes' };
     }
 
@@ -1865,9 +2848,9 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
           `${w.baseBranch} has new commits since this agent started; review again before merging`,
         );
       }
-      try {
-        await run(
-          [
+      tip = await mergeInCopy(w, g, copy, async () => {
+        try {
+          await g.run([
             ...COMMIT_CONFIG,
             'merge',
             '--quiet',
@@ -1876,17 +2859,15 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
             '-m',
             `Merge ${w.baseBranch} into ${w.branch}`,
             baseHead,
-          ],
-          w.path,
-        );
-      } catch {
-        await probe(['merge', '--abort'], w.path);
-        throw new WorkspaceError(
-          'merge-conflict',
-          `The agent's changes conflict with new commits on ${w.baseBranch}`,
-        );
-      }
-      tip = (await out(['rev-parse', '--verify', 'HEAD^{commit}'], w.path)).trim();
+          ]);
+        } catch {
+          await g.probe(['merge', '--abort']);
+          throw new WorkspaceError(
+            'merge-conflict',
+            `The agent's changes conflict with new commits on ${w.baseBranch}`,
+          );
+        }
+      });
       integratedMovedBase = true;
     }
 
@@ -1899,14 +2880,40 @@ export function createWorkspaceManager(deps: WorkspaceManagerDeps): WorkspaceMan
     return { outcome: 'merged', commit: tip, previousBaseCommit: baseHead, integratedMovedBase };
   }
 
-  async function removeOrphan(path: string, branch: string): Promise<void> {
-    // Only treat the directory as a worktree if git says it is the top of one. Otherwise git would
-    // search parent directories and could answer for an unrelated repository.
+  /**
+   * The git directory a worktree belongs to, or null when `path` is not the top of one. Only treat
+   * the directory as a worktree if git says it is the top of one. Otherwise git would search parent
+   * directories and could answer for an unrelated repository.
+   */
+  async function worktreeCommonDir(path: string): Promise<string | null> {
+    // ADR-0043: a VM folder's `.git` can be forged, so git is never asked there. The owner's
+    // repository answers instead, and only for a folder it has registered as a worktree;
+    // otherwise the folder goes with the file system only.
+    if (inConfined(path)) return trustedRepoOf(path);
     const top = await probe(['rev-parse', '--show-toplevel'], path);
     const isWorktree = top !== null && top !== '' && (await realpath(top)) === path;
-    const common = isWorktree
+    return isWorktree
       ? await probe(['rev-parse', '--path-format=absolute', '--git-common-dir'], path)
       : null;
+  }
+
+  /** ADR-0043: the owner's repository when it has `path` (in a VM folder) as a worktree; else null. */
+  async function trustedRepoOf(path: string): Promise<string | null> {
+    try {
+      const place = await vm.locate(path);
+      const owner = place === undefined ? undefined : deps.ownerRootOf?.(place.projectId);
+      if (owner === undefined) return null;
+      const { repoRoot } = await repoOf(owner);
+      await adminDirOf(repoRoot, path);
+      return repoRoot;
+    } catch (error) {
+      logger.log('warn', 'workspace.vm_cleanup_repo_unknown', errorFields(error));
+      return null;
+    }
+  }
+
+  async function removeOrphan(path: string, branch: string): Promise<void> {
+    const common = await worktreeCommonDir(path);
     await removeWorktree(common, path);
     if (common !== null) await deleteBranch(common, branch);
   }

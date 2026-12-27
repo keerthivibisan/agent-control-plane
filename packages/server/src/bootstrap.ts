@@ -1,7 +1,11 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import type { Server } from 'node:http';
-import { createClaudeCodeAdapter, createManagedClaudeCode } from '@acp/adapter-claude-code';
+import {
+  createClaudeCodeAdapter,
+  createManagedClaudeCode,
+  type VmSpawner,
+} from '@acp/adapter-claude-code';
 import { createManagedCodex } from '@acp/adapter-codex';
 import { createDemoAdapter } from '@acp/adapter-demo';
 import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } from '@acp/core';
@@ -22,7 +26,7 @@ import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
 import { createAgentsService, createSkillsService } from './skills/index.js';
-import { createAssistantService } from './assistant/index.js';
+import { createAssistantService, type AssistantService } from './assistant/index.js';
 import { createProjectRemovalService } from './projects/removal.js';
 import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
@@ -46,9 +50,17 @@ import {
   type CheckRunner,
 } from './harness/index.js';
 import { createCodeHostService, type CliRunner } from './code-host/index.js';
-import { createGitRunner, createWorkspaceManager, type GitRunner } from './workspace/index.js';
+import {
+  createGitRunner,
+  createWorkspaceManager,
+  vmConfinedRoots,
+  type GitRunner,
+} from './workspace/index.js';
 import { createSbxClient } from './vm/sbx-client.js';
+import { createVmStartupSweep } from './vm/startup-sweep.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
+import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
+import { createVmAgentRuntime } from './vm/agent-runtime.js';
 
 /** The demo projects live only in the separate demo database (AGENTS.md §3.9). */
 const DEMO_PROJECTS = [
@@ -138,6 +150,8 @@ export type ManagedAdapterRegistry = ReadonlyMap<ManagedProviderId, ManagedExecu
 export function resolveManagedAdapters(
   config: ServerConfig,
   injected: { single?: ManagedExecutionAdapter; many?: readonly ManagedExecutionAdapter[] },
+  /** ADR-0043: how Claude Code's agents are started inside a project VM; omitted: never. */
+  vmSpawner?: VmSpawner,
 ): ManagedAdapterRegistry {
   const registry = new Map<ManagedProviderId, ManagedExecutionAdapter>();
   if (config.managed === 'off') return registry;
@@ -150,7 +164,13 @@ export function resolveManagedAdapters(
     return registry;
   }
   if (config.mode === 'demo') return registry;
-  registry.set('claude-code', createManagedClaudeCode({ env: managedAgentEnv(process.env) }));
+  registry.set(
+    'claude-code',
+    createManagedClaudeCode({
+      env: managedAgentEnv(process.env),
+      ...(vmSpawner !== undefined && { vmSpawner }),
+    }),
+  );
   registry.set('codex', createManagedCodex({ env: process.env, bin: config.codexBin }));
   return registry;
 }
@@ -169,6 +189,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     adapters.push(createDemoAdapter({ baseTime: new Date(base), now }));
   } else {
     // Read-only: only allowlisted files under <claudeDir>/projects inside registered roots.
+    // ADR-0043 §6: never the config folders of the project VMs' agents (the host reads no file in
+    // a VM folder); their usage comes from the managed stream instead.
     adapters.push(createClaudeCodeAdapter({ claudeDir: config.claudeDir, now }));
   }
 
@@ -185,6 +207,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const notifier = createNotifier();
   // Set below; the pipeline and scheduler only call it once polling starts.
   const controlRef: { current?: ControlService } = {};
+  const assistantRef: { current?: AssistantService } = {};
   const extraRoots = () => controlRef.current?.extraRoots() ?? [];
   const pipeline = createPipeline({
     db,
@@ -204,14 +227,90 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     extraRoots,
   });
 
-  const managedAdapters = resolveManagedAdapters(config, {
-    ...(options.managedAdapter !== undefined && { single: options.managedAdapter }),
-    ...(options.managedAdapters !== undefined && { many: options.managedAdapters }),
-  });
-  const git = options.git ?? createGitRunner();
+  const workspaceRepos = createWorkspaceRepositories(db, { now });
+  // ADR-0043 (proposed): one Docker Sandboxes VM per project. `sbx` runs only on the owner's
+  // action, on removing a project, in the reconcile after start, and to start, prepare and stop
+  // the agents of a project that has a VM. In demo mode there is no service at all: no VM routes,
+  // no removal step, no reconcile, no agent runtime, so demo data never makes a VM.
+  // The control service and the assistant are made below; `inUse` reads them when it is called.
+  const sbxClient = config.mode === 'demo' ? undefined : createSbxClient({ logger });
+  const projectVm =
+    sbxClient === undefined
+      ? undefined
+      : createProjectVmService({
+          repo: workspaceRepos.projectVm,
+          projects: repos.projects,
+          sbx: sbxClient,
+          dataDir: config.dataDir,
+          logger,
+          now,
+          // Another project's VM start never stops a VM whose agents are running.
+          inUse: (projectId) =>
+            controlRef.current?.vmInUse(projectId) === true ||
+            assistantRef.current?.vmInUse(projectId) === true,
+        });
+  // Every agent of a project that has a VM starts through this runtime, never on the host.
+  // ADR-0043 §6: the one gateway of every `sbx exec` (agents, their scripts, the VM folder's files).
+  const vmGateway =
+    projectVm === undefined ? undefined : createVmGateway({ lock: projectVm, logger });
+  const vmRuntime =
+    projectVm === undefined || vmGateway === undefined
+      ? undefined
+      : createVmAgentRuntime({
+          service: projectVm,
+          repo: workspaceRepos.projectVm,
+          gateway: vmGateway,
+          logger,
+        });
+  // ADR-0043 §6: the only way the host writes, removes or reads in a project's VM folder.
+  const vmReach =
+    projectVm === undefined || vmGateway === undefined
+      ? undefined
+      : {
+          exec: createVmExec({
+            service: projectVm,
+            repo: workspaceRepos.projectVm,
+            gateway: vmGateway,
+            logger,
+          }),
+          argv: VM_ARGV,
+        };
+
+  const managedAdapters = resolveManagedAdapters(
+    config,
+    {
+      ...(options.managedAdapter !== undefined && { single: options.managedAdapter }),
+      ...(options.managedAdapters !== undefined && { many: options.managedAdapters }),
+    },
+    vmRuntime?.spawn,
+  );
+  // ADR-0043: git never discovers a repository inside a project's VM folder (agents can forge it).
+  const git = options.git ?? createGitRunner({ confinedRoots: vmConfinedRoots(config.dataDir) });
   // Filled in by the board service below; the control service reads it at call time.
   const workspaceHooks: ControlWorkspaceHooks = {};
-  const workspaceManager = createWorkspaceManager({ dataDir: config.dataDir, git, logger });
+  // ADR-0043: a project with a VM keeps its agent folders inside its VM folder. `workspaceRepos`
+  // is made below, before any of this is called.
+  const projectRootOf = (projectId: string): string | undefined =>
+    workspaceRepos.projectVm.get(projectId)?.workspace;
+  // ADR-0043: start-up sweeps enter only the folders where no VM can run: project VMs stopped
+  // first, and folders with neither a VM record nor a sandbox in `sbx ls` (an agent from before a
+  // crash may still run).
+  const vmSweep = createVmStartupSweep({
+    dataDir: config.dataDir,
+    repo: workspaceRepos.projectVm,
+    service: projectVm,
+    sbx: sbxClient,
+    logger,
+  });
+  const workspaceManager = createWorkspaceManager({
+    dataDir: config.dataDir,
+    git,
+    logger,
+    projectRootOf,
+    ownerRootOf: (projectId) => repos.projects.getById(projectId)?.rootPath,
+    vmSweepable: vmSweep.sweepable,
+    ...(vmReach !== undefined && { vmReach }),
+  });
   // ADR-0025: GitHub through the owner's `gh` login; pushes with the same git runner.
   const codeHost = createCodeHostService({
     git,
@@ -233,6 +332,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,
+    projectRootOf,
+    ...(vmReach !== undefined && { vmReach }),
+    vmSweep,
+    ...(vmRuntime !== undefined && { vmRuntime }),
     git,
     dataDir: config.dataDir,
     homeDir: config.homeDir,
@@ -284,7 +387,6 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     managedProviders: () => controlService.providerAvailability(),
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
-  const workspaceRepos = createWorkspaceRepositories(db, { now });
   // ADR-0041: one Docker client for the runner and the harness status.
   const docker = createDockerClient({ logger });
   const executionOf = (projectId: string) =>
@@ -324,6 +426,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     harness: projectHarness,
     publish: (n) => notifier.publish(n),
     logger,
+    // ADR-0043: setup and checks of a VM project never run in a folder its VM can write.
+    usesVm: (projectId) => projectRootOf(projectId) !== undefined,
   });
   const board = createBoardService({
     db,
@@ -386,24 +490,35 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ingestManaged: (events) => {
       pipeline.ingestEvents(events);
     },
+    // ADR-0043: a chat of a project with a VM runs in it, in a read checkout of the project's
+    // HEAD inside its VM folder.
+    ...(vmRuntime !== undefined && {
+      vm: {
+        runtime: vmRuntime,
+        checkout: async (project: { id: string; rootPath: string }) => {
+          const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+            cwd: project.rootPath,
+          });
+          const checkout = await workspaceManager.assistantCheckout({
+            projectId: project.id,
+            projectRoot: project.rootPath,
+            commit: head.stdout.trim(),
+          });
+          return { cwd: checkout.cwd };
+        },
+        dropCheckout: (project: { id: string; rootPath: string }) =>
+          workspaceManager.dropReadCheckout({
+            projectId: project.id,
+            projectRoot: project.rootPath,
+            runId: 'assistant',
+          }),
+      },
+    }),
     now,
     logger,
   });
+  assistantRef.current = assistant;
 
-  // ADR-0043 (proposed): one Docker Sandboxes VM per project. `sbx` runs only on the owner's
-  // action, on removing a project, and in the reconcile after start. In demo mode there is no
-  // service at all: no VM routes, no removal step, no reconcile, so demo data never makes a VM.
-  const projectVm =
-    config.mode === 'demo'
-      ? undefined
-      : createProjectVmService({
-          repo: workspaceRepos.projectVm,
-          projects: repos.projects,
-          sbx: createSbxClient({ logger }),
-          dataDir: config.dataDir,
-          logger,
-          now,
-        });
   // ADR-0036: removing a project from ACP (its records and ACP's own folders, never the repo).
   const projectRemoval = createProjectRemovalService({
     db,
@@ -472,6 +587,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     });
   } catch (error) {
     assistant.close();
+    await assistant.idle();
     await checks.close();
     await controlService.close();
     db.close();
@@ -500,6 +616,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       // start marks them NEEDS_REVIEW.
       // ADR-0035: the assistant's chats end with the app; nothing about them remains.
       assistant.close();
+      // ADR-0043: a chat's agent in its VM is stopped before the app is gone.
+      await assistant.idle();
       await checks.close();
       await controlService.close();
       db.close();

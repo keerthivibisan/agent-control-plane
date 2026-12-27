@@ -68,6 +68,24 @@ describe('capabilityRefusal (ADR-0031 §5)', () => {
     );
   });
 
+  it('refuses a VM spec on a provider that cannot run in a VM, naming it, before anything else (ADR-0043)', () => {
+    const vm = { vmName: 'acp-p-x', agentRunId: 'a1', configDir: '/v/claude/a1' };
+    const inVm = spec({ vm, fullAuto: PATHS });
+    expect(capabilityRefusal(inVm, { ...ALL, projectVm: true }, 'claude-code')).toBeNull();
+    expect(capabilityRefusal(inVm, { ...ALL, projectVm: false }, 'claude-code')).toEqual({
+      failure: 'vm-unavailable',
+      line: 'Claude cannot run inside a project VM yet.',
+      code: 'vm',
+    });
+    // Codex has no `projectVm`; the VM check comes before the Full auto one.
+    expect(capabilityRefusal(spec({ vm }), FAKE_CODEX_CAPABILITIES, 'codex')).toEqual({
+      failure: 'vm-unavailable',
+      line: 'Codex cannot run inside a project VM yet.',
+      code: 'vm',
+    });
+    expect(capabilityRefusal(spec(), { ...ALL, projectVm: false }, 'claude-code')).toBeNull();
+  });
+
   it('strips skills only where they cannot load', () => {
     const skilled = spec({ skillPlugin: { path: '/p', skills: ['acp:lint'] } });
     expect(dropsSkills(skilled, FAKE_CODEX_CAPABILITIES)).toBe(true);
