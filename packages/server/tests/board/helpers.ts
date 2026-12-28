@@ -135,9 +135,13 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
   const dataDir = reopen?.dataDir ?? tempDir('acp-board-data-');
   const realGit = createGitRunner({ env: GIT_TEST_ENV });
   /** Every git command the server ran, with its working directory (ADR-0036 tests). */
-  const gitCalls: { args: readonly string[]; cwd: string }[] = [];
+  const gitCalls: {
+    args: readonly string[];
+    cwd: string;
+    env: Readonly<Record<string, string>> | undefined;
+  }[] = [];
   const git: GitRunner = (args, runOptions) => {
-    gitCalls.push({ args, cwd: runOptions.cwd });
+    gitCalls.push({ args, cwd: runOptions.cwd, env: runOptions.env });
     return realGit(args, runOptions);
   };
   const vm = options.vm;

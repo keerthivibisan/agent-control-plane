@@ -2,17 +2,24 @@ import { describe, expect, it } from 'vitest';
 import {
   GIT_ANCHORS,
   GIT_BROKER_MAX_PATHS,
+  GIT_BROKER_TOOL_NAMES,
+  LEAD_ROLE_TOOL_NAMES,
+  LEAD_TOOL_NAMES,
   GIT_BROKER_MAX_PATH_LENGTH,
   GIT_BROKER_REFUSALS,
   GIT_BROKER_REFUSAL_TEXT,
   GIT_COMPARISONS,
   GitCommitIdSchema,
   GitDiffInputSchema,
+  GitDiffToolInputSchema,
   GitDiffResultSchema,
   GitLiteralPathSchema,
   GitLogInputSchema,
+  GitLogToolInputSchema,
   GitShowInputSchema,
+  GitShowToolInputSchema,
   GitStatusInputSchema,
+  GitStatusToolInputSchema,
   GitStatusResultSchema,
   isLiteralRepoPath,
 } from '../src/index.js';
@@ -279,5 +286,43 @@ describe('refusals', () => {
     for (const text of Object.values(GIT_BROKER_REFUSAL_TEXT)) {
       expect(text).not.toMatch(/[<>{}$%]/);
     }
+  });
+});
+
+describe('the agent-facing tool inputs (ADR-0043)', () => {
+  it('have no view id: the host binds it, and an agent that sends one is refused', () => {
+    for (const [schema, input] of [
+      [GitStatusToolInputSchema, {}],
+      [GitDiffToolInputSchema, { comparison: 'workspace-vs-head' }],
+      [GitLogToolInputSchema, { anchor: 'target' }],
+      [GitShowToolInputSchema, { commit: COMMIT }],
+    ] as const) {
+      expect(schema.safeParse(input).success).toBe(true);
+      expect(schema.safeParse({ ...input, viewId: VIEW }).success).toBe(false);
+      expect(schema.safeParse({ ...input, runId: 'r', ref: 'main', flags: ['-c'] }).success).toBe(
+        false,
+      );
+      expect('viewId' in schema.shape).toBe(false);
+    }
+  });
+
+  it('take no ref, range, prefix or flag where a commit or an enum goes', () => {
+    for (const commit of ['main', 'HEAD', `${COMMIT}~1`, COMMIT.slice(0, 10), '--output=x', '-c']) {
+      expect(GitShowToolInputSchema.safeParse({ commit }).success, commit).toBe(false);
+    }
+    expect(GitDiffToolInputSchema.safeParse({ comparison: 'HEAD~1' }).success).toBe(false);
+    expect(GitLogToolInputSchema.safeParse({ anchor: 'refs/heads/main' }).success).toBe(false);
+    expect(
+      GitDiffToolInputSchema.safeParse({ comparison: 'workspace-vs-head', paths: ['../x'] })
+        .success,
+    ).toBe(false);
+  });
+
+  it('are the tools of the lead contract, and in no role’s default set', () => {
+    for (const name of GIT_BROKER_TOOL_NAMES) {
+      expect(LEAD_TOOL_NAMES).toContain(name);
+      expect(LEAD_ROLE_TOOL_NAMES).not.toContain(name);
+    }
+    expect([...GIT_BROKER_TOOL_NAMES]).toEqual(['git_status', 'git_diff', 'git_log', 'git_show']);
   });
 });

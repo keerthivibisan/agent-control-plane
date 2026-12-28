@@ -58,6 +58,15 @@ const DESCRIPTIONS: Record<LeadToolName, string> = {
     'Read this run\'s workflow in words: every agent block with its role, and every arrow as a sentence, the When arrows that route failures included. Read-only; the same text as the "Your workflow" part of your brief.',
   code_map:
     "Look up the project's code map at the run's base commit: paths, symbol names and line numbers, never file content. action find_symbol (query: a symbol name) says where it is declared; file (path) lists its exports, imports, importers and tests; neighbors (path, depth 1 or 2) lists files linked to it by imports; search (query) matches symbol names and paths. Use it before broad searches, then read only the files you need. Refused when no map is built yet.",
+  // ADR-0043: the git broker's read-only tools, offered to an agent in a project's VM.
+  git_status:
+    "List the files you changed in your folder (also untracked ones): path, status, line counts, 200 per page; pass cursor from the answer's nextCursor for the next page. Read-only, answered by the host. Use it instead of git status.",
+  git_diff:
+    'Compare your files with git: comparison workspace-vs-head (your files against your branch head), workspace-vs-start (against the commit you started from), change-vs-ticket (your sealed change against the ticket branch) or ticket-vs-start (what the ticket branch gained). Optional paths (up to 20, repository-relative). The patch is cut at 32 KiB and says so. Read-only; use it instead of git diff.',
+  git_log:
+    'List commits from an anchor: workspace-head, workspace-start, ticket-tip or target. Optional path (only commits that changed it); at most 50 per page, pass cursor from nextCursor for the next page. Read-only; use it instead of git log.',
+  git_show:
+    'Show one commit (its full 40 or 64 hex id, one this view can reach): what it changed (what patch, the default) or one file as it was there (what file, with path). Cut at 32 KiB and says so. Read-only; use it instead of git show.',
   // ADR-0035: the project assistant's tools, answered by the server.
   ticket_status:
     "Get the project's tickets: status, current run, agents (role, provider, status, latest activity), approvals waiting for the owner and plan steps. Pass ticketKey (e.g. WEB-12) for one ticket; without it, every open ticket.",
@@ -81,7 +90,7 @@ export interface DynamicToolSpec {
 export function offeredToolNames(
   spec: Pick<
     ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
+    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
   >,
 ): readonly LeadToolName[] {
   return spec.leadTools === undefined ? [] : managedToolNames(spec);
@@ -102,7 +111,7 @@ export function toolInputSchema(name: LeadToolName): Record<string, unknown> {
 export function dynamicToolsFor(
   spec: Pick<
     ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
+    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
   >,
 ): DynamicToolSpec[] {
   return offeredToolNames(spec).map((name) => ({
@@ -140,7 +149,7 @@ function answer(text: string, success: boolean): DynamicToolCallResult {
 export async function callLeadTool(
   spec: Pick<
     ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools'
+    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
   >,
   params: unknown,
 ): Promise<DynamicToolCallResult> {

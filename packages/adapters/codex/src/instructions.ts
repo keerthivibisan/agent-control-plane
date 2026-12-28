@@ -1,5 +1,7 @@
 import {
   ASSISTANT_INSTRUCTIONS,
+  GIT_BROKER_INSTRUCTIONS,
+  hasGitBrokerTools,
   isFollowUp,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
@@ -59,6 +61,10 @@ export function developerInstructionsFor(spec: ManagedAgentSpec): string {
   ];
   if (isFollowUp(spec)) lines.push(FOLLOW_UP_LINE);
   if (writes) lines.push(GIT_RULE);
+  // ADR-0043: in a project's VM the agent asks the host about git instead of running it.
+  if (spec.leadTools !== undefined && hasGitBrokerTools(spec)) {
+    lines.push(GIT_BROKER_INSTRUCTIONS);
+  }
   const tools = offeredToolNames(spec);
   if (tools.length > 0) lines.push(`Your control-plane tools: ${tools.join(', ')}.`);
   const dirs = spec.readOnlyDirs ?? [];

@@ -1,5 +1,6 @@
 import {
   ASSISTANT_CONTROL_TOOL_NAMES,
+  GIT_BROKER_TOOL_NAMES,
   CHANGE_DECISION_TOOL_NAMES,
   LEAD_TOOL_NAMES,
 } from '@acp/core';
@@ -214,6 +215,8 @@ describe('P3-B canUseTool (ADR-0013 §4)', () => {
           n !== 'report_findings' &&
           // ADR-0038 §1: the tester's test results.
           n !== 'report_test_results' &&
+          // ADR-0043: the git broker's tools come with an agent's VM, not with the role.
+          !GIT_BROKER_TOOL_NAMES.includes(n) &&
           // ADR-0035: the project assistant's own tools.
           !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
       ),
@@ -429,5 +432,32 @@ describe('readOnlyDirs: reads of the attachment copies (ADR-0026 §4)', () => {
     await expect(
       none.canUseTool('Read', { file_path: `${COPIES}/notes.md` }, opts()),
     ).resolves.toMatchObject({ behavior: 'deny' });
+  });
+});
+
+describe('the git broker tools (ADR-0043)', () => {
+  const vm = { vmName: 'acp-p-x', agentRunId: 'a-1', configDir: '/vm/claude/a-1' };
+  const names = ['git_status', 'git_diff', 'git_log', 'git_show'];
+
+  it('are allowed without asking for an agent in a VM, and denied for one on the host', async () => {
+    const requests: PermissionRequest[] = [];
+    const callbacks = {
+      requestPermission(r: PermissionRequest) {
+        requests.push(r);
+        return Promise.resolve({ allow: true as const });
+      },
+    };
+    const inVm = createCanUseTool({ ...spec('worker'), vm }, callbacks);
+    const onHost = createCanUseTool(spec('worker'), callbacks);
+    const tool = { mcpServer: { name: 'acp', source: 'sdk' as const } };
+    for (const name of names) {
+      await expect(inVm(`mcp__acp__${name}`, {}, opts(tool))).resolves.toMatchObject({
+        behavior: 'allow',
+      });
+      await expect(onHost(`mcp__acp__${name}`, {}, opts(tool))).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+    }
+    expect(requests).toEqual([]);
   });
 });

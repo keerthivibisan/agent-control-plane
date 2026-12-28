@@ -201,7 +201,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   }
 
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-  const db = openDatabase(config.databasePath);
+  // An existing database with pending migrations is backed up first (never demo mode's, which is
+  // rebuilt on every start). A failed backup throws before anything is migrated.
+  const db = openDatabase(
+    config.databasePath,
+    config.mode === 'demo'
+      ? {}
+      : {
+          backup: {
+            dir: join(config.dataDir, 'backups'),
+            now,
+            // Path and size only, never anything read from the database.
+            onBackup: ({ path, sizeBytes, removed }) =>
+              logger.log('info', 'database backed up before migration', {
+                path,
+                sizeBytes,
+                removed,
+              }),
+          },
+        },
+  );
   const repos = createRepositories(db);
   const queries = createQueries(db);
   if (config.mode === 'demo') {

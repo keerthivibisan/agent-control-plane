@@ -124,12 +124,14 @@ import { HttpError, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import {
   WorkspaceError,
+  createGitBroker,
   type GitRunner,
   type LineCounts,
   type VmFolderReach,
   type Workspace,
   type WorkspaceManager,
 } from '../workspace/index.js';
+import { createGitTools, createViewLookups } from './git-tools.js';
 import { STOP_UNCONFIRMED_REASON, VM_CHANGED_REASON, type VmAgentRuntime } from '../vm/types.js';
 import {
   createSkillsPlugins,
@@ -788,6 +790,46 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   const activeCheckouts = new Map<string, { projectId: string; checkout: ReviewCheckout }>();
   /** ADR-0043: each agent's VM, by agent run id, so it is stopped exactly once. */
   const vms = new Map<string, VmHold>();
+  /**
+   * ADR-0043: the git broker's tools for the agents of a VM project. Each agent's view comes from
+   * the run's own records (`git-tools.ts`); no tool input names one.
+   */
+  const gitTools = createGitTools({
+    createBroker: (views) =>
+      createGitBroker({
+        dataDir: deps.dataDir,
+        git: deps.git,
+        manager: deps.workspaces,
+        views,
+        logger,
+      }),
+    runOf: (runId) => {
+      const live = runs.get(runId);
+      return live === undefined
+        ? undefined
+        : {
+            runId,
+            projectId: live.state.run.projectId,
+            agents: live.state.agents,
+            workspaces: live.workspaces,
+          };
+    },
+    ticketBranchOf: (runId) => {
+      const row = store.loopRepos.ticketBranches.getByRun(runId);
+      const live = runs.get(runId);
+      const project =
+        live === undefined ? undefined : deps.repos.projects.getById(live.state.run.projectId);
+      return row === undefined || project === undefined
+        ? undefined
+        : {
+            projectRoot: project.rootPath,
+            branch: row.branch,
+            baseBranch: row.baseBranch,
+            baseCommit: row.baseCommit,
+          };
+    },
+    lookups: createViewLookups(deps.git),
+  });
   /** ADR-0043: each lead, planner, researcher or follow-up's read checkout, by agent run id. */
   const readCheckouts = new Map<string, ReadHold>();
   /**
@@ -3473,6 +3515,29 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
     logger.log('info', 'lead tool called', { runId, tool: name });
     if (name === 'code_map') return codeMapReply(live, input);
+    if (gitTools.handles(name)) {
+      // ADR-0043: the engine checked the role and the input; the broker answers from the caller's
+      // own view, and only for an agent that holds its project's VM. Nothing it read is logged.
+      const hold = vms.get(agentRunId);
+      try {
+        return await gitTools.reply(
+          runId,
+          agentRunId,
+          hold === undefined
+            ? undefined
+            : {
+                runId: hold.runId,
+                projectId: hold.projectId,
+                generation: deps.vmRuntime?.generationOf(hold.vm),
+              },
+          name,
+          input,
+        );
+      } catch (error) {
+        logger.log('info', 'lead tool refused', { runId, tool: name, code: 'git-broker' });
+        throw error;
+      }
+    }
     if (name === 'view_change') {
       const target = LeadToolInputs.view_change.safeParse(input);
       if (!target.success) return result.value;

@@ -2303,6 +2303,20 @@ export const HARNESS_PAGE_COPY = {
       ready: 'Checks are set up, and the required ones must pass before a plain merge.',
     },
     problems: 'What needs fixing',
+    where: {
+      title: 'Where things run',
+      checks: 'Checks and setup',
+      agents: 'Agents',
+      host: 'Host',
+      docker: 'Docker',
+      vm: 'Project VM',
+      hostTip: 'On this computer, outside any container or VM.',
+      dockerTip:
+        'Each setup step and check runs in its own throwaway Docker container, from the image named here.',
+      vmTip:
+        'Every agent of this project runs inside its project VM. Checks and setup steps still run outside it, on the host or in Docker.',
+      notReady: (problem: string) => `Not ready: ${problem}`,
+    },
     readAt: 'Read from the repository',
     refresh: 'Check again',
     refreshing: 'Checking…',

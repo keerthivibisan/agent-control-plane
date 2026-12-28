@@ -136,6 +136,24 @@ export const GitShowInputSchema = z
   });
 export type GitShowInput = z.infer<typeof GitShowInputSchema>;
 
+// ------------------------------------------------------------------- the agent-facing inputs
+
+/**
+ * What an agent sends to each tool: the inputs above without `viewId`. The host binds the view
+ * from the calling agent's identity (the run, the agent and its role), so no argument can name
+ * another one. Closed like the full inputs: an unknown key is a validation failure. They are plain
+ * objects (no refinement), because the tool servers read their `shape`; the host rebuilds the full
+ * input with its own `viewId` and parses it with the refined schema before anything runs.
+ */
+export const GitStatusToolInputSchema = GitStatusInputSchema.omit({ viewId: true });
+export const GitDiffToolInputSchema = GitDiffInputSchema.omit({ viewId: true });
+export const GitLogToolInputSchema = GitLogInputSchema.omit({ viewId: true });
+export const GitShowToolInputSchema = z.strictObject({
+  commit: GitCommitIdSchema,
+  what: z.enum(['patch', 'file']).optional(),
+  path: GitLiteralPathSchema.optional(),
+});
+
 // ------------------------------------------------------------------------------- results
 
 const IsoSchema = z.iso.datetime();
@@ -266,6 +284,7 @@ export const GIT_BROKER_REFUSALS = [
   'bad_cursor',
   'vm_not_running',
   'vm_changed',
+  'generation_unknown',
   'tree_out_of_sync',
   'filter_unsupported',
   'busy',
@@ -284,6 +303,8 @@ export const GIT_BROKER_REFUSAL_TEXT: Record<GitBrokerRefusalCode, string> = {
   bad_cursor: 'That page selector is not valid; ask again without it.',
   vm_not_running: "The project's VM is not running, so the tree cannot be read now.",
   vm_changed: "The project's VM restarted since this agent started; the tree was not read.",
+  generation_unknown:
+    "The project's VM generation this agent started in is not known, so its tree was not read.",
   tree_out_of_sync:
     "The agent's folder in the VM is missing a merge that has to be written into it first; the host repairs this before the next turn.",
   filter_unsupported:
