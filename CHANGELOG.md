@@ -7,9 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
+Project VMs and a network allowlist, a dependency cache for setup steps, flexible workflows and
+failure routing, Codex as a second provider and a code map. A database that was made by 0.4.0
+gets migrations 0013 to 0023, with an automatic backup before the first one. Read **Upgrading to
+0.5.0** in [START.md](START.md) first. The standing project lead is stored state only: it never
+starts a session in this release.
+
 ### Added
 
-- **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
 - **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
   each setup step keeps its downloaded packages in a Docker volume named for the project and its
   lockfiles (`acp-deps-<project>-<key>`), so the next setup run does not download them again. Only
@@ -32,7 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (Host, or Project VM). Checks never run in the project VM. It uses what the API already gives
   (`execution` of the harness status and the project VM); if the VM cannot be read, it says
   nothing about agents instead of guessing.
-- **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
+- **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and
   turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is
   a narrow, capped exception to "no conversation content stored": at most 8 KiB of notes, 1000
@@ -184,6 +191,25 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 - **Removing a project's VM under an open run** now says what to do. The 409 `project_busy` text
   (API and VM card) names a run still open for your review and tells you to stop the run first;
   the refusal itself is unchanged (ADR-0043).
+
+### Known limitations
+
+- **The standing project lead does not dispatch.** Its notes, questions and settings are stored
+  (migration 0023) and one scheduler limits running sessions, but nothing starts a lead session:
+  the engine wake, the tool bridge and the UI (ADR-0044 steps 4 to 6) are planned for a later
+  release.
+- **The dependency cache for setup steps has not been run against a real Docker daemon.** Its tests
+  use a fake `docker`; the opt-in real-Docker test (`ACP_DOCKER_TESTS=1`) was not run for this
+  release (Docker Desktop did not start on the release machine).
+- **Network enforcement for project VMs needs the owner's global `sbx` deny-all.** Without it the
+  page says the allowlist is not enforced (state `unenforced`) and agents still start.
+- Project VMs (ADR-0043) and the git broker are still marked proposed in their ADR.
+
+### Database
+
+- Migrations 0013 to 0023 (agent provider, code map, tool counts, plan options, project execution,
+  project VM, project policy and its apply and enforcement journals, `runs_in`, standing lead).
+  The app writes a backup before the first pending one; see START.md to go back.
 
 ### Documentation
 
@@ -706,7 +732,8 @@ an early version: features and data formats may change in any release before 1.0
   - Logs are redacted.
   - The app never reads Claude Code's session credential files, settings files or prompt history.
 
-[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.2.0...v0.3.0

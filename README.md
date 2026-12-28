@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.4.0" src="https://img.shields.io/badge/version-0.4.0-171717">
+  <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-171717">
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-171717">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-171717">
   <img alt="Node 22" src="https://img.shields.io/badge/node-22-171717">
@@ -24,10 +24,10 @@ built around the Claude Agent SDK. Configure how a team of coding agents takes a
 planning, implementation, review and testing, with policy controls for permissions, approvals,
 branching and delivery. It also shows Claude Code sessions, their relationships and token usage.
 
-> **Experimental POC · v0.4.0.** The core ticket workflow works, but bugs, incomplete recovery
+> **Experimental POC · v0.5.0.** The core ticket workflow works, but bugs, incomplete recovery
 > paths and architectural questions remain. Use a disposable project or a backed-up repository
 > when evaluating it. Workflows are configured by you; ACP does not learn from past runs or
-> automatically improve them. Codex integration and a reusable codebase map remain planned.
+> automatically improve them. The standing project lead (a lead that starts work by itself) remains planned.
 
 ACP's server and database run on your computer. Agent execution contacts Anthropic through Claude
 Code; optional GitHub delivery uses your own `git` and `gh` login. Local-first does not mean offline
