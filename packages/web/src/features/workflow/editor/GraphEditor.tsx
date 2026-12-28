@@ -82,7 +82,9 @@ type WorkflowGraph = WorkflowGraphV3;
 type WorkflowNode = WorkflowNodeV3;
 const T = EDITOR_COPY.toolbar;
 const FIT = { padding: 0.1, maxZoom: 1 } as const;
-const MIN_ZOOM = 0.3;
+// Low enough that Fit can show the whole left-to-right flow (ADR-0040) in a narrow canvas: at 0.3 a
+// seven-stage workflow no longer fit beside the side panel at 1440px.
+const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 1.5;
 /** How long Tidy layout's blocks glide to their places. */
 const TIDY_MS = 320;
