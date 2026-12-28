@@ -61,7 +61,8 @@ import {
  *   filter is refused. Output is bounded and says when it was cut. Nothing read is stored or
  *   logged: the logger gets ids, counts and refusal codes only.
  *
- * Nothing here writes a ref, commits, fetches or pushes, and no tool is exposed to an agent yet.
+ * Nothing here writes a ref, commits, fetches or pushes. The control service exposes the four
+ * tools to the agents of a VM project (`control/git-tools.ts`), each with its own view.
  */
 
 /** Why a request was refused; its sentence is `GIT_BROKER_REFUSAL_TEXT[code]`. */
@@ -84,6 +85,12 @@ export interface GitBrokerAccess {
   allowedViewIds?: readonly string[];
   /** The VM generation the caller was prepared in; a workspace read refuses another one. */
   vmGeneration?: number;
+  /**
+   * A read of the tree needs `vmGeneration`: without one the read is refused
+   * (`generation_unknown`) instead of running unchecked. Set for every agent in a project's VM;
+   * a project without a VM has no generation to know.
+   */
+  generationRequired?: boolean;
 }
 
 /**
@@ -98,6 +105,16 @@ export interface GitBrokerView {
   repoRoot: string;
   /** Present for a workspace view: the agent's tree and branch. */
   workspace?: Workspace;
+  /**
+   * With a `workspace`: its branch is the view's head, but the tree is not read. For a viewer
+   * that has no business in another agent's files (a change reviewer reads the sealed commits).
+   */
+  commitsOnly?: boolean;
+  /**
+   * Branches of the run's other agents (the lead's helpers): their tips count as anchors for
+   * `git_show` and nothing else. A name that is not an app branch, or has no tip, is skipped.
+   */
+  helperBranches?: readonly string[];
   /** The commit the run started from. */
   start: string | null;
   /** The ticket branch's tip. */
@@ -182,6 +199,8 @@ interface Request {
   objects: Run;
   /** The workspace's branch head as it is now; null for a view without a workspace. */
   head: string | null;
+  /** The tips of the view's `helperBranches` as they are now. */
+  helperTips: string[];
 }
 
 export function createGitBroker(deps: GitBrokerDeps): GitBroker {
@@ -276,7 +295,24 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
       head = out.stdout.trim();
       if (!GitCommitIdSchema.safeParse(head).success) throw refuse('unavailable');
     }
-    return { view, objects, head };
+    const helperTips: string[] = [];
+    for (const branch of view.helperBranches ?? []) {
+      if (!BRANCH_REF.test(branch)) continue;
+      const tip = await objects([
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branch}^{commit}`,
+      ])
+        .then((out) => out.stdout.trim())
+        .catch((error: unknown) => {
+          // Exit 1 with `--quiet`: no such branch (a merged helper's branch is gone).
+          if (error instanceof GitCommandError && error.exitCode === 1) return '';
+          throw error;
+        });
+      if (GitCommitIdSchema.safeParse(tip).success) helperTips.push(tip);
+    }
+    return { view, objects, head, helperTips };
   }
 
   const resolvedOf = (request: Request, head: string | null = request.head): GitResolved => ({
@@ -288,9 +324,13 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
 
   /** The commits a view may read from: its recorded anchors. */
   const anchorsOf = (request: Request): string[] =>
-    [request.view.start, request.head, request.view.ticketTip, request.view.target].filter(
-      (id): id is string => id !== null,
-    );
+    [
+      request.view.start,
+      request.head,
+      request.view.ticketTip,
+      request.view.target,
+      ...request.helperTips,
+    ].filter((id): id is string => id !== null);
 
   /**
    * A commit is allowed when it is a recorded anchor or reachable from one. Both a commit that
@@ -493,7 +533,13 @@ export function createGitBroker(deps: GitBrokerDeps): GitBroker {
     fn: (g: Run, tree: InspectedTree) => Promise<T>,
   ): Promise<{ value: T; tree: InspectedTree }> {
     const ws = request.view.workspace;
-    if (ws === undefined) throw refuse('comparison_unavailable');
+    if (ws === undefined || request.view.commitsOnly === true) {
+      throw refuse('comparison_unavailable');
+    }
+    // Before the lock: a caller whose generation is unknown reads nothing, and holds nothing up.
+    if (access.generationRequired === true && access.vmGeneration === undefined) {
+      throw refuse('generation_unknown');
+    }
     if (inFlight.has(ws.path)) throw refuse('busy');
     inFlight.add(ws.path);
     try {

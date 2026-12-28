@@ -51,7 +51,18 @@ never runs in demo mode.
   A project whose owner-only execution setting is `docker` runs each setup step and check as its
   own `docker run --rm` (no network unless an allowed setup step, no capabilities, limits, the
   checkout at the same path); if Docker or the image is missing nothing runs, and the harness
-  status says why. The setting is stored in `project_execution`; there is no route or UI for it yet.
+  status says why. The setting is stored in `project_execution`; the only route and control for it is
+  the dependency cache switch below.
+  Setup steps of a docker project keep a dependency cache (ADR-0045): `harness/dep-cache.ts` makes
+  the key (a sha256 over the root lockfiles, as `depCacheKey`) and records when each volume was last
+  used (`dep-cache-use.json` in the data folder); the runner makes the named volume
+  `acp-deps-<project>-<key>` ready through the docker client (`prepareDepVolume`, which creates it
+  with the labels `acp.project` and `acp.kind=deps` and hands it to the step's user), mounts it at
+  `/acp-cache` with fixed cache variables (core's `dockerRunArgv`), and afterwards keeps the
+  project's two newest volumes (`sweepDepVolumes`). A check never gets the cache. Removing a
+  project removes its volumes (`projects/removal.ts`). The owner's switch is
+  `PUT /api/projects/:id/execution/dependency-cache` (`board.setDependencyCache`); it needs the
+  docker backend.
 - `workflow/`, `skills/`, `tokens/`, `attachments/`: project workflows and graphs, the run's skills
   plugin, project skills and agent files (ADR-0018), the Tokens page, and attachment storage.
 - `http/`: `localOnlyGuard`, request ids and the error handler.
@@ -214,8 +225,15 @@ the VM (lead, planner, researcher, helpers, tester, reviewers, follow-up and rew
   (`control/managed-usage.ts`), never from its transcripts;
 - the git broker (ADR-0043): `workspace/git-broker.ts` answers `git_status`, `git_diff`, `git_log`
   and `git_show` for a caller context the host derives (project, run, calling agent, view; the
-  contracts are in `@acp/core`, `workspace/git-broker.ts`). It is read-only and **not yet exposed
-  to agents**: the control tools and prompts come next. Views come from a `GitViewSource` the host
+  contracts are in `@acp/core`, `workspace/git-broker.ts`). It is read-only. `control/git-tools.ts`
+  exposes the four tools to the agents of a VM project through the control-tool channel (`leadTool`
+  in `control/service.ts`): the lead, a helper, the tester and a change reviewer, each with its own view (the tester's is its
+  own workspace, like a helper's), built
+  from the calling agent's identity (no tool input names a view) and refused for an agent that
+  holds no VM; a tree is read in the generation the agent was prepared in
+  (`VmAgentRuntime.generationOf`, required); an unknown generation is refused as
+  `generation_unknown`. The git calls that build a view (tips and base commits) all go through
+  `createViewLookups`, with the read-only environment and config. Views come from a `GitViewSource` the host
   implements from its records; commit ids are accepted only when they are a recorded anchor or
   reachable from one. A workspace read goes through `WorkspaceManager.inspect` (the seal's host-only
   copy, never starting a VM, refusing a stopped VM, a changed generation or a tree marked behind)

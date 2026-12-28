@@ -97,6 +97,12 @@
   system only and only inside the data directory; no git command runs on the repository and its
   folder is never touched. Its sessions, events and usage are kept, detached; a purge of those is
   **[planned, Phase 2]**.
+- **Backups:** before applying a migration to an existing database, the server writes a copy to
+  `<ACP_DATA_DIR>/backups/` (SQLite's online backup; folder 0700, files 0600), keeps the newest 5
+  automatic ones and never touches other files there. It holds exactly what the database holds, so
+  it has the same sensitivity and the same rule: nothing else is stored in it. A failed backup
+  stops start-up before any migration. The log gets the backup's path and size only. The backups
+  are not purged by the app beyond that retention; remove them with the data folder.
 - The database never stores credentials.
 
 ## 4. Managed runs (ADR-0013)
@@ -373,6 +379,45 @@ project's checkout. Tests: the "Project assistant" section of the
   chat or a server stop). Nothing about the chat reaches the database or the logs: logs carry ids,
   codes and counts only. Usage is recorded as for any managed session.
 
+### Dependency cache for setup steps (ADR-0045) [implemented]
+
+For a project whose owner-only execution setting is `docker` (ADR-0041, proposed), setup steps may
+keep their downloaded packages in a named Docker volume. It is an optimisation with its own
+boundary:
+
+- **Only setup steps get it.** A check's `docker run` has no volume and none of the cache
+  variables, in any run, so a check cannot read state that a setup step or an earlier run left in
+  the cache. The host backend never gets it.
+- **Scope.** One volume per project and per set of lockfiles (a sha256 over the root lockfiles'
+  names and bytes, 16 hex characters): `acp-deps-<projectId>-<key>`. A changed lockfile gets a new,
+  empty volume. No lockfile, or one that is a link or too large, means no cache.
+- **What a poisoned cache can do.** A setup step runs the project's own code and can write anything
+  into the volume. The next setup run of the same project with the same lockfiles reads it, so a
+  malicious package or an edited setup step can plant files for that run (for example a doctored
+  package in the npm cache). It cannot reach other projects (the name carries the project id and the
+  argument builder refuses any other name), other lockfile versions (another key, another volume)
+  or checks. The owner can switch the cache off ("Cache dependencies between setup runs", on the
+  Harness page) or remove the volumes with Docker at any time.
+- **Argument arrays only.** The mount (`--mount type=volume,source=<name>,target=/acp-cache`) and
+  the six cache variables (`XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
+  `PIP_CACHE_DIR`, `CARGO_HOME`, `GOMODCACHE`) are fixed in core and each is its own argument
+  (`YARN_CACHE_FOLDER` is deliberately not set, so a Yarn Berry project keeps the cache folder it
+  chose); no text reaches a shell. The builders refuse a volume that is not exactly the
+  project's own, and a hostile project id or path throws instead of being quoted.
+- **One narrow root container.** A new volume belongs to root and the step runs as the server's
+  user, so one short container runs `chown <uid>:<gid> /acp-cache` first, in the project's own image,
+  started with `--entrypoint chown` (the image's own ENTRYPOINT never runs as root): no network, `--cap-drop ALL --cap-add CHOWN`, `no-new-privileges`, a read-only root filesystem,
+  small limits, no checkout, only the volume. It is the only container the app starts as root, and
+  it is named `acp-check-<id>` with the `acp.project` label, so a stop and the startup sweep find it.
+- **The sweep removes only the project's own volumes.** After a setup run it keeps the two newest by
+  last use and removes the rest; removing a project removes all of them. It lists by the labels
+  `acp.project=<id>` and `acp.kind=deps`, then checks that each name is exactly
+  `acp-deps-<that id>-<16 hex>`; any other name or label is left alone (including another project
+  whose id begins like this one's). The only new `docker` commands are `volume create`, `volume ls`
+  and `volume rm`, as argument arrays.
+- **Failure.** If the volume cannot be made ready the step runs without the cache, in its container;
+  it never runs on the host. Docker's messages are never logged or stored.
+
 ### Project VMs with Docker Sandboxes (ADR-0043, proposed) [phase 2: substrate and agents wired]
 
 Proposed, not accepted. One Docker Sandboxes microVM per project. For a project that has a VM,
@@ -436,7 +481,7 @@ runs as before.
   also holds a lease on the VM from that check until the agent is registered as holding it
   (`prepare` hands the lease to the caller, who ends it); a lease nobody ends stops counting after
   two minutes and is logged. Creating or removing a project's VM is refused (`409 project_busy`)
-  while its agents run or start, and while a VM is being created its agents are refused instead of
+  while its agents run or start (a run waiting for the owner's review still counts: stop it first), and while a VM is being created its agents are refused instead of
   running on the host. Just before an agent is launched the control service (and the assistant,
   with `409 vm_unavailable`) reads the project's VM placement again; if a VM appeared or went
   meanwhile, the start is refused with "The project's VM changed while the agent was starting.",
@@ -541,10 +586,20 @@ runs as before.
     `<dataDir>/projects`. The tree's own `.gitignore` decides what is sealed; it can only leave
     the agent's own files out.
   - **answers an agent's git questions from the host (the git broker).** An agent in a VM has no
-    native git with authority; it will get four read-only tools, `git_status`, `git_diff`,
+    native git with authority; it has four read-only tools, `git_status`, `git_diff`,
     `git_log` and `git_show`, and no tool that commits, switches or resets a branch, stages,
-    fetches or pushes. The service exists (`workspace/git-broker.ts`); the tools are **not yet
-    exposed** to agents, so this is the host-side half. What it does:
+    fetches or pushes. The service is `workspace/git-broker.ts`; `control/git-tools.ts` gives the
+    tools to the agents of a VM project. What it does:
+    - _Who gets the tools, and which view._ Only an agent that holds its project's VM: the lead, a
+      helper, the tester and a change reviewer (the planner, researcher, final reviewer, assistant
+      and a follow-up turn have none, and an agent on the host is refused). The host builds the view
+      from the calling agent's identity and its own records; the tools take no view id (an extra
+      key is refused). A helper and the tester each see their own workspace; a change reviewer the sealed change under
+      review, never a tree; the lead the ticket branch and the tips of its helpers' branches, no
+      tree. A request names a view only as a string the host built and checks again against the
+      caller's role and run. A tree read is made only in the VM generation the agent was prepared
+      in; if that generation is not known, the read is refused (`generation_unknown`) and nothing
+      is read. The prompts tell the agent to use the tools and that the host commits.
     - _Authority comes from host records._ The caller supplies no run, repository, path of a git
       folder, ref name or git flag. The host resolves a view (a workspace, or the commits of a
       ticket) for the caller's project, run and agent; a view of another run or project, one not

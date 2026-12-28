@@ -49,7 +49,14 @@ export {
   DOCKER_NO_ANSWER,
   createDockerClient,
 } from './docker.js';
-export type { DockerAvailability, DockerClient, DockerClientDeps } from './docker.js';
+export type {
+  DepVolumeInput,
+  DockerAvailability,
+  DockerClient,
+  DockerClientDeps,
+} from './docker.js';
+export { MAX_LOCKFILE_BYTES, createDepCacheUse, depCacheKey } from './dep-cache.js';
+export type { DepCacheUse, DepCacheUseOptions } from './dep-cache.js';
 export type {
   MainChecks,
   MainChecksDeps,

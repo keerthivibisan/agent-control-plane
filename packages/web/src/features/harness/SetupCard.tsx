@@ -5,7 +5,12 @@ import { Card } from '../../components/Card';
 import { DataTable, type Column } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { InfoTip } from '../../components/InfoTip';
-import { isProjectSetupPath, isWorkflowGraphPath, updateProjectSetup } from '../../lib/api';
+import {
+  isProjectSetupPath,
+  isWorkflowGraphPath,
+  setDependencyCache,
+  updateProjectSetup,
+} from '../../lib/api';
 import { formatSeconds, HARNESS_BLOCKS_COPY } from '../../lib/copy';
 import { ActionError } from '../control/bits';
 import { useSetupAction } from '../project-setup/actions';
@@ -15,6 +20,7 @@ import { SetupRunList } from './SetupRuns';
 const S = HARNESS_BLOCKS_COPY.harness.setup;
 const N = HARNESS_BLOCKS_COPY.harness.network;
 const L = HARNESS_BLOCKS_COPY.harness.latestSetup;
+const D = HARNESS_BLOCKS_COPY.harness.depCache;
 
 type Step = NonNullable<HarnessStatusDto['setup']>[number];
 
@@ -152,6 +158,70 @@ function NetworkSwitch({
 }
 
 /**
+ * "Cache dependencies between setup runs" (ADR-0045): the owner's switch, shown only for a project
+ * that runs its setup steps in Docker. On unless switched off. Checks never use the cache, and the
+ * hint says so.
+ */
+function DepCacheSwitch({
+  projectId,
+  execution,
+}: {
+  projectId: string;
+  execution: Extract<NonNullable<HarnessStatusDto['execution']>, { backend: 'docker' }>;
+}) {
+  const id = useId();
+  const invalidate = useMemo(() => isProjectSetupPath(projectId), [projectId]);
+  const save = useSetupAction(setDependencyCache, invalidate);
+  // The status is the truth; an answer from a server before ADR-0045 carries no field (= on).
+  const on = execution.cacheDeps !== false;
+  const toggle = () => {
+    if (save.pending) return;
+    void save.run(projectId, !on);
+  };
+  return (
+    <div className="flex flex-col gap-2" data-testid="dep-cache" data-on={on ? 'true' : 'false'}>
+      <p className="text-caption text-dim" data-testid="dep-cache-runs-in">
+        {D.runsIn(execution.image)}
+      </p>
+      <div className="flex items-start gap-3 rounded-control border border-line px-3 py-3">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-labelledby={`${id}-label`}
+          aria-describedby={`${id}-hint`}
+          disabled={save.pending}
+          onClick={toggle}
+          className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60 ${
+            on ? 'border-accent-fill-edge bg-accent-fill' : 'border-line-strong bg-sunken'
+          }`}
+          data-testid="dep-cache-switch"
+        >
+          <span
+            aria-hidden="true"
+            className={`inline-block size-3.5 rounded-full bg-panel shadow-card transition-transform duration-150 motion-reduce:transition-none ${
+              on ? 'translate-x-[1.125rem]' : 'translate-x-0.5'
+            }`}
+          />
+        </button>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span id={`${id}-label`} className="flex items-center gap-2 font-medium">
+            {D.label}
+            <span className="text-caption font-normal text-dim" aria-hidden="true">
+              {save.pending ? D.saving : on ? D.on : D.off}
+            </span>
+          </span>
+          <span id={`${id}-hint`} className="text-caption text-dim">
+            {D.hint}
+          </span>
+        </div>
+      </div>
+      <ActionError error={save.error} message={D.failed} />
+    </div>
+  );
+}
+
+/**
  * The harness's setup steps (ADR-0027 §1): name, command, time limit, "Uses the network" and the
  * folders each creates; the network switch; and the latest setup runs on the main branch
  * ("Run setup and checks now"), each with its status and output.
@@ -195,6 +265,9 @@ export function SetupCard({
       />
       <div className="flex flex-col gap-5 p-4">
         <NetworkSwitch projectId={projectId} setup={setup} networkSteps={networkSteps} />
+        {harness.execution?.backend === 'docker' ? (
+          <DepCacheSwitch projectId={projectId} execution={harness.execution} />
+        ) : null}
         {latest !== undefined && latest.length > 0 ? (
           <section aria-label={L.title} className="flex flex-col gap-2" data-testid="latest-setup">
             <h3 className="font-semibold">{L.title}</h3>

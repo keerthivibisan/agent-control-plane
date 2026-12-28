@@ -1380,6 +1380,15 @@ describe('switching VMs, leases and forced stops (phase 2b, lifecycle)', () => {
     await rejects(busy.service.remove(PROJECT), 409, 'project_busy');
   });
 
+  it('tells the owner to stop the runs when it refuses a remove under an open run (409 project_busy)', async () => {
+    // A run waiting for the owner's review keeps its lead open, so the project stays "in use".
+    const h = setupVm({ deps: { inUse: (id) => id === PROJECT } });
+    withVm(h, PROJECT, 'running');
+    const error = await rejects(h.service.remove(PROJECT), 409, 'project_busy');
+    expect(error.message).toContain('a run still open for your review');
+    expect(error.message).toContain('Stop its runs first');
+  });
+
   it('knows that a VM is being created, so its agents are not run on the host meanwhile', async () => {
     const h = setupVm();
     expect(h.service.creating(PROJECT)).toBe(false);

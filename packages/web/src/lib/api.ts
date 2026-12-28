@@ -50,6 +50,7 @@ import {
   ProjectVmDtoSchema,
   PutProjectPolicyRequestSchema,
   CreateProjectVmRequestSchema,
+  DependencyCacheRequestSchema,
   UpdateProjectSetupRequestSchema,
 } from '@acp/core/api';
 import type { ProjectPolicyDto } from '@acp/core/api';
@@ -679,6 +680,9 @@ export const projectSetupPaths = {
   harness: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness`,
   harnessChecks: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness/checks`,
   harnessTicket: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness/ticket`,
+  /** ADR-0045: the owner's switch for the dependency cache of setup steps. */
+  dependencyCache: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/execution/dependency-cache`,
   contextCandidates: (projectId: string) =>
     `${API_BASE}/projects/${enc(projectId)}/context-candidates`,
 } as const;
@@ -773,6 +777,17 @@ export async function updateProjectSetup(
     path,
     checked(UpdateProjectSetupRequestSchema, input, path),
     projectSetupSchemas.setup,
+  );
+}
+
+/** ADR-0045: switches the dependency cache of setup steps (docker backend); answers the status. */
+export function setDependencyCache(client: ApiClient, projectId: string, enabled: boolean) {
+  const path = projectSetupPaths.dependencyCache(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(DependencyCacheRequestSchema, { enabled }, path),
+    projectSetupSchemas.harness,
   );
 }
 

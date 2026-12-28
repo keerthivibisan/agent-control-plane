@@ -123,10 +123,35 @@ access for your user only):
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `acp.sqlite` (with `-wal` and `-shm`)                                     | the database: projects, sessions, token usage, tickets, runs             |
 | `demo.sqlite`                                                             | demo mode's database, rebuilt on every demo start                        |
+| `backups/`                                                                | copies of the database made before a migration (see below)               |
 | `hook-token`                                                              | the secret that Claude Code hooks must send (readable by your user only) |
 | `worktrees/`, `ticket-checkouts/`, `review-checkouts/`, `harness-checks/` | temporary git checkouts for agents and checks                            |
 
-The app makes no automatic backups.
+**Automatic backup before an upgrade.** When the app starts with a database that was made by an
+older version and needs a newer schema (a migration), it first writes a consistent copy to
+`backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` in `ACP_DATA_DIR`, where `NNNN` is the first
+migration it is about to apply and the time is UTC. The folder is readable by your user only
+(mode 0700, files 0600). It is made with SQLite's own online backup, so it is complete even while
+the database has unwritten changes in its `-wal` file.
+
+- No backup is made for a new database, for demo mode, or when nothing needs migrating (every
+  ordinary start).
+- The app keeps the newest 5 automatic backups and removes older ones. It never touches other
+  files in `backups/`, so copy anything you want to keep somewhere else.
+- If the backup cannot be made (the disk is too full, or the folder is not writable), the app does
+  not migrate and does not start. The message names the `backups` folder and the free space it
+  needs (the database size plus a margin); free some space and start again. Your database is
+  unchanged.
+- The log line `database backed up before migration` gives the file's path and size.
+
+**To go back** (for example to an older version of the app): stop the app, move `acp.sqlite`,
+`acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, copy the backup you want to
+`ACP_DATA_DIR/acp.sqlite`, and start the **previous** version of the app, the one you ran before
+the upgrade. The backup's name says which migration came next (`acp-before-0019-…` holds the
+schema up to 0018), so do not start the new version on it: it would apply the same migrations
+again. Work done after the
+backup is not in it. These are the only automatic backups: the app makes no other copy of your
+data, so back up the data folder yourself if you want more.
 
 **What it stores.** Ids, names, models, timestamps, statuses and token counts. It does not store
 your conversations with Claude Code. The exceptions are text you write in the app or that agents

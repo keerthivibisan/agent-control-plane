@@ -35,6 +35,7 @@ export * from './workspace/project-lead.js';
 export * from './workspace/git-broker.js';
 export * from './execution/execution.js';
 export * from './execution/docker-argv.js';
+export * from './execution/dep-cache.js';
 export * from './execution/project-vm.js';
 export * from './execution/sbx-policy.js';
 export * from './execution/project-policy.js';

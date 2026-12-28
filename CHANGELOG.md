@@ -10,6 +10,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
+- **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
+  each setup step keeps its downloaded packages in a Docker volume named for the project and its
+  lockfiles (`acp-deps-<project>-<key>`), so the next setup run does not download them again. Only
+  setup steps get it: checks never use the cache, and a project on the host is unchanged. Only the
+  project's two newest volumes are kept, and removing a project removes its volumes. A new switch
+  on the Harness page, "Cache dependencies between setup runs" (on by default), turns it off. A
+  poisoned cache can affect later setup runs of the same project and the same lockfiles, not other
+  projects, other lockfile versions or checks. One short container runs as root to hand a new
+  volume to your user (no network, one capability, no files of the project). No database
+  migration.
+- **Automatic database backup before a migration.** When the app starts with an existing database
+  that needs a newer schema, it first writes a consistent copy to
+  `<ACP_DATA_DIR>/backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (folder 0700, file 0600), keeps
+  the newest 5 and leaves other files in that folder alone. No backup for a new database, demo mode
+  or an ordinary start. If the backup cannot be made (low disk space, folder not writable) the app
+  does not migrate and does not start, and says which folder and how much space it needs. See
+  [START.md](START.md) for how to restore.
+- **Where things run, on the Harness page.** The Status card now says where checks and setup steps
+  run (Host, or Docker with its image and why it is not ready) and where the project's agents run
+  (Host, or Project VM). Checks never run in the project VM. It uses what the API already gives
+  (`execution` of the harness status and the project VM); if the VM cannot be read, it says
+  nothing about agents instead of guessing.
+- **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and
   turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is
   a narrow, capped exception to "no conversation content stored": at most 8 KiB of notes, 1000
@@ -56,8 +79,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `@acp/core` and a read-only service in the server answer status, diff, log and show for an
   agent's workspace and ticket from the host's own records, with bounded output, no change to the
   repository and no program a tree or the repository's configuration names (a tree that names any
-  filter is refused; no signature verifier or lazy fetch runs). It is not exposed to agents yet, so nothing changes for
-  a run today.
+  filter is refused; no signature verifier or lazy fetch runs).
+- **Git tools for agents in a project VM** (ADR-0043, proposed). The lead, a helper, the tester and a
+  change reviewer of a VM project get `git_status`, `git_diff`, `git_log` and `git_show`, answered by the
+  host from its own records. Each agent sees only its own view (a helper or the tester its own
+  workspace, a change reviewer the change under review, the lead its ticket branch and helpers), chosen by the host
+  from who is asking; answers are cut at 32 KiB, 50 log entries and 200 files, and one tree read
+  per workspace runs at a time. A tree read whose VM generation is not known is refused
+  (`generation_unknown`). The agents are told to use them instead of shell git and that the
+  host commits their work; they cannot commit, fetch or push. Agents on the host and every other
+  role are unchanged.
 - **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
   the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
   (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
@@ -145,8 +176,14 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 
 ### Fixed
 
+- **A flaky test of the VM agent scripts** (`TERM stops the group…`) that failed about 17 times in
+  20 under CPU load. The test's shell exited by itself when its only child died before its own
+  KILL arrived; the test shell now keeps starting children. Test only: the stop script was correct.
 - **The "Save folder" button in project Settings** now lines up with the folder input box, also
   when a hint or an error shows below it.
+- **Removing a project's VM under an open run** now says what to do. The 409 `project_busy` text
+  (API and VM card) names a run still open for your review and tells you to stop the run first;
+  the refusal itself is unchanged (ADR-0043).
 
 ### Documentation
 

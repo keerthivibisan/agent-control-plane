@@ -168,5 +168,7 @@ describe('code map routes', () => {
       ['docs/part1', 503],
       ['docs/part2', 503],
     ]);
-  }, 30_000);
+    // Indexing 1510 real files takes about 30 s on a loaded 8 GiB machine; the cap it must exceed
+    // is the product's own, so the file count cannot shrink. The limit is for hangs, not speed.
+  }, 90_000);
 });

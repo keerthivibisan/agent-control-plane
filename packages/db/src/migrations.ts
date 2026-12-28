@@ -13,6 +13,12 @@ export interface MigrationOptions {
   migrationsDir?: string;
   /** Clock for `applied_at`. */
   now?: () => Date;
+  /**
+   * Called once, after the applied migrations were verified and before the first pending one runs,
+   * only when something is pending. `appliedCount` is 0 for a database that never had a migration.
+   * A throw stops the run with nothing applied (used to back the database up first).
+   */
+  beforeApply?: (plan: { pending: readonly Migration[]; appliedCount: number }) => void;
 }
 
 export interface Migration {
@@ -117,6 +123,10 @@ export function runMigrations(
   }
 
   const appliedVersions = new Set(appliedRows.map((r) => r.version));
+  const pending = migrations.filter((m) => !appliedVersions.has(m.version));
+  if (pending.length > 0) {
+    options.beforeApply?.({ pending, appliedCount: appliedRows.length });
+  }
   const insert = connection.prepare(
     'INSERT INTO schema_migrations (version, name, applied_at, checksum) VALUES (?, ?, ?, ?)',
   );

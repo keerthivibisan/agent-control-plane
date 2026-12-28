@@ -436,7 +436,7 @@ export function createProjectVmService(
       throw new HttpError(
         409,
         'project_busy',
-        'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+        'This project has agents running or starting, or a run still open for your review. Stop its runs first, then try again.',
       );
     }
   }

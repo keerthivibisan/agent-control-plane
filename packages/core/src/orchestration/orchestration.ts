@@ -3,6 +3,12 @@ import { IsoTimestampSchema } from '../domain/time.js';
 import { WorkflowNodeIdSchema } from '../workspace/node-id.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
 import {
+  GitDiffToolInputSchema,
+  GitLogToolInputSchema,
+  GitShowToolInputSchema,
+  GitStatusToolInputSchema,
+} from '../workspace/git-broker.js';
+import {
   MAX_AGENT_NOTE_CHARS,
   MAX_RESEARCH_FINDINGS_CHARS,
   MAX_TEST_FAILURES,
@@ -454,6 +460,14 @@ export const LeadToolInputs = {
     path: z.string().min(1).max(MAX_CODE_MAP_PATH_LENGTH).optional(),
     depth: z.union([z.literal(1), z.literal(2)]).optional(),
   }),
+  // ADR-0043 (git broker): the read-only questions an agent of a VM project may ask the host about
+  // its repository, in place of a native git. No input names a view, a ref or a run: the host
+  // binds the view from the calling agent's identity. Answered by the server's broker, never by
+  // the engine, and offered only to agents in a project's VM (`managedToolNames`).
+  git_status: GitStatusToolInputSchema,
+  git_diff: GitDiffToolInputSchema,
+  git_log: GitLogToolInputSchema,
+  git_show: GitShowToolInputSchema,
   // The project assistant's tools (ADR-0035 §3), answered by the server's assistant service. Only
   // the `assistant` role gets them; the engine refuses them from every agent of a run.
   /** One ticket's state by key (e.g. `WEB-12`), or every open ticket of the project. */
@@ -479,6 +493,18 @@ export const LeadToolInputs = {
 } as const;
 export type LeadToolName = keyof typeof LeadToolInputs;
 export const LEAD_TOOL_NAMES = Object.keys(LeadToolInputs) as LeadToolName[];
+
+/**
+ * ADR-0043: the git broker's four read-only tools. Only an agent running in its project's VM has
+ * them (and only the lead, a helper and a change reviewer: `managedToolNames`), so no role's
+ * default set includes them.
+ */
+export const GIT_BROKER_TOOL_NAMES: readonly LeadToolName[] = Object.freeze([
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git_show',
+]);
 
 /** The lead's change-decision tools (ADR-0021 §3). */
 export const CHANGE_DECISION_TOOL_NAMES: readonly LeadToolName[] = Object.freeze([
@@ -534,6 +560,10 @@ export const CONTROL_TOOL_LABELS: Readonly<Record<LeadToolName, string>> = Objec
   reroute_fix: 'Moved a fix to another agent',
   view_workflow: 'Read the workflow',
   code_map: 'Looked up the code map',
+  git_status: 'Looked at the changed files',
+  git_diff: 'Looked at a diff',
+  git_log: 'Looked at the commit history',
+  git_show: 'Looked at a commit',
   ticket_status: 'Checked the tickets',
   project_info: 'Read the project settings',
   propose_skill: 'Proposed a skill',

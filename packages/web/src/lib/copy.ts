@@ -2303,6 +2303,20 @@ export const HARNESS_PAGE_COPY = {
       ready: 'Checks are set up, and the required ones must pass before a plain merge.',
     },
     problems: 'What needs fixing',
+    where: {
+      title: 'Where things run',
+      checks: 'Checks and setup',
+      agents: 'Agents',
+      host: 'Host',
+      docker: 'Docker',
+      vm: 'Project VM',
+      hostTip: 'On this computer, outside any container or VM.',
+      dockerTip:
+        'Each setup step and check runs in its own throwaway Docker container, from the image named here.',
+      vmTip:
+        'Every agent of this project runs inside its project VM. Checks and setup steps still run outside it, on the host or in Docker.',
+      notReady: (problem: string) => `Not ready: ${problem}`,
+    },
     readAt: 'Read from the repository',
     refresh: 'Check again',
     refreshing: 'Checking…',
@@ -4638,6 +4652,15 @@ export const HARNESS_BLOCKS_COPY = {
         `${countOf(n, 'setup step')} ${n === 1 ? 'uses' : 'use'} the network and won’t run while this is off.`,
       noneUses: 'No setup step uses the network.',
     },
+    depCache: {
+      label: 'Cache dependencies between setup runs',
+      hint: 'Setup steps keep their downloaded packages in a Docker volume for this project, so the next setup run does not download them again. The volume is named after the project’s lockfiles, and only the newest two are kept. Checks never use the cache.',
+      runsIn: (image: string) => `Setup steps and checks run in Docker, in the image ${image}.`,
+      on: 'On',
+      off: 'Off',
+      saving: 'Saving…',
+      failed: 'The switch wasn’t saved.',
+    },
     latestSetup: {
       title: 'Latest setup on the main branch',
       none: 'No setup has run on the main branch yet.',
@@ -4941,7 +4964,7 @@ export const PROJECT_VM_COPY = {
     vm_in_use:
       'Another project’s agents are using the VM that is running, and only one VM runs at a time. Wait until they finish, then try again.',
     project_busy:
-      'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+      'This project has agents running or starting, or a run still open for your review. Stop its runs first, then try again.',
     vm_busy: 'Another action on a VM is already running. Wait until it ends, then try again.',
   },
   allowlist: {

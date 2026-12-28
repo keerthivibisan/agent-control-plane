@@ -67,6 +67,11 @@ describe('lead tools', () => {
         'get_review_findings',
         // ADR-0034: the read-only code map lookup
         'code_map',
+        // ADR-0043: the git broker's read-only questions
+        'git_status',
+        'git_diff',
+        'git_log',
+        'git_show',
         // ADR-0035: the project assistant's tools
         'ticket_status',
         'project_info',
