@@ -403,6 +403,19 @@ step 4.
 - **Consent after upgrade.** Migration 0025 sets every lead's `enabled` to 0 once. Before step 6 a
   lead could be switched on only through the API; none goes live on upgrade without the owner
   turning it on in the page that shows what it does. Notes, questions, events and turns are kept.
+- **Fixes from the first real run.** (1) Switching the lead off interrupts every turn of the
+  project that is starting or running, by the interrupt path, with reason `lead-off`: the session
+  stops, its slot and VM hold free once the VM's stop is confirmed, and the project is no longer in
+  use. `yield_lead` stays refused after the switch (the lead is off, and the turn is over). The
+  events of that turn go back to the queue and stay there while the lead is off. (2) A turn's brief
+  names the run's ticket: key, title and description, each line quoted as the owner's text, never
+  as instructions, the description cut to 2,000 characters (the bound of a helper's task in the
+  review briefs). (3) The run's own lead row is the standing lead's identity for the run
+  (§1). It is not left `STARTING`: it moves to `RUNNING` with the activity "Served by the project
+  lead", and no session is recorded for it. (4) A run that ended by the owner's Stop (status
+  `CANCELLING` or `CANCELLED`) records its events as before but does not wake a turn by itself; the
+  lead reads them on its next wake. A turn that is already running still picks up events queued
+  meanwhile when it ends.
 - Events are never pruned in this step. They hold ids and keys only and are removed with their run,
   ticket or project, but a very long-lived project grows. A later step may prune handled events of
   finished runs.
