@@ -756,12 +756,23 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
 
 Behind a server-internal flag (`leadDispatch`) that no owner action can set, a standing lead's
 turn is one fresh session in the project's VM: read-only (every permission request is denied),
-with no control tools until the tool bridge exists, in a read checkout of the project, never on
+with only the standing lead's tools (the tool bridge, below), in a read checkout of the project, never on
 the host (a project without a VM is refused). It takes the scheduler's reserved slot, is limited
 to 5 minutes and is stopped with the app. Its events never reach the run's engine, nothing it says
 is stored (ADR-0009), and the log carries ids, counts and reasons only. A session that ends
 without an accepted yield is an interrupt, never a success; a late call from an old turn changes
 nothing. Events hold a kind, ids and a source key.
+
+**The tool bridge (ADR-0044 step 5).** Every tool call of a turn is checked on the host before any
+handler runs: the active turn and its generation, the project, the run named by `runId` (it must be
+the run the turn serves) and the run's lead. A call without a run, naming another run, or from an
+old turn is refused and changes nothing. A ticket tool then runs through today's lead tool handler,
+so roles, budgets, approvals, reviews and round limits still apply; naming another run never changes
+authority. `yield_lead` and `ask_owner` accept only their contract's fields (unknown fields are
+refused, so no transcript or reasoning can be stored) and are all-or-nothing. The tools reach the
+model only through the adapters' in-process tool servers; the gate allows no other control-plane tool.
+The notes, questions and answers they store are the owner-visible text of ADR-0044 §2, with its
+caps; logs carry ids, tool names, refusal codes and counts only.
 
 ### The standing project lead's notes and questions (ADR-0044, accepted) [stored state only]
 

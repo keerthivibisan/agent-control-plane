@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { workflowTemplateV3, type WorkflowGraphV3 } from '@acp/core';
 import { CSRF_HEADER, ErrorDtoSchema, ProjectLeadDtoSchema } from '@acp/core/api';
 import {
+  createOrchestrationRepositories,
   createProjectLeadRepositories,
   createRepositories,
   createWorkspaceRepositories,
@@ -34,7 +35,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
+function setup(options: { vm?: boolean; graph?: WorkflowGraphV3; dispatch?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-lead-test-'));
   dirs.push(dir);
   const db = openDatabase(join(dir, 'acp.sqlite'));
@@ -55,12 +56,15 @@ function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
   const logged: { message: string; fields: LogFields | undefined }[] = [];
   const logger: Logger = { log: (_level, message, fields) => logged.push({ message, fields }) };
   const switched = { count: 0 };
+  const recorded = { count: 0 };
   const store = createProjectLeadStore({
     repos: lead,
     vm: ws.projectVm,
     projects: repos.projects,
     workflowOf: () => Promise.resolve({ graph: state.graph }),
     onSwitch: () => switched.count++,
+    ...(options.dispatch !== undefined && { dispatch: () => options.dispatch === true }),
+    onRecorded: () => recorded.count++,
     logger,
   });
   const app = express();
@@ -69,7 +73,7 @@ function setup(options: { vm?: boolean; graph?: WorkflowGraphV3 } = {}) {
   app.use('/api', notFoundHandler);
   app.use(errorHandler(silentLogger));
   const url = `/api/projects/${project.id}/lead`;
-  return { db, repos, ws, lead, project, state, logged, switched, app, url };
+  return { db, repos, ws, lead, project, state, logged, switched, recorded, app, url };
 }
 
 function expectError(res: { status: number; body: unknown }, status: number, code: string) {
@@ -337,6 +341,150 @@ describe('the owner edits and deletes what the lead stored', () => {
     expect(res.status).toBe(200);
     expect(ProjectLeadDtoSchema.parse(res.body).openQuestions).toEqual([]);
     expectError(await request(s.app).delete(url).set(CSRF_HEADER, TOKEN), 404, 'not_found');
+  });
+});
+
+describe('POST /projects/:id/lead/questions/:questionId/answer', () => {
+  /** A lead that is on, with a ticket's run and an open question the lead asked about it. */
+  function withQuestion(options: { dispatch?: boolean; leadOn?: boolean } = {}) {
+    const s = setup(options);
+    const lead = s.lead.leads.setEnabled(s.project.id, options.leadOn ?? true);
+    s.ws.projectSetup.upsert({
+      projectId: s.project.id,
+      projectKey: 'WEB',
+      planFirst: true,
+      maxConcurrentHelpers: 3,
+      maxDepth: 1,
+      defaultBudgetTokensPerAgent: 500_000,
+      model: null,
+      allowlist: { editInOwnWorktree: false, runHarnessChecks: true },
+      contextFiles: ['CLAUDE.md'],
+    });
+    const ticket = s.ws.tickets.insert({ projectId: s.project.id, title: 'Dark mode' });
+    const run = createOrchestrationRepositories(s.db).runs.insert({
+      projectId: s.project.id,
+      ticketId: ticket.id,
+      title: 'Dark mode',
+      budget: { maxTokensPerAgent: 500_000, softCostUsdPerRun: null },
+      status: 'PLANNING',
+    });
+    const question = s.lead.questions.add(lead.id, {
+      ticketId: ticket.id,
+      runId: run.id,
+      recipient: 'owner',
+      question: 'Follow the system setting?',
+    });
+    const url = `${s.url}/questions/${question.id}/answer`;
+    return { ...s, leadId: lead.id, ticket, run, question, answerUrl: url };
+  }
+
+  it('needs the CSRF token and a plain answer within its cap', async () => {
+    const s = withQuestion({ dispatch: true });
+    expectError(
+      await request(s.app).post(s.answerUrl).send({ answer: 'Yes.' }),
+      403,
+      'csrf_missing',
+    );
+    for (const body of [
+      {},
+      { answer: '' },
+      { answer: 'x'.repeat(2001) },
+      { answer: 'Yes', x: 1 },
+    ]) {
+      const res = await request(s.app).post(s.answerUrl).set(CSRF_HEADER, TOKEN).send(body);
+      expect(res.status).toBe(400);
+    }
+    expect(s.lead.questions.get(s.leadId, s.question.id)?.state).toBe('open');
+    expect(s.lead.events.list(s.leadId)).toEqual([]);
+  });
+
+  it('stores the answer, records one owner_reply event and wakes the lead', async () => {
+    const s = withQuestion({ dispatch: true });
+    const res = await request(s.app)
+      .post(s.answerUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ answer: 'Yes, follow it.' });
+    expect(res.status).toBe(200);
+    expect(ProjectLeadDtoSchema.parse(res.body).openQuestions).toEqual([]);
+    expect(s.lead.questions.get(s.leadId, s.question.id)).toMatchObject({
+      state: 'resolved',
+      answer: 'Yes, follow it.',
+      delivery: 'pending',
+    });
+    const events = s.lead.events.list(s.leadId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: 'owner_reply',
+      runId: s.run.id,
+      ticketId: s.ticket.id,
+      sourceKey: `question:${s.question.id}:answered`,
+      state: 'queued',
+    });
+    expect(s.recorded.count).toBe(1);
+    // The event carries ids only: the answer text is not in it.
+    expect(JSON.stringify(events)).not.toContain('follow it');
+    // Answering again is refused and records nothing more.
+    const again = await request(s.app)
+      .post(s.answerUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ answer: 'Changed my mind.' });
+    expectError(again, 409, 'question_closed');
+    expect(s.lead.events.list(s.leadId)).toHaveLength(1);
+    expect(s.recorded.count).toBe(1);
+  });
+
+  it('with the dispatch flag off (or absent) stores the answer and records nothing, wakes nothing', async () => {
+    for (const dispatch of [false, undefined]) {
+      const s = withQuestion(dispatch === undefined ? {} : { dispatch });
+      const res = await request(s.app)
+        .post(s.answerUrl)
+        .set(CSRF_HEADER, TOKEN)
+        .send({ answer: 'Yes.' });
+      expect(res.status).toBe(200);
+      expect(s.lead.questions.get(s.leadId, s.question.id)?.state).toBe('resolved');
+      expect(s.lead.events.list(s.leadId)).toEqual([]);
+      expect(s.recorded.count).toBe(0);
+    }
+  });
+
+  it('records no event while the project’s lead is off', async () => {
+    const s = withQuestion({ dispatch: true, leadOn: false });
+    const res = await request(s.app)
+      .post(s.answerUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ answer: 'Yes.' });
+    expect(res.status).toBe(200);
+    expect(s.lead.events.list(s.leadId)).toEqual([]);
+    expect(s.recorded.count).toBe(0);
+  });
+
+  it('knows no question of another project, and a question that does not exist', async () => {
+    const s = withQuestion({ dispatch: true });
+    const other = s.repos.projects.insert({ name: 'api', rootPath: '/home/user/api' });
+    const wrongProject = `/api/projects/${other.id}/lead/questions/${s.question.id}/answer`;
+    expectError(
+      await request(s.app).post(wrongProject).set(CSRF_HEADER, TOKEN).send({ answer: 'Yes.' }),
+      404,
+      'not_found',
+    );
+    const missing = `${s.url}/questions/nope/answer`;
+    expectError(
+      await request(s.app).post(missing).set(CSRF_HEADER, TOKEN).send({ answer: 'Yes.' }),
+      404,
+      'not_found',
+    );
+    expect(s.lead.questions.get(s.leadId, s.question.id)?.state).toBe('open');
+  });
+
+  it('logs ids only, never the question or the answer', async () => {
+    const s = withQuestion({ dispatch: true });
+    await request(s.app)
+      .post(s.answerUrl)
+      .set(CSRF_HEADER, TOKEN)
+      .send({ answer: 'Secret answer text.' });
+    const all = JSON.stringify(s.logged);
+    expect(all).not.toContain('Secret answer text');
+    expect(all).not.toContain('Follow the system setting');
   });
 });
 

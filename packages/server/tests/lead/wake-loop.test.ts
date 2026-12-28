@@ -508,3 +508,96 @@ describe('the wake loop', () => {
     );
   });
 });
+
+describe('the turn brief and the yield', () => {
+  it('names the run, the notes and the events by id, so a yield can refer to them', async () => {
+    const s = engineSetup();
+    const note = s.lead.notes.add(s.record.id, { text: 'Prefer small changes', author: 'owner' });
+    const work = s.ticketRun();
+    const events = s.queue(work, 2);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const prompt = session.input.prompt;
+    expect(prompt).toContain(`runId ${work.run.id}`);
+    expect(prompt).toContain(`noteId ${note.id}`);
+    for (const event of events) expect(prompt).toContain(`eventId ${event.id}`);
+    expect(prompt).toContain('yield_lead');
+    await endAndClose(session, loop);
+  });
+
+  it('tells the lead the owner’s answer once, and marks the answer delivered', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    const question = s.lead.questions.add(s.record.id, {
+      ticketId: work.ticket.id,
+      runId: work.run.id,
+      recipient: 'owner',
+      question: 'Follow the system setting?',
+    });
+    s.lead.questions.answer(s.record.id, question.id, 'Yes, follow it.');
+    s.lead.events.record(s.record.id, {
+      runId: work.run.id,
+      ticketId: work.ticket.id,
+      kind: 'owner_reply',
+      sourceKey: `question:${question.id}:answered`,
+    });
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.prompt).toContain('Follow the system setting?');
+    expect(session.input.prompt).toContain('Yes, follow it.');
+    expect(s.lead.questions.get(s.record.id, question.id)?.delivery).toBe('delivered');
+    await endAndClose(session, loop);
+  });
+
+  it('stops the session and its time limit when a yield was accepted, and counts a yield, not an interrupt', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    const events = s.queue(work, 2);
+    const fake = scripted(s);
+    const clock = fakeTimers();
+    const { loop } = loopOver(s, { launcher: fake.launcher, timers: clock.timers });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const turn = s.lead.turns.latest(s.record.id);
+    if (turn === undefined) throw new Error('no turn');
+    s.lead.turns.completeYield(turn.id, {
+      runId: work.run.id,
+      handledEventIds: events.map((e) => e.id),
+      noteUpdates: [],
+    });
+    expect(loop.yielded(turn.id, turn.generation)).toBe(true);
+    expect(session.stopped).toBe(1);
+    expect(clock.pending.every((t) => t.cleared)).toBe(true);
+    await settle(loop);
+    expect(loop.stats()).toMatchObject({ turnsYielded: 1, turnsInterrupted: 0 });
+    expect(s.lead.turns.latest(s.record.id)).toMatchObject({
+      state: 'yielded',
+      interruptReason: null,
+    });
+    // Nothing is left to claim: no second turn.
+    expect(fake.sessions).toHaveLength(1);
+    await loop.close();
+  });
+
+  it('answers false for a yield it cannot place: a stale generation, an unknown turn, or a turn not yielded', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const turn = s.lead.turns.latest(s.record.id);
+    if (turn === undefined) throw new Error('no turn');
+    // Still running: nobody yielded it.
+    expect(loop.yielded(turn.id, turn.generation)).toBe(false);
+    expect(loop.yielded('ghost', 1)).toBe(false);
+    expect(loop.yielded(turn.id, turn.generation + 1)).toBe(false);
+    expect(session.stopped).toBe(0);
+    await endAndClose(session, loop);
+  });
+});

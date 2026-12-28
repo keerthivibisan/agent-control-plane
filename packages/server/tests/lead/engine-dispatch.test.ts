@@ -18,14 +18,22 @@ import { collectingLogger } from './engine-setup.js';
  * wake loop starts a turn session in the project's VM through the control service.
  */
 
-async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean }) {
+async function boot(options: {
+  dispatch: 'absent' | 'off' | 'on';
+  lead?: boolean;
+  /** False: the control service gets no tool bridge, as when the server runs with the flag off. */
+  bridge?: boolean;
+}) {
   const vm = fakeVmRuntime();
   /** The flag, as a build would fix it; a test flips it to model a later start with it off. */
   const flag = { on: options.dispatch === 'on' };
   const ref: {
     current: StandingLead | undefined;
     orch?: ReturnType<typeof createOrchestrationRepositories>;
+    leadRepos?: ReturnType<typeof createProjectLeadRepositories>;
   } = { current: undefined };
+  /** The wake loop's `yielded`, once a test made a loop. */
+  const hook = { yielded: (_turnId: string, _generation: number): void => undefined };
   // The board makes the database; the standing lead reads it once it exists.
   const late: StandingLead = {
     serves: (id) => ref.current?.serves(id) ?? false,
@@ -38,6 +46,17 @@ async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean
     ...(options.dispatch !== 'absent' && {
       control: {
         standingLead: late,
+        // As the composition root wires it (behind the dispatch flag): the tool bridge's inputs.
+        ...(options.bridge !== false && {
+          leadTurnTools: {
+            get repos() {
+              if (ref.leadRepos === undefined)
+                throw new Error('the lead repositories are not made');
+              return ref.leadRepos;
+            },
+            onYielded: (turnId: string, generation: number) => hook.yielded(turnId, generation),
+          },
+        }),
         // As the composition root wires it: the stored mode, with the flag on or off.
         isStandingRun: (id: string) => ref.orch?.runs.getLeadMode(id) === 'standing',
       },
@@ -45,6 +64,7 @@ async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean
   });
   const folder = s.enableVm();
   const lead = createProjectLeadRepositories(s.db);
+  ref.leadRepos = lead;
   const orch = createOrchestrationRepositories(s.db);
   ref.orch = orch;
   const log = collectingLogger();
@@ -67,7 +87,7 @@ async function boot(options: { dispatch: 'absent' | 'off' | 'on'; lead?: boolean
     return { ticket, runId: run.id };
   }
   const leadAgents = () => s.fake.agents.filter((a) => a.spec.kind === 'lead');
-  return { ...s, vm, folder, lead, orch, record, start, leadAgents, log, flag };
+  return { ...s, vm, folder, lead, orch, record, start, leadAgents, log, flag, hook };
 }
 
 describe('a new ticket run, by mode', () => {
@@ -178,8 +198,8 @@ describe('a new ticket run, by mode', () => {
 });
 
 describe('a standing-lead turn through the control service', () => {
-  async function turnSetup() {
-    const b = await boot({ dispatch: 'on' });
+  async function turnSetup(options: { bridge?: boolean } = {}) {
+    const b = await boot({ dispatch: 'on', ...options });
     const run = await b.start();
     const sessions = createSessionScheduler({ leadOn: () => true });
     const loop = createLeadWakeLoop({
@@ -189,6 +209,9 @@ describe('a standing-lead turn through the control service', () => {
       dispatch: () => true,
       logger: b.log.logger,
     });
+    b.hook.yielded = (turnId, generation) => {
+      loop.yielded(turnId, generation);
+    };
     return { ...b, ...run, sessions, loop };
   }
 
@@ -225,10 +248,12 @@ describe('a standing-lead turn through the control service', () => {
     // Told what the app knows: the run, its ticket and the event, from the app's records.
     expect(agent.spec.prompt).toContain(b.runId);
     expect(agent.spec.prompt).toContain(`run:${b.runId}:started`);
-    // Read-only: any tool use is denied, and there are no control tools until the bridge exists.
+    // Read-only: any tool use is denied. The turn has the standing lead's tools, not the lead's.
     await expect(agent.ask('Bash', 'rm -rf')).resolves.toMatchObject({ allow: false });
+    expect(agent.spec.leadTools).toBeUndefined();
+    expect(agent.spec.standingLeadTools).toBeDefined();
     await expect(agent.callLead('start_agent', { role: 'x', task: 'y' })).rejects.toThrow(
-      LEAD_TURN_NO_TOOLS_MESSAGE,
+      'no lead tools',
     );
     // The turn is running, holds the reserved slot, and the project's VM is in use.
     expect(b.lead.turns.latest(b.record.id)).toMatchObject({
@@ -242,6 +267,92 @@ describe('a standing-lead turn through the control service', () => {
     expect(b.control.peek(b.runId)?.agents.find((a) => a.id === leadId)?.status).toBe(
       before?.agents.find((a) => a.id === leadId)?.status,
     );
+    agent.finish('success');
+    await b.loop.close();
+  });
+
+  it('answers a ticket tool through the lead’s own handler, and refuses a call that names no run or another one', async () => {
+    const b = await turnSetup();
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    const listed = await agent.callStanding('list_agents', { runId: b.runId });
+    expect(typeof listed).toBe('string');
+    await expect(agent.callStanding('list_agents', {})).rejects.toThrow('Name the run');
+    await expect(agent.callStanding('list_agents', { runId: 'another-run' })).rejects.toThrow(
+      'serves another run',
+    );
+    // The engine's checks still apply: no helper starts before the owner approved a plan.
+    await expect(
+      agent.callStanding('start_agent', { runId: b.runId, role: 'Builder', task: 'Build it' }),
+    ).rejects.toThrow(/plan/i);
+    expect(b.control.peek(b.runId)?.agents.filter((a) => a.kind === 'worker')).toEqual([]);
+    agent.finish('success');
+    await b.loop.close();
+  });
+
+  it('without a tool bridge a turn has no usable tools and can only end as an interrupt', async () => {
+    const b = await turnSetup({ bridge: false });
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    expect(agent.spec.leadTools).toBeUndefined();
+    await expect(agent.callStanding('list_agents', { runId: b.runId })).rejects.toThrow(
+      LEAD_TURN_NO_TOOLS_MESSAGE,
+    );
+    await expect(
+      agent.callStanding('yield_lead', { runId: b.runId, handledEventIds: [], noteUpdates: [] }),
+    ).rejects.toThrow(LEAD_TURN_NO_TOOLS_MESSAGE);
+    expect(b.lead.turns.latest(b.record.id)).toMatchObject({ state: 'running' });
+    agent.finish('success');
+    await b.loop.close();
+  });
+
+  it('ends the turn as yielded on an accepted yield: events handled, session stopped, slot freed, no interrupt', async () => {
+    const b = await turnSetup();
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    const claimed = b.lead.events.list(b.record.id, { states: ['claimed'] });
+    expect(claimed.length).toBeGreaterThan(0);
+    const reply = await agent.callStanding('yield_lead', {
+      runId: b.runId,
+      handledEventIds: claimed.map((e) => e.id),
+      noteUpdates: [{ op: 'add', text: 'Dark mode is a settings toggle.' }],
+    });
+    expect(reply).toContain('handled');
+    await b.loop.idle();
+    expect(b.lead.turns.latest(b.record.id)).toMatchObject({
+      state: 'yielded',
+      interruptReason: null,
+    });
+    expect(b.lead.events.counts(b.record.id)).toEqual({ queued: 0, claimed: 0, blocked: 0 });
+    expect(b.lead.notes.list(b.record.id).map((n) => n.text)).toEqual([
+      'Dark mode is a settings toggle.',
+    ]);
+    expect(b.loop.stats()).toMatchObject({ turnsYielded: 1, turnsInterrupted: 0 });
+    // The session was stopped by the app (the yield ends the turn), and nothing started again.
+    expect(b.leadAgents()).toHaveLength(1);
+    // The slot frees once the VM's stop is confirmed, a moment after the session ended.
+    const until = Date.now() + 10_000;
+    while (b.sessions.stats().running['standing-lead'] !== 0 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(b.sessions.stats().running['standing-lead']).toBe(0);
+    expect(b.control.vmInUse(b.project.id)).toBe(false);
+    await b.loop.close();
+  });
+
+  it('keeps a turn whose yield was refused running, so the lead can fix it and yield again', async () => {
+    const b = await turnSetup();
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    await expect(
+      agent.callStanding('yield_lead', {
+        runId: b.runId,
+        handledEventIds: ['not-an-event-of-this-turn'],
+        noteUpdates: [],
+      }),
+    ).rejects.toThrow('Nothing changed');
+    expect(b.lead.turns.latest(b.record.id)).toMatchObject({ state: 'running' });
+    expect(b.lead.events.counts(b.record.id).claimed).toBeGreaterThan(0);
     agent.finish('success');
     await b.loop.close();
   });

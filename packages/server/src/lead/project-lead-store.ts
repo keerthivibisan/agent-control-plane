@@ -36,6 +36,13 @@ export interface ProjectLeadStore {
   removeNote(projectId: string, noteId: string): Promise<ProjectLeadDto>;
   /** The owner deletes a stored question. `404` for an unknown question. */
   removeQuestion(projectId: string, questionId: string): Promise<ProjectLeadDto>;
+  /**
+   * ADR-0044 §5, step 5: the owner answers an open question. The answer is stored with the
+   * question; with dispatch on and the lead on, an `owner_reply` event is recorded (key
+   * `question:<id>:answered`) and the lead wakes. `404` for an unknown question, `409` when it is
+   * no longer open.
+   */
+  answerQuestion(projectId: string, questionId: string, answer: string): Promise<ProjectLeadDto>;
 }
 
 export interface ProjectLeadStoreDeps {
@@ -47,6 +54,10 @@ export interface ProjectLeadStoreDeps {
   workflowOf(projectId: string): Promise<{ graph: WorkflowGraphV3 }>;
   /** Called after the lead was switched on or off (the session scheduler's reserved slot). */
   onSwitch?: () => void;
+  /** The server-internal dispatch flag: an answer records an event and wakes only when it is on. */
+  dispatch?: () => boolean;
+  /** Called after an event was recorded for the lead (wakes the loop). */
+  onRecorded?: () => void;
   logger: Logger;
 }
 
@@ -171,6 +182,49 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
       if (lead === undefined || !repos.notes.remove(lead.id, noteId)) {
         throw notFound('Note not found');
       }
+      return build(projectId, lead);
+    },
+    async answerQuestion(projectId, questionId, answer) {
+      requireProject(projectId);
+      const lead = repos.leads.get(projectId);
+      const question = lead === undefined ? undefined : repos.questions.get(lead.id, questionId);
+      if (lead === undefined || question === undefined) throw notFound('Question not found');
+      let answered;
+      try {
+        answered = repos.questions.answer(lead.id, questionId, answer);
+      } catch (error) {
+        if (error instanceof DbError && error.code === 'conflict') {
+          throw conflict('question_closed', 'This question was already answered or cancelled.');
+        }
+        throw error;
+      }
+      if (answered === undefined) throw notFound('Question not found');
+      // The answer is stored either way; the lead hears of it only when it can act (flag and lead
+      // on) and the question still names its run and ticket (they go with a deleted run).
+      if (
+        deps.dispatch?.() === true &&
+        lead.enabled &&
+        question.runId !== null &&
+        question.ticketId !== null
+      ) {
+        try {
+          repos.events.record(lead.id, {
+            runId: question.runId,
+            ticketId: question.ticketId,
+            kind: 'owner_reply',
+            sourceKey: `question:${question.id}:answered`,
+          });
+          deps.onRecorded?.();
+        } catch (error) {
+          // Ids only; the answer stays stored and the owner can see it.
+          deps.logger.log('warn', 'lead answer event not recorded', {
+            projectId,
+            questionId,
+            ...errorFields(error),
+          });
+        }
+      }
+      deps.logger.log('info', 'project lead question answered', { projectId, questionId });
       return build(projectId, lead);
     },
     async removeQuestion(projectId, questionId) {

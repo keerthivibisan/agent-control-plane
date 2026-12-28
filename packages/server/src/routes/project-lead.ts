@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import {
+  PostProjectLeadAnswerRequestSchema,
   ProjectLeadDtoSchema,
   PutProjectLeadNoteRequestSchema,
   PutProjectLeadSettingsRequestSchema,
@@ -43,6 +44,19 @@ export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: stri
       out(
         ProjectLeadDtoSchema,
         await store.removeNote(param(req.params['id']), param(req.params['noteId'])),
+      ),
+    );
+  });
+  router.post('/projects/:id/lead/questions/:questionId/answer', csrf, json, async (req, res) => {
+    const body = PostProjectLeadAnswerRequestSchema.parse(req.body);
+    res.json(
+      out(
+        ProjectLeadDtoSchema,
+        await store.answerQuestion(
+          param(req.params['id']),
+          param(req.params['questionId']),
+          body.answer,
+        ),
       ),
     );
   });

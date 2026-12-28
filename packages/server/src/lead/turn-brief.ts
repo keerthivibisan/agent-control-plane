@@ -1,4 +1,4 @@
-import type { ProjectLeadNote } from '@acp/core';
+import type { ProjectLeadNote, ProjectLeadQuestion } from '@acp/core';
 import type { ProjectLeadEventRecord } from '@acp/db';
 
 /**
@@ -14,6 +14,10 @@ export interface LeadTurnBriefInput {
   generation: number;
   notes: readonly ProjectLeadNote[];
   events: readonly ProjectLeadEventRecord[];
+  /** Owner answers this batch carries (stored question and answer; owner-visible rows). */
+  answers?: readonly ProjectLeadQuestion[];
+  /** The lead's own open questions, so it does not ask them again. */
+  openQuestions?: readonly ProjectLeadQuestion[];
 }
 
 const KIND_LINE: Record<ProjectLeadEventRecord['kind'], string> = {
@@ -30,16 +34,28 @@ const KIND_LINE: Record<ProjectLeadEventRecord['kind'], string> = {
 export function leadTurnBrief(input: LeadTurnBriefInput): string {
   const lines = [
     `You are the standing lead of this project, on turn ${input.generation}.`,
-    `This turn serves one run: ${input.runId}, of ticket ${input.ticketId}.`,
+    `This turn serves one run: runId ${input.runId}, of ticket ${input.ticketId}. Pass that runId to every ticket tool.`,
     'You work read-only in the project. Look at the facts; do not change files.',
+    'End the turn with yield_lead: name the events you dealt with, and the note changes you want.',
     '',
-    'What you remember (notes):',
+    'What you remember (notes; noteId, then text):',
   ];
   if (input.notes.length === 0) lines.push('- nothing yet');
-  for (const note of input.notes) lines.push(`- ${note.text}`);
-  lines.push('', 'What happened (oldest first):');
+  for (const note of input.notes) lines.push(`- noteId ${note.id}: ${note.text}`);
+  lines.push('', 'What happened (oldest first; eventId, then what):');
   for (const event of input.events) {
-    lines.push(`- #${event.sequence} ${KIND_LINE[event.kind]} (${event.sourceKey})`);
+    lines.push(`- eventId ${event.id}: ${KIND_LINE[event.kind]} (${event.sourceKey})`);
+  }
+  const answers = input.answers ?? [];
+  if (answers.length > 0) {
+    lines.push('', 'The owner answered:');
+    for (const q of answers)
+      lines.push(`- You asked: ${q.question}\n  They said: ${q.answer ?? ''}`);
+  }
+  const open = input.openQuestions ?? [];
+  if (open.length > 0) {
+    lines.push('', 'Questions you asked the owner that are still open (do not ask them again):');
+    for (const q of open) lines.push(`- ${q.question}`);
   }
   return lines.join('\n');
 }

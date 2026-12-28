@@ -1,5 +1,6 @@
 import {
   ASSISTANT_INSTRUCTIONS,
+  STANDING_LEAD_INSTRUCTIONS,
   isFollowUp,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
@@ -59,6 +60,8 @@ export function developerInstructionsFor(spec: ManagedAgentSpec): string {
   ];
   if (isFollowUp(spec)) lines.push(FOLLOW_UP_LINE);
   if (writes) lines.push(GIT_RULE);
+  // ADR-0044 §5: the envelope, the yield and the notes' limits, in the same words on Claude.
+  if (spec.standingLeadTools !== undefined) lines.push(STANDING_LEAD_INSTRUCTIONS);
   const tools = offeredToolNames(spec);
   if (tools.length > 0) lines.push(`Your control-plane tools: ${tools.join(', ')}.`);
   const dirs = spec.readOnlyDirs ?? [];

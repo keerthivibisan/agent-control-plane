@@ -164,6 +164,7 @@ step 4.
       behind a server-internal dispatch flag that nothing an owner does can set** (see "Step 4"
       below); no owner action starts a lead turn until step 6 turns the flag on.
    5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
+      **Implemented behind the same dispatch flag** (see "Step 5" below).
    6. The board and UI opt-in: queued Start, pause and continue, the notes and questions view.
 
    Each later step is its own pull request. The owner accepted this ADR on 2026-12-24.
@@ -258,9 +259,50 @@ step 4.
   app closes, sessions are stopped and nothing is written; the next start turns each running turn
   into `interrupted` and the lead waits for Continue (§6; the owner's button is step 6, and the
   repository's `continueLead` is all there is now).
-- **Gaps left to later steps.** No control tools reach a turn (step 5), so a turn can only look;
-  a turn's output-token budget (§6) is not enforced yet and only the time limit bounds it; the
-  board does not show the dispatch (step 6).
+- **Gaps left to later steps.** A turn's output-token budget (§6) is not enforced yet and only
+  the time limit bounds it; the board does not show the dispatch (step 6).
+
+### Step 5: the lead's tool bridge, behind the same flag (implemented)
+
+- **A separate tool set.** A turn's session gets `ManagedAgentSpec.standingLeadTools` and not
+  `leadTools`. Both adapters offer the same set from core (`STANDING_LEAD_TOOL_NAMES`): the lead's
+  ticket tools that make sense for the simple flow (`start_agent`, `list_agents`, `message_agent`,
+  `stop_agent`, `agent_status`, `request_review`, `view_change`, `merge_change`, `request_rework`,
+  `discard_change`, `get_review_findings`, `view_workflow`, `code_map`), each with a required
+  `runId`, and `ask_owner` and `yield_lead`. Not offered: `submit_plan` and the planner's, helpers'
+  and reviewers' tools, `reroute_fix` (no When arrows in version 1, §7) and the review loop's own
+  `ask_owner` about one change: in a standing turn `ask_owner` means the durable question below,
+  and the lead puts the change it means in the question. The standing lead's role instructions
+  (`STANDING_LEAD_INSTRUCTIONS`, in the system prompt on Claude and the developer instructions on
+  Codex) explain the envelope, the yield, the notes' limits and that notes are visible to the owner.
+- **The envelope.** `lead/tool-bridge.ts` checks every call, in this order, before any handler:
+  the turn is the lead's active (`running` or `yielding`) one and the call is for its generation;
+  the project still has this lead, switched on; the call names a run (`runId`) and it is the run
+  the turn serves; the run exists in this project and has a lead. A ticket tool then goes, without
+  `runId`, to today's lead tool handler (`leadTool`) for the run's lead, so every role, budget,
+  approval, review and round-limit check still applies. Naming another run, or none, is refused
+  with a plain sentence and changes nothing.
+- **`yield_lead`.** The input is the contract of PR 1 (`YieldLeadInputSchema`: at most 20 handled
+  event ids, at most 10 note changes, unknown fields refused, so no transcript can ride along).
+  `turns.completeYield` applies the note changes, the handled events and the release of the claimed
+  events not named in one transaction and ends the turn `yielded`; a refusal (an event this turn
+  did not claim, a note change over a cap) changes nothing, and the turn stays `running` so the lead
+  can correct it and call again. A change that names a note the owner deleted is skipped and counted
+  (`lead-note-update-skipped`). Then the loop stops the session and its time limit and looks again.
+  The interrupt of step 4 remains for every other end.
+- **`ask_owner`.** Stores a question for the owner (recipient `owner`; the run, its ticket and the
+  asking lead recorded): at most 1000 characters, at most 20 open, the 21st refused. The owner's
+  answer is `POST /api/projects/:id/lead/questions/:questionId/answer` (CSRF, at most 2000
+  characters): it stores the answer, and with the flag and the lead on records an `owner_reply`
+  event (key `question:<id>:answered`) and wakes the loop. The next turn's brief shows the question
+  and the answer once, and marks the answer `delivered`. With the flag off the answer is stored and
+  nothing is recorded.
+- **Notes.** Read only in the turn brief (with their ids); changed only through `noteUpdates`.
+  There is no free note tool.
+- **Logs.** Ids, tool names, refusal codes and counts. Never a question, a note, an answer or tool
+  input.
+- **Gaps left to step 6.** The owner's Continue and the answer button are the endpoints only (no UI
+  yet); the turn's output-token budget is not enforced.
 
 ## Alternatives considered
 
@@ -291,8 +333,8 @@ step 4.
   and vm-ui); the runner allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
   both are shared contracts and change only in their own pull request.
 - The API gains `GET /api/projects/:id/lead`, `PUT .../lead/settings`, `PUT` and `DELETE
-.../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`. The `dispatch` field of
-  every answer is `"disabled"` until a later step turns dispatch on.
+.../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`; step 5 adds `POST .../lead/questions/:questionId/answer`.
+  The `dispatch` field of every answer is `"disabled"` until a later step turns dispatch on.
 - Until steps 4 to 6 exist, switching the lead on has no effect on any run, except that it holds
   one session slot back (§9). The owner can see that dispatch is off in the answer. A project's VM can be removed after the lead was switched on; the switch stays on,
   the answer shows `hasVm: false`, and a later dispatch step must check the VM when it claims.
