@@ -1344,6 +1344,8 @@ export function commitAgent(client: ApiClient, projectId: string, name: string) 
 export const runWorkflowPaths = {
   workflow: (runId: string) => `${API_BASE}/runs/${enc(runId)}/workflow`,
   continue: (runId: string) => `${API_BASE}/runs/${enc(runId)}/continue`,
+  /** ADR-0046 §7.4: the owner's "Start with <playbook>" while the run's hold is open (CSRF). */
+  playbook: (runId: string) => `${API_BASE}/runs/${enc(runId)}/playbook`,
   /** WG-E: the run's snapshot graph and each block's live state (`RunWorkflowGraphDto`). */
   graph: (runId: string) => `${API_BASE}/runs/${enc(runId)}/workflow-graph`,
 } as const;
@@ -1370,6 +1372,11 @@ export function isGraphUnavailable(error: ApiError | null): boolean {
 /** Continue: starts the post-merge stage a restart held (`code-review` or `unit-tests`). */
 export function continueRun(client: ApiClient, runId: string) {
   return controlPost(client, runWorkflowPaths.continue(runId), {}, RunDetailDtoSchema);
+}
+
+/** Start with: closes the run's playbook hold with this playbook (ADR-0046 §7.4). */
+export function startWithPlaybook(client: ApiClient, runId: string, playbookId: string) {
+  return controlPost(client, runWorkflowPaths.playbook(runId), { playbookId }, RunDetailDtoSchema);
 }
 
 export const harnessHistoryPaths = {

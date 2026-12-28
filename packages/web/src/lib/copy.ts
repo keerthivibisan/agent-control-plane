@@ -4384,6 +4384,9 @@ export const WORKFLOW_GRAPH_COPY = {
     runsForHint:
       'The ticket types this block runs for. A ticket of another type runs the workflow without it; every type must still leave a workflow that works.',
     runsForLast: 'A block runs for at least one ticket type.',
+    requirement: 'The lead may not leave this block out',
+    requirementHint:
+      'Only matters when the project lets the lead decide (guided or open). A required block always runs, and a playbook the lead chooses must keep it. A change reviewer is required unless you change it here.',
     canStartHelpers: 'May start its own helpers',
     canStartHelpersHint:
       'Helpers from this block may start helpers of their own, within the project’s helper depth.',
@@ -5117,6 +5120,77 @@ export const PROJECT_VM_COPY = {
     label: 'Runs in the project’s VM',
     tip: 'This agent runs in the project’s VM, not on this computer.',
   },
+} as const;
+
+/**
+ * ADR-0046 (step D): how much the project's lead may decide. The words the settings card, the run
+ * page and the plan approval use. Never describes a mode as doing more than the engine enforces:
+ * the owner's required blocks, Checks, Author, gates and approval modes always stay.
+ */
+export const LEAD_AUTONOMY_COPY = {
+  card: {
+    title: 'Lead autonomy',
+    description:
+      'How much the project lead may decide for each ticket. It never overrides your required blocks, your Checks, the Author block, your gates (plan approval, the merge, Done) or an approval mode.',
+    tip: 'Applies to runs started after you save. A run keeps the mode it started with.',
+    change: 'Change in Settings',
+  },
+  legend: 'The lead may',
+  options: [
+    {
+      value: 'strict' as const,
+      label: 'Follow the playbook',
+      hint: 'Runs the playbook exactly as you set it. The default.',
+    },
+    {
+      value: 'guided' as const,
+      label: 'Choose, skip and repeat',
+      hint: 'Chooses among the playbooks you allow, skips optional blocks that have not started and runs one more round of a loop.',
+    },
+    {
+      value: 'open' as const,
+      label: 'Also build the team',
+      hint: 'Everything guided allows, and adds up to 4 helper, tester or final-review blocks from your other playbooks.',
+    },
+  ],
+  word: { strict: 'Follow the playbook', guided: 'Guided', open: 'Open' } as const,
+  /** Only the standing lead has a choice to make before the run starts. */
+  needsLead:
+    'A playbook choice is made by the project lead before a run starts, so it needs the project lead switched on. Without it a guided project still lets each run’s lead skip and repeat.',
+  /** The run page and the plan approval. */
+  run: {
+    modeWord: (mode: string) => `Lead autonomy: ${mode}`,
+    holdTitle: 'Waiting for the project lead to choose how to process this ticket',
+    holdFallback: (name: string) => `If it does not choose, the run starts with “${name}”.`,
+    holdFallbackNone: 'If it does not choose, the run starts with the project’s workflow.',
+    holdUntil: (when: string) => `The wait ends at ${when}.`,
+    startWith: (name: string) => `Start with ${name}`,
+    startWithLabel: 'Start now with',
+    startWithFailed: 'The run could not be started with that playbook.',
+    playbookLine: (name: string) => `Playbook: ${name}`,
+    playbookDefault: 'Playbook: the project’s workflow',
+    source: {
+      owner: 'You chose it',
+      mapping: 'Its ticket type maps to it',
+      default: 'The project’s default',
+      lead: 'The project lead chose it',
+    } as const,
+    decisionsTitle: 'Decisions on this run',
+    decisionsNone: 'No decisions yet.',
+    decisionBy: { lead: 'The project lead', owner: 'You', app: 'The app' } as const,
+    decisionKind: {
+      playbook: 'chose',
+      skip: 'skipped',
+      repeat: 'repeated',
+      classify: 'set the type of',
+      'hold-closed': 'ended the wait for the playbook choice:',
+    } as const,
+    decisionWhy: (reason: string) => `Reason: ${reason}`,
+    skipped: 'Skipped',
+    skippedBlocks: (labels: string) => `Skipped blocks: ${labels}`,
+    skippedNone: 'No blocks skipped.',
+  },
+  /** The block panel's requirement switch lives with the other block copy. */
 } as const;
 
 /**
