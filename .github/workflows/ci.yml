@@ -71,6 +71,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # The e2e fixtures import workspace packages (`@acp/core`) from their built `dist`.
+      - name: Build the web app's workspace dependencies
+        run: pnpm --filter "@acp/web^..." build
+
       - name: Install Chromium
         run: pnpm --filter @acp/web exec playwright install --with-deps chromium
 
