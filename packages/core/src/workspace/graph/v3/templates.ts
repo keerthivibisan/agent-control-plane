@@ -308,7 +308,7 @@ function bugFixTemplate(): WorkflowGraphV3 {
       ...arrow('test', GATE_IDS.ticketMerge, ids.tester),
       purpose: 'Run the tests on the merged fix, the test that shows the bug included',
     },
-    arrow('review', ids.tester, ids.lead),
+    arrow('review', ids.tester, ids.changeReviewer),
     arrow('flow', ids.tester, GATE_IDS.ownerMerge),
     arrow('flow', GATE_IDS.ownerMerge, GATE_IDS.done),
     {
