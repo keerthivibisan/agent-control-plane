@@ -85,6 +85,15 @@ export interface PlaybookRepository {
    * `PlaybookConflictError` for a taken name, the limit, or a ticket type mapped elsewhere.
    */
   create(input: PlaybookCreateInput): Playbook;
+  /**
+   * The first playbook of a project that has none, made next to what the project runs now
+   * (ADR-0046 §11.2): in ONE transaction the computed workflow becomes the default "Default
+   * workflow" and the new playbook is made. A refusal (a taken name, the limit, a type mapped
+   * elsewhere, an unknown project) is checked before anything is written and leaves the project
+   * with no playbook, so its computed workflow keeps following the project's mode. When the project
+   * already has playbooks this is `create`.
+   */
+  createWithComputedDefault(input: PlaybookCreateInput, computed: AnyWorkflowGraph): Playbook;
   /** Renames, re-describes or marks a playbook. Undefined for an unknown playbook. */
   update(projectId: string, playbookId: string, patch: PlaybookPatch): Playbook | undefined;
   /** Replaces a playbook's graph. Undefined for an unknown playbook. */
@@ -285,7 +294,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
     })();
   }
 
-  return {
+  const api: PlaybookRepository = {
     list(projectId) {
       const rows = q().rowsOf.all(projectId) as PlaybookDbRow[];
       const byPlaybook = new Map<string, string[]>();
@@ -455,5 +464,25 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
       }
       return { made, failed };
     },
+    createWithComputedDefault(input, computed) {
+      const name = parseInput(PlaybookNameSchema, input.name, 'playbook name');
+      const defaultGraph = toV3(computed);
+      return c.transaction((): Playbook => {
+        if (q().projectExists.get(input.projectId) === undefined) {
+          throw new DbError('not_found', 'playbook: the project does not exist');
+        }
+        if ((q().countOf.get(input.projectId) as number) === 0) {
+          // The refusals the new playbook could meet, before the default is written: its name may
+          // be the one the default is about to take.
+          if (playbookNameKey(name) === playbookNameKey(DEFAULT_PLAYBOOK_NAME)) {
+            throw new PlaybookConflictError('name_taken', 'playbook: this name is already used');
+          }
+          parseTypes(input.ticketTypes ?? []);
+          materialiseDefault(input.projectId, defaultGraph);
+        }
+        return api.create(input);
+      })();
+    },
   };
+  return api;
 }

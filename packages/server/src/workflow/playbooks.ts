@@ -191,17 +191,22 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       // What the project runs now, kept as its default before a first playbook is added next to it
       // (ADR-0046 §11.2): the new playbook must not become the default by being the first.
       const current = await deps.effective(projectId);
-      const made = guarded(projectId, () => {
-        if (repo.count(projectId) === 0) repo.materialiseDefault(projectId, current.graph);
-        return repo.create({
-          projectId,
-          name: input.name,
-          ...(input.description !== undefined && { description: input.description }),
-          graph,
-          ...(input.selectableByLead !== undefined && { selectableByLead: input.selectableByLead }),
-          ...(input.ticketTypes !== undefined && { ticketTypes: input.ticketTypes }),
-        });
-      });
+      // One transaction in the repository: a refused create leaves the project with no playbook.
+      const made = guarded(projectId, () =>
+        repo.createWithComputedDefault(
+          {
+            projectId,
+            name: input.name,
+            ...(input.description !== undefined && { description: input.description }),
+            graph,
+            ...(input.selectableByLead !== undefined && {
+              selectableByLead: input.selectableByLead,
+            }),
+            ...(input.ticketTypes !== undefined && { ticketTypes: input.ticketTypes }),
+          },
+          current.graph,
+        ),
+      );
       deps.changed(projectId);
       return dtoOf(made);
     },

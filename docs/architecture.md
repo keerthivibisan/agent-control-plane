@@ -307,8 +307,11 @@ flowchart LR
   ("Default workflow", at start-up and on first read); a version 1 or never-saved project keeps
   computing its graph at each Start from the project's approval mode until the owner first saves a
   playbook. `project_workflow` is never written again; `GET`/`PUT …/workflow-graph` read and write
-  the default playbook, and the version 1 `GET`/`PUT …/workflow` answer 409 `workflow_is_graph`
-  once any playbook exists (a `PUT` before that is the first save).
+  the default playbook. The version 1 `PUT …/workflow` converts (with the project's mode now) and
+  saves as the default playbook, first save or not; the version 1 `GET` answers with the version 1
+  setup the default playbook was made from, and with 409 `workflow_is_graph` when it has none, as
+  over a graph in 0.5.0. A first `POST …/playbooks` makes the computed default and the new
+  playbook in one transaction: a refusal leaves the project with no playbook.
 - **Several planners (ADR-0037 §4).** Each planner's plan is stored as a plan option
   (`ticket_plan_options`, migration 0016) and shown side by side on the ticket page. The owner
   approves one (`POST /api/tickets/:id/plan-options/decision` with `planOptionId`), which becomes

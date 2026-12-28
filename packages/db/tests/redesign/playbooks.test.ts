@@ -276,6 +276,43 @@ describe('materialising the default playbook (ADR-0046 §11)', () => {
     expect(db.connection.prepare('SELECT COUNT(*) FROM project_playbooks').pluck().get()).toBe(1);
   });
 
+  it('makes the computed default and the new playbook in one transaction, or neither', () => {
+    const { pb, projectId, otherProject } = setup();
+    // A name the default is about to take, ignoring case: refused before anything is written.
+    expect(
+      reason(() =>
+        pb.createWithComputedDefault(
+          { projectId, name: 'default WORKFLOW', graph: LEAD_ONLY },
+          LOOP,
+        ),
+      ),
+    ).toBe('name_taken');
+    expect(pb.count(projectId)).toBe(0);
+    // A failure after the default was written (an unknown ticket type) rolls the default back too.
+    expect(() =>
+      pb.createWithComputedDefault(
+        { projectId, name: 'Quick', graph: LEAD_ONLY, ticketTypes: ['nope' as never] },
+        LOOP,
+      ),
+    ).toThrow();
+    expect(pb.count(projectId)).toBe(0);
+    expect(() =>
+      pb.createWithComputedDefault({ projectId: 'missing', name: 'Q', graph: LEAD_ONLY }, LOOP),
+    ).toThrow(/does not exist/);
+    // Success: the default first, the new one beside it, not the default.
+    const made = pb.createWithComputedDefault(
+      { projectId, name: 'Quick', graph: LEAD_ONLY, ticketTypes: ['bug'] },
+      LOOP,
+    );
+    expect(made).toMatchObject({ name: 'Quick', isDefault: false, ticketTypes: ['bug'] });
+    expect(pb.getDefault(projectId)).toMatchObject({ name: DEFAULT_PLAYBOOK_NAME, graph: LOOP });
+    expect(pb.count(projectId)).toBe(2);
+    // With playbooks already there it is `create`: the computed graph is ignored.
+    pb.createWithComputedDefault({ projectId, name: 'Third', graph: LEAD_ONLY }, LEAD_ONLY);
+    expect(pb.getDefault(projectId)?.graph).toEqual(LOOP);
+    expect(pb.count(otherProject)).toBe(0);
+  });
+
   it('does nothing for a project that already has a playbook of its own', () => {
     const { pb, projectId } = setup();
     const own = pb.create({ projectId, name: 'Mine', graph: LEAD_ONLY });

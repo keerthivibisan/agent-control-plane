@@ -17,14 +17,7 @@ import {
   type WorkflowGraphDto,
 } from '@acp/core/api';
 import { StoredRunSnapshotParser, openDatabase } from '@acp/db';
-import {
-  bootGraphServer,
-  errorCode,
-  ok,
-  tempFolders,
-  waitFor,
-  type GraphServer,
-} from './harness.js';
+import { bootGraphServer, ok, tempFolders, waitFor, type GraphServer } from './harness.js';
 import { newTicket, ownerMerge, run, startTicket, ticket } from './owner.js';
 import { buildV010DataDir, type V010Fixture } from './v010-fixture.js';
 import { sweepRepositories, tableDigests, v010Readability } from './v010-readers.js';
@@ -272,7 +265,7 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     TicketDetailDtoSchema.parse(d);
   });
 
-  it('after a graph is saved, the version 1 GET and PUT answer 409', async () => {
+  it('after a graph is saved, the version 1 GET and PUT still work (ADR-0046 §11.3)', async () => {
     const project = fx.projects.find((p) => p.name === 'combo-0');
     if (project?.workflow === undefined) throw new Error('no combo-0');
     savedV2ProjectId = project.id;
@@ -285,9 +278,9 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     // ADR-0037: a graph is saved as version 3.
     expect(saved.stored).toBe('v3');
     const v1Get = await b.get(`/api/projects/${project.id}/workflow`);
-    expect([v1Get.status, errorCode(v1Get)]).toEqual([409, 'workflow_is_graph']);
+    expect(v1Get.status).toBe(200);
     const v1Put = await b.put(`/api/projects/${project.id}/workflow`, project.workflow);
-    expect([v1Put.status, errorCode(v1Put)]).toEqual([409, 'workflow_is_graph']);
+    expect(v1Put.status).toBe(200);
     const again = WorkflowGraphDtoSchema.parse(
       ok(await b.get(`/api/projects/${project.id}/workflow-graph`)),
     );

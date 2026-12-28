@@ -350,18 +350,72 @@ describe('the workflow routes are the default playbook (ADR-0046 §11)', () => {
     expect(repos(s).workflow.isStored(s.project.id)).toBe(false);
   });
 
-  it('answers the version 1 routes with 409 once a playbook exists, even over a stored version 1 row', async () => {
+  it('keeps the version 1 routes working after a playbook is saved (ADR-0046 §11.3)', async () => {
     const s = await setupBoard();
     const stages = defaultProjectWorkflow(s.project.id, s.project.createdAt).stages;
     const v1 = { plannerMode: 'lead' as const, stages };
     repos(s).workflow.put({ projectId: s.project.id, ...v1 });
-    // Before any playbook, the version 1 route still answers for the version 1 row.
     expect((await s.get(`${base(s)}/workflow`)).status).toBe(200);
+    // The default made from the project's version 1 setup still answers for it.
     await create(s, 'Quick fix', LEAD_ONLY);
+    expect((await s.get(`${base(s)}/workflow`)).status).toBe(200);
+    // The PUT is not refused: it converts and replaces the default playbook's graph.
+    const changed = { plannerMode: 'separate' as const, stages };
+    const put = await s.send('put', `${base(s)}/workflow`, changed);
+    expect(put.status).toBe(200);
+    const def = repos(s).playbooks.getDefault(s.project.id);
+    expect(def?.graph).toEqual(migrateWorkflowV1ToV3(changed, { projectMode: 'auto-edits' }));
+    // And the GET now answers with what that PUT saved, the other playbooks untouched.
+    const get = await s.get(`${base(s)}/workflow`);
+    expect(get.status).toBe(200);
+    expect((get.body as { workflow: { plannerMode: string } }).workflow.plannerMode).toBe(
+      'separate',
+    );
+    expect((await list(s)).playbooks.map((p) => p.name)).toEqual(['Default workflow', 'Quick fix']);
+    // project_workflow still holds the row 0.5.0 left.
+    expect(repos(s).workflow.get(s.project.id)?.plannerMode).toBe('lead');
+  });
+
+  it('answers the version 1 GET with 409 over a default playbook that has no version 1 setup', async () => {
+    const s = await setupBoard();
+    repos(s).workflow.putGraph(s.project.id, LOOP);
     const get = await s.get(`${base(s)}/workflow`);
     expect([get.status, code(get)]).toEqual([409, 'workflow_is_graph']);
-    const put = await s.send('put', `${base(s)}/workflow`, v1);
-    expect([put.status, code(put)]).toEqual([409, 'workflow_is_graph']);
+  });
+
+  it('a refused first create leaves the project with no playbook (one transaction)', async () => {
+    const s = await setupBoard();
+    await projectMode(s, 'manual');
+    const refused = await s.send('post', `${base(s)}/playbooks`, {
+      name: 'default WORKFLOW',
+      graph: LOOP,
+    });
+    expect([refused.status, code(refused)]).toEqual([409, 'playbook_name_taken']);
+    expect(repos(s).playbooks.count(s.project.id)).toBe(0);
+    // Still computed with the project's mode, so a mode change still moves the next run's graph.
+    const before = await s.workflow.effective(s.project.id);
+    await projectMode(s, 'full-auto');
+    const after = await s.workflow.effective(s.project.id);
+    expect(after.graph).not.toEqual(before.graph);
+    expect(after.stored).toBe('default');
+    // A bad body and a bad graph leave nothing either.
+    const bad = await s.send('post', `${base(s)}/playbooks`, { name: 'Ok' });
+    expect(bad.status).toBe(400);
+    expect(repos(s).playbooks.count(s.project.id)).toBe(0);
+  });
+
+  it('refuses the other writes on a project with no playbook without making one', async () => {
+    const s = await setupBoard();
+    const ghost = '00000000-0000-4000-8000-000000000000';
+    const results = [
+      await s.send('patch', `${base(s)}/playbooks/${ghost}`, { name: 'X' }),
+      await s.send('put', `${base(s)}/playbooks/${ghost}/types`, { ticketTypes: ['bug'] }),
+      await s.send('post', `${base(s)}/playbooks/${ghost}/default`, {}),
+      await s.send('delete', `${base(s)}/playbooks/${ghost}`),
+      await s.send('put', `${base(s)}/playbooks/${ghost}/graph`, { graph: LOOP }),
+    ];
+    expect(results.map((r) => r.status)).toEqual([404, 404, 404, 404, 404]);
+    expect(repos(s).playbooks.count(s.project.id)).toBe(0);
   });
 
   it('the version 1 PUT is the first save too, with the mode at that moment', async () => {
@@ -458,7 +512,7 @@ describe('a run follows one playbook, recorded on the run (ADR-0046 §2)', () =>
  */
 describe('Strict: the playbook path builds the 0.5.0 snapshot (ADR-0046 §10.4)', () => {
   const TYPES: TicketType[] = ['feature', 'bug', 'chore', 'harness'];
-  const MODES: ApprovalMode[] = ['manual', 'auto-edits'];
+  const MODES: ApprovalMode[] = ['manual', 'auto-edits', 'full-auto'];
 
   for (const id of WORKFLOW_TEMPLATE_IDS) {
     for (const planner of [false, true]) {
@@ -498,6 +552,37 @@ describe('Strict: the playbook path builds the 0.5.0 snapshot (ADR-0046 §10.4)'
         expect((await run(s, runId)).playbook).toEqual({ id: null, name: null, source: 'default' });
       }
       expect(repos(s).playbooks.count(s.project.id)).toBe(0);
+    });
+  }
+
+  for (const mode of MODES) {
+    it(`a stored version 1 row, project mode ${mode}: computed at each Start, across a mode change`, async () => {
+      const s = await setupBoard({ files: FILES });
+      const stages = defaultProjectWorkflow(s.project.id, s.project.createdAt).stages;
+      const v1 = { plannerMode: 'separate' as const, stages };
+      repos(s).workflow.put({ projectId: s.project.id, ...v1 });
+      const other = MODES.find((m) => m !== mode) ?? 'manual';
+      for (const projectModeNow of [mode, other]) {
+        await projectMode(s, projectModeNow);
+        const stored = repos(s).workflow.stored(s.project.id);
+        if (stored === undefined) throw new Error('no project');
+        for (const type of TYPES) {
+          const oldGraph = specialiseForTicket(
+            effectiveWorkflow(stored, projectModeNow).graph,
+            type,
+          ).graph;
+          const runId = await start(s, type);
+          expect(snapshotOf(s, runId)?.graph, `${projectModeNow} ${type}`).toEqual(oldGraph);
+          expect((await run(s, runId)).playbook).toEqual({
+            id: null,
+            name: null,
+            source: 'default',
+          });
+        }
+      }
+      // Nothing was materialised, and the row is where it was.
+      expect(repos(s).playbooks.count(s.project.id)).toBe(0);
+      expect(repos(s).workflow.get(s.project.id)?.plannerMode).toBe('separate');
     });
   }
 

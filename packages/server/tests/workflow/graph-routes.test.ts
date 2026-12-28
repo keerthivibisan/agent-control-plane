@@ -290,8 +290,8 @@ describe('POST /api/projects/:id/workflow-graph/validate (ADR-0023)', () => {
   });
 });
 
-describe('version 1 routes once a graph is stored (ADR-0023 §9)', () => {
-  it('answer 409 workflow_is_graph and never overwrite the graph', async () => {
+describe('version 1 routes once a graph is stored (ADR-0023 §9, ADR-0046 §11.3)', () => {
+  it('GET answers 409 workflow_is_graph over a graph; PUT converts and replaces the default playbook', async () => {
     const s = await setupBoard();
     const graph = workflowTemplate('reviewer-helper-loop');
     expect((await s.send('put', path(s), { graph })).status).toBe(200);
@@ -299,18 +299,17 @@ describe('version 1 routes once a graph is stored (ADR-0023 §9)', () => {
     expect(get.status).toBe(409);
     expect(errorOf(get).code).toBe('workflow_is_graph');
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
-    const put = await s.send('put', `/api/projects/${s.project.id}/workflow`, {
-      plannerMode: 'lead',
-      stages: base.stages,
-    });
-    expect(put.status).toBe(409);
-    expect(errorOf(put).code).toBe('workflow_is_graph');
+    const body = { plannerMode: 'lead' as const, stages: base.stages };
+    // ADR-0046 §11.3: the version 1 route keeps working for one release; its PUT is not refused.
+    const put = await s.send('put', `/api/projects/${s.project.id}/workflow`, body);
+    expect(put.status).toBe(200);
     expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body).graph).toEqual(
-      migrateWorkflowV2(graph),
+      migrateWorkflowV1ToV3(body, { projectMode: 'auto-edits' }),
     );
+    expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
   });
 
-  it('keep working for a version 1 project, until the first save of a playbook', async () => {
+  it('keep working for a version 1 project, before and after the first save of a playbook', async () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
     const body = { plannerMode: 'lead' as const, stages: base.stages };
@@ -318,9 +317,11 @@ describe('version 1 routes once a graph is stored (ADR-0023 §9)', () => {
     const get = await s.get(`/api/projects/${s.project.id}/workflow`);
     expect(get.status).toBe(200);
     // The first PUT is the first save (ADR-0046 §11.3): the converted graph is the default
-    // playbook, and from then on the project's workflow is a graph.
+    // playbook, and the version 1 route still answers with the setup that saved it.
     expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, body)).status).toBe(200);
-    expect((await s.get(`/api/projects/${s.project.id}/workflow`)).status).toBe(409);
+    const after = await s.get(`/api/projects/${s.project.id}/workflow`);
+    expect(after.status).toBe(200);
+    expect((after.body as { workflow: { stages: unknown } }).workflow.stages).toEqual(body.stages);
     expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
   });
 });
