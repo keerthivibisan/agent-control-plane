@@ -9,6 +9,7 @@ import { ProjectVmSettingsSchema, ProjectVmStatusSchema } from '../execution/pro
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
 import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
+import { PlaybookIdSchema } from '../workspace/playbook.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -182,6 +183,12 @@ export const StartTicketRequestSchema = z.object({
   approvalMode: ApprovalModeSchema.optional(),
   reviewer: ChangeReviewerModeSchema.optional(),
   maxReworkRounds: ReworkRoundsSchema.optional(),
+  /**
+   * ADR-0046 §2: the playbook this run follows. Absent: the one mapped to the ticket's type, else
+   * the project's default. A named one is the owner's choice (`playbook_source` `owner`); an
+   * unknown one is a 404.
+   */
+  playbookId: PlaybookIdSchema.optional(),
 });
 export type StartTicketRequest = z.infer<typeof StartTicketRequestSchema>;
 export const CreateTicketRequestSchema = z.object({

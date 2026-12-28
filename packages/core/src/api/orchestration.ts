@@ -3,6 +3,7 @@ import { PullRequestDtoSchema } from './code-host.js';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
+import { RunPlaybookSchema } from '../workspace/playbook.js';
 import {
   AGENT_MESSAGE_KINDS,
   AGENT_MESSAGE_STATES,
@@ -285,6 +286,11 @@ export const RunDetailDtoSchema = RunSummaryDtoSchema.extend({
    * `MAX_OUTBOX_ENTRIES`. Absent when this process holds no live state for the run.
    */
   outbox: z.array(AgentMessageMetaDtoSchema).max(MAX_OUTBOX_ENTRIES).optional(),
+  /**
+   * ADR-0046 §2: the playbook this run followed, with the name it had at Start. Absent for a run
+   * from before playbooks.
+   */
+  playbook: RunPlaybookSchema.optional(),
 });
 export type RunDetailDto = z.infer<typeof RunDetailDtoSchema>;
 
