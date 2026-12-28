@@ -14,6 +14,7 @@ import type {
   CompileContext,
   HoldCloser,
   RunPlaybook,
+  TicketType,
   WorkflowGraphV3,
   WorkflowNodeId,
 } from '@acp/core';
@@ -198,6 +199,39 @@ export function closeHold(
 export function isHoldOverdue(state: RunState, now: Date, holdMs: number): boolean {
   const hold = state.hold;
   return hold !== undefined && now.getTime() - Date.parse(hold.openedAt) >= holdMs;
+}
+
+/**
+ * ADR-0046 §6.4: the standing lead's proposal of the ticket's type is recorded as a decision, and
+ * only while the hold is open, in a guided or open project (a held run exists in no other). The
+ * control plane has already checked that the ticket's type is still the app's default and wrote
+ * the type; this transition is the engine's own check of the run and its record. It changes
+ * nothing else: the run's graph and its floor playbook were fixed at Start (§4.4), so the type
+ * cannot weaken the run.
+ */
+export function recordTicketType(
+  state: RunState,
+  input: { type: TicketType; reason: string },
+  ctx: EngineContext,
+): EngineResult {
+  return applyCommand(state, ctx, (d) => {
+    if (d.hold === undefined) {
+      return refusal(
+        'invalid-input',
+        "The ticket's type can only be proposed while the run waits for the choice of playbook; that time is over.",
+      );
+    }
+    if (!leadMayDecide(d.leadAutonomy)) return refusal('not-lead', STRICT_REFUSAL);
+    d.decide(
+      'classify',
+      'lead',
+      { id: input.type, label: `Ticket type: ${input.type}` },
+      input.reason,
+    );
+    const lead = d.lead();
+    if (lead !== undefined) lead.latestActivity = 'Proposed the ticket type';
+    return { value: undefined };
+  });
 }
 
 // ------------------------------------------------------------------------ skip_block (§6.2)

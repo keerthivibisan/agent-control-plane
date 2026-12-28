@@ -133,6 +133,7 @@ function roleControlTools(state: RunState, agent: EngineAgent): readonly string[
           // ADR-0046 §6: the autonomy tools by the run's mode; `choose_playbook` only ever goes
           // to the standing lead (its own list), never to a run's own lead.
           n !== 'choose_playbook' &&
+          n !== 'classify_ticket' &&
           (leadMayDecide(state.leadAutonomy) || (n !== 'skip_block' && n !== 'repeat_loop')),
       );
     case 'planner':
@@ -722,6 +723,21 @@ export function leadToolCall(
         refusal: refusal(
           'not-lead',
           'Only the project lead can choose the playbook, and only while the run waits for it.',
+        ),
+      };
+    }
+
+    // ADR-0046 §6.4: the standing lead's proposal of the ticket's type is answered by the server,
+    // which owns the ticket (`recordTicketType` is the engine's part). A run's own lead has none.
+    case 'classify_ticket': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.classify_ticket.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      return {
+        ok: false,
+        refusal: refusal(
+          'not-lead',
+          "Only the project lead can propose the ticket's type, and only while the run waits for the choice of playbook.",
         ),
       };
     }
