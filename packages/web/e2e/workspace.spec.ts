@@ -179,7 +179,9 @@ test('the owner flow: new project → skills & agents → workflow → ticket �
   // screen, and the zoom controls stay clear of it; Save stays on screen.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(page.getByTestId('block-owner-merge')).toBeInViewport({ ratio: 1 });
+  // The ratio is the share of the block the canvas shows; 0.999 allows the sub-pixel rounding of
+  // the fitted zoom (the Done block read 0.9999985 here), and a cut-off block still fails.
+  await expect(page.getByTestId('block-owner-merge')).toBeInViewport({ ratio: 0.999 });
   const doneBox = await page.getByTestId('block-owner-merge').boundingBox();
   const controlsBox = await page.getByTestId('zoom-controls').boundingBox();
   if (doneBox === null || controlsBox === null) throw new Error('no Done block or controls');
