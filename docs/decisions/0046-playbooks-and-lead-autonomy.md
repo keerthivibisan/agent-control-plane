@@ -120,9 +120,12 @@ stay rules of the engine whatever the lead decides.
      level (change, final);
    - the **Author block**, if the floor playbook has one;
    - every **gate** (Plan approval, ticket merge, owner merge, Done) the floor playbook has;
-   - **approval modes no looser**, compared role by role: for each role of the floor playbook,
-     the chosen playbook's block of that role is as strict or stricter (ADR-0021, ADR-0022 order:
-     ask-first stricter than approve-edits stricter than Full auto).
+   - **approval modes no looser**, compared role by role (ADR-0021, ADR-0022 order: ask-first
+     stricter than approve-edits stricter than Full auto). A role can have several blocks
+     (§12.1), so the rule is: **every** block of the chosen playbook is as strict as, or stricter
+     than, the **strictest** floor block of its role. A block whose role the floor does not have
+     must be as strict as the strictest editing block (helper, tester, Author) of the floor. One
+     looser block refuses the choice; it is never enough that some block of the role is strict.
 
    A lead can therefore pick a bigger or equal flow, never a weaker one (§15.1). The owner's own
    choice at Start is not bound by the floor and opens no hold (§2.1).
@@ -242,8 +245,9 @@ In `open`, `choose_playbook` also takes `addBlocks`: up to 4 ids of Agent blocks
    change reviewer; a tester by a `test` arrow from the ticket merge; a final reviewer by a
    `flow` arrow in the final chain. An added block keeps its own provider, model, effort,
    description and requirement from the playbook it came from. Its **approval mode is the
-   stricter of its own and the base playbook's mode for its role** (§5.7), so an added block never
-   makes the run looser.
+   stricter of its own and the strictest mode the base playbook has for its role** (§5.7); for a
+   role the base playbook does not have, the strictest mode of the base playbook's editing blocks
+   (helper, tester, Author). So an added block never makes the run looser.
 3. The result is validated and compiled like any graph. A result that does not pass is refused
    with the validator's issues, and the lead may try again within the hold.
 4. Every required block of the base playbook stays. The helper count, depth and budgets of §5
@@ -305,6 +309,14 @@ In `strict` a run is the run of 0.5.0:
    `PUT` on a workflow route). That first save writes the default playbook from the graph computed
    at that moment, with the project's mode at that moment, and from then on the playbook is the
    graph.
+
+   **Before materialisation** (a version 1 project, or one with no stored graph), the project
+   has one **computed** default playbook: the graph built per Start as in 0.5.0. It counts as the
+   project's default for §1.2, for the floor (§4.4) and for `choose_playbook` (§6.1). Any playbook
+   write (create, update, ticket-type mapping, default change) first materialises the computed
+   default, with the project's current approval mode, in the same transaction, so a project never
+   has zero or two defaults.
+
 3. **Routes.** The three workflow routes keep working for one release and never write
    `project_workflow` again:
    - `GET` and `PUT /api/projects/:id/workflow-graph` read and write the default playbook (before
@@ -381,8 +393,9 @@ the owner has moved flows to playbooks.
    approval (§9.3). The owner's own choice at Start is never overridden (§2.1). An owner who wants
    no choice sets `strict`, or leaves `selectableByLead` off.
 2. **Prompt injection in a ticket.** A ticket's title and description reach the lead quoted as
-   data (ADR-0044 step 6). Whatever they say, the lead can only call the four tools, and the engine
-   judges each call by the rules above, not by the text that prompted it: unknown or unselectable
+   data (ADR-0044 step 6). Whatever they say, the lead can only call the tools of ADR-0044 §5 and
+   of this ADR (the run-scoped ticket tools, `submit_plan` and `reroute_fix` from step B, and the
+   four tools of §6), and the engine judges each call by the rules above, not by the text that prompted it: unknown or unselectable
    playbooks, the floor, required blocks and caps all refuse. The ticket cannot change the
    autonomy mode, a playbook or a requirement (§1.4, §3.3); the lead has no tool for them. In `open`
    the worst a hostile ticket can do is attach up to 4 helper, tester or final-reviewer blocks the
@@ -586,8 +599,9 @@ upgrade notes, release record. Not part of this ADR's decisions.
 - The standing lead can serve any playbook, so its supported list is gone. Longer runs and one
   more turn at run start use more of the session budget.
 - The Workflow page, Settings, the Lead page, the run page, the plan approval and the ticket page
-  change; the engine gains a hold, three commands and `skipBlocks`; the lead tool set grows by
-  three tools now and one later, in both adapters.
+  change; the engine gains a hold, three commands and `skipBlocks`; the lead tool set grows, in
+  both adapters, by the standing lead's run-scoped `submit_plan` and `reroute_fix` (step B), by
+  `choose_playbook`, `skip_block` and `repeat_loop` (step D) and by `classify_ticket` (step F).
 - Four migrations (0026 to 0029), each additive. There is no downgrade in place: going back to
   0.5.0 means restoring the pre-upgrade backup and losing the work done after the upgrade (§11.4).
 - To revisit: whether "Runs for" can be deprecated (§14); whether the per-ticket lead needs a way
