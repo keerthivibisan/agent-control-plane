@@ -51,7 +51,8 @@ export function resolveRunWorkflow(
   redesign: Repos,
   input: {
     projectId: string;
-    ticketType: TicketType;
+    /** Undefined: the owner set no type, so the default playbook is the floor (ADR-0046 §4.4, §6.4). */
+    ticketType: TicketType | undefined;
     projectMode: ApprovalMode;
     requestedId?: string | undefined;
   },
@@ -64,7 +65,10 @@ export function resolveRunWorkflow(
       if (owned === undefined) throw playbookNotFound(input.requestedId);
       return { playbook: owned, source: 'owner' as const };
     }
-    const mapped = redesign.playbooks.forType(projectId, input.ticketType);
+    const mapped =
+      input.ticketType === undefined
+        ? undefined
+        : redesign.playbooks.forType(projectId, input.ticketType);
     if (mapped !== undefined) return { playbook: mapped, source: 'mapping' as const };
     const def = redesign.playbooks.getDefault(projectId);
     return def === undefined ? undefined : { playbook: def, source: 'default' as const };

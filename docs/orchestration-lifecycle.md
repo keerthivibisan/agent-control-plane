@@ -288,7 +288,9 @@ nothing in §0.1 to §0.6. In a `guided` or `open` run:
   `choose_playbook`). For a ticket whose type the owner left open (`typeSource` `default`) it stores
   the proposed type, its source `lead` and the lead's reason on the ticket and records one
   `classify` decision. The run's floor playbook was fixed at Start and does not change; the
-  owner keeps or changes the type on the ticket page, and a change applies to the next run.
+  owner keeps or changes the type on the ticket page, and a change applies to the next run. Until
+  the owner sets the type (Keep or Change), a Start treats the ticket as untyped: the default
+  playbook and every block.
 - **`skip_block`** (guided and open, any lead; refused while the hold is open: choose first). One optional Agent block that has not started,
   not the planner, whose removal leaves a valid, compiling graph and takes away no required
   block, Checks block or started block and no arrow of a gate.

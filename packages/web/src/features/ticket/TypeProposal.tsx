@@ -85,12 +85,18 @@ export function TypeProposal({
           <Button
             variant="primary"
             size="sm"
-            disabled={change.pending}
-            onClick={() =>
-              void change.run(ticket.id, { type: draft }).then((done) => {
+            disabled={change.pending || keep.pending}
+            onClick={() => {
+              // The same type is a Keep: an edit that leaves the type as it is does not make it the
+              // owner's (the server counts only a changed type as the owner's own edit).
+              const saved =
+                draft === ticket.type
+                  ? keep.run(ticket.id)
+                  : change.run(ticket.id, { type: draft });
+              void saved.then((done) => {
                 if (done !== null) setDraft(null);
-              })
-            }
+              });
+            }}
             data-testid="type-proposal-save"
           >
             {change.pending ? C.saving : C.save}

@@ -925,7 +925,9 @@ call, not by what a ticket or a lead says.
   ticket, and only when the stored `typeSource` is `default`; the owner's own type, a proposal
   already made and any ticket text claiming otherwise are refused. The write is one conditional
   update, so a type the owner sets at the same moment wins. It never changes the run's graph or
-  floor (§4.4); the owner's edit sets the source `owner`, and **Keep** needs a proposal.
+  floor (§4.4), and a type that is not yet the owner's does not choose the next run's playbook or its
+  blocks either (the default playbook runs, every block); the owner's edit sets the source
+  `owner`, and **Keep** needs a proposal.
 - **No new execution surface.** The tools change the run's graph only through the pure
   `skipBlocks`, `composeOpenTeam` and the validator. No command, file write or network call.
 - **Adversarial cases.** See "Lead autonomy" in [testing/adversarial.md](testing/adversarial.md).

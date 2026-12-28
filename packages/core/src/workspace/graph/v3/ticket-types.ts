@@ -44,7 +44,7 @@ export interface SpecialisedGraph {
 }
 
 /**
- * The graph a ticket of `type` runs:
+ * The graph a ticket of `type` runs (a ticket with no type of its own, `undefined`, runs them all):
  * 1. the agents whose `ticketTypes` leave the type out are removed with their arrows;
  * 2. a removed block in a chain of `flow`/`test` steps (the final chain after the ticket merge) is
  *    stepped over: its one step in is joined to its one step out, as a `test` arrow when the next
@@ -58,8 +58,13 @@ export interface SpecialisedGraph {
  *    run follows they all run, and the filters are meaningful only in the workflow they came from.
  * When arrows from or to a removed block go with it, so that failure goes to the lead.
  */
-export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): SpecialisedGraph {
-  const drop = graph.nodes.filter((n) => !runsForTicket(n, type)).map((n) => n.id);
+export function specialiseForTicket(
+  graph: WorkflowGraphV3,
+  type: TicketType | undefined,
+): SpecialisedGraph {
+  // No type (the owner has not set one, ADR-0046 §6.4): every block runs; only the filters go.
+  const drop =
+    type === undefined ? [] : graph.nodes.filter((n) => !runsForTicket(n, type)).map((n) => n.id);
   if (!graph.nodes.some((n) => n.type === 'agent' && n.ticketTypes !== undefined)) {
     return { graph, skipped: [] };
   }

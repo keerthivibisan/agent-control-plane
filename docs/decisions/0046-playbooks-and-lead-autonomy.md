@@ -594,8 +594,11 @@ these points the text above leaves open or where the build differs:
   only for a standing lead; it sets the type and the source `lead` and records a decision. **The
   run's floor playbook is fixed at Start** (the playbook mapped to the ticket's type at Start, or
   the default playbook for an untyped ticket, §4.4), so the proposed type never lowers the floor;
-  it only informs the lead's `choose_playbook`. The owner's later change of the type applies to the
-  next run, and the page says so.
+  it only informs the lead's `choose_playbook`. **At Start, a ticket whose `type_source` is not
+  `owner` (`default`, or `lead` until the owner keeps or changes it) resolves its floor and its
+  "Runs for" specialisation as an untyped ticket does: the default playbook, with every block
+  running; once Keep or Change makes the type the owner's, it counts from the next Start.** The
+  owner's later change of the type applies to the next run, and the page says so.
 - **UI.** The New ticket dialog offers "Let the lead decide" when autonomy is not `strict` and the
   lead is on; the ticket page shows "Type proposed by the lead", its reason, Keep and Change.
 - **Tests.** Refusal for an owner-set type, outside the hold, for a per-ticket lead and in `strict`;

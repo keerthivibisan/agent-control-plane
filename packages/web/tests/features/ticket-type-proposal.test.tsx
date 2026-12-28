@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { NewTicketDialog } from '../../src/features/board/NewTicketDialog';
 import { TypeProposal } from '../../src/features/ticket/TypeProposal';
@@ -106,6 +106,36 @@ describe('New ticket: Let the lead decide', () => {
   });
 });
 
+describe('New ticket: when the option goes away', () => {
+  it('a Let-the-lead-decide choice sends a Feature once the lead is off, never the option itself', async () => {
+    let current = leadOn();
+    const s = fakeServer({
+      '/api/control/token': { token: CSRF },
+      [`${P}/setup`]: setup({ leadAutonomy: 'guided' }),
+      [`${P}/lead`]: () => jsonResponse(200, current),
+      [`POST ${P}/tickets`]: () => jsonResponse(201, ticketDto({ id: 't-new', key: 'WEB-31' })),
+    });
+    const { store } = renderWithApi(
+      <NewTicketDialog projectId={PROJECT_ID} onClose={() => undefined} onCreated={vi.fn()} />,
+      s,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'New ticket' });
+    await waitFor(() => expect(hasLeave(dialog)).toBe(true));
+    fireEvent.change(within(dialog).getByLabelText(D.titleField), { target: { value: 'Login' } });
+    fireEvent.change(within(dialog).getByLabelText(D.type), { target: { value: 'lead-decides' } });
+    // The lead is switched off while the dialog is open.
+    current = lead({ enabled: false });
+    await act(async () => {
+      store.invalidate(() => true);
+    });
+    await waitFor(() => expect(hasLeave(dialog)).toBe(false));
+    expect((within(dialog).getByLabelText(D.type) as HTMLSelectElement).value).toBe('feature');
+    fireEvent.click(within(dialog).getByRole('button', { name: D.create }));
+    await waitFor(() => expect(s.calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(s.calls.find((c) => c.method === 'POST')?.body).toMatchObject({ type: 'feature' });
+  });
+});
+
 function proposalServer(type: 'bug' | 'chore' = 'bug') {
   return fakeServer({
     '/api/control/token': { token: CSRF },
@@ -189,6 +219,20 @@ describe('the ticket page: Type proposed by the lead', () => {
       path: '/api/tickets/t-1',
       body: { type: 'chore' },
     });
+  });
+
+  it('Save with the proposed type itself is a Keep, not an edit', async () => {
+    const s = proposalServer();
+    renderWithApi(<TypeProposal ticket={proposed()} />, s);
+    fireEvent.click(screen.getByTestId('type-proposal-change'));
+    expect(screen.getByTestId<HTMLSelectElement>('type-proposal-select').value).toBe('bug');
+    fireEvent.click(screen.getByTestId('type-proposal-save'));
+    await waitFor(() =>
+      expect(s.calls.some((c) => c.path === '/api/tickets/t-1/type/confirm')).toBe(true),
+    );
+    expect(s.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([
+      'POST /api/tickets/t-1/type/confirm',
+    ]);
   });
 
   it('Cancel closes the picker without a request', () => {

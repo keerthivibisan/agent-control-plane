@@ -342,6 +342,74 @@ describe('the owner and the proposal (ADR-0046 §6.4)', () => {
   });
 });
 
+describe('what a proposed type does to the next Start (ADR-0046 §6.4)', () => {
+  /** The BDD template is the default; "Chore flow" is the playbook the owner maps to chore tickets. */
+  async function bddBoard() {
+    const s = await standingBoard();
+    await putGraph(s, workflowTemplateV3('bdd'));
+    const made = await s.send('post', `${base(s)}/playbooks`, {
+      name: 'Chore flow',
+      graph: workflowTemplateV3('lead-only'),
+      selectableByLead: true,
+      ticketTypes: ['chore'],
+    });
+    expect(made.status, JSON.stringify(made.body).slice(0, 300)).toBe(201);
+    await mode(s, 'guided');
+    return s;
+  }
+
+  /** Starts the ticket again and returns the new run (the one that was not there before). */
+  async function startAgain(s: StandingBoard, ticketId: string) {
+    const before = new Set(s.orch.runs.list().map((r) => r.id));
+    const started = await s.post(`/api/tickets/${ticketId}/start`);
+    expect(started.status, JSON.stringify(started.body).slice(0, 300)).toBe(200);
+    await s.settle();
+    const fresh = s.orch.runs.list().filter((r) => r.ticketId === ticketId && !before.has(r.id));
+    expect(fresh).toHaveLength(1);
+    return fresh[0]?.id ?? '';
+  }
+
+  it('a type the lead proposed does not move the floor until the owner keeps it', async () => {
+    const s = await bddBoard();
+    const { ticket, runId } = await startTicket(s);
+    // Run 1: the owner left the type open, so the floor is the default playbook and no block that
+    // runs only for some types is dropped.
+    const first = await runOf(s, runId);
+    expect(first.playbook).toMatchObject({ source: 'default' });
+    expect(snapshotIds(s, runId)).toEqual(expect.arrayContaining(['behaviour', 'scenario-tests']));
+    await s.turn(runId, async (t) => {
+      await t.call('classify_ticket', { ticket: ticket.key, type: 'chore', reason: REASON });
+    });
+    // Without Keep: the run ends, and the ticket is started again.
+    expect((await s.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
+    await s.settle();
+    expect(stored(s, ticket.id)).toMatchObject({ type: 'chore', typeSource: 'lead' });
+    const second = await startAgain(s, ticket.id);
+    const run2 = await runOf(s, second);
+    expect(run2.playbook).toMatchObject({ source: 'default' });
+    expect(run2.playbook?.id).toBe(first.playbook?.id);
+    expect(snapshotIds(s, second)).toEqual(expect.arrayContaining(['behaviour', 'scenario-tests']));
+    // Keep: from now on the type is the owner's and counts at the next Start.
+    expect((await s.post(`/api/runs/${second}/stop`, {})).status).toBe(200);
+    await s.settle();
+    expect((await s.post(`/api/tickets/${ticket.id}/type/confirm`, {})).status).toBe(200);
+    const third = await startAgain(s, ticket.id);
+    const run3 = await runOf(s, third);
+    expect(run3.playbook).toMatchObject({ source: 'mapping' });
+    expect(run3.playbook?.name).toBe('Chore flow');
+    expect(snapshotIds(s, third)).not.toContain('behaviour');
+  });
+
+  it('an owner-set type counts at the first Start, and a left-open one never maps', async () => {
+    const s = await bddBoard();
+    const own = await startTicket(s, { type: 'chore' }, 'Tidy the logs');
+    expect((await runOf(s, own.runId)).playbook).toMatchObject({ source: 'mapping' });
+    const open = await bddBoard();
+    const left = await startTicket(open, {}, 'Tidy the logs');
+    expect((await runOf(open, left.runId)).playbook).toMatchObject({ source: 'default' });
+  });
+});
+
 describe('hostile text and logs (ADR-0009, AGENTS.md §3)', () => {
   it('ticket text that claims the lead may reclassify changes nothing: the stored source decides', async () => {
     const s = await guided();

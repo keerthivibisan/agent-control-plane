@@ -1153,9 +1153,14 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       // ADR-0023, ADR-0046 §2: the playbook this run follows (the owner's pick, else the one its
       // ticket's type maps to, else the default; with no playbook saved yet, the workflow
       // computed from the project's mode as before), snapshotted with the run.
+      // ADR-0046 §6.4: a type the owner did not set (left open, or only proposed by the lead and
+      // not yet kept) does not count: the floor is the default playbook and every block runs,
+      // exactly as for an untyped ticket. Keep or Change makes it the owner's, and from then on it
+      // counts at the next Start.
+      const floorType = ticket.typeSource === 'owner' ? ticket.type : undefined;
       const { workflow, playbook } = resolveRunWorkflow(redesign, {
         projectId: ticket.projectId,
-        ticketType: ticket.type,
+        ticketType: floorType,
         projectMode: projectApprovals.mode,
         requestedId: options.playbookId,
       });
@@ -1221,7 +1226,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           stored: WorkflowGraphV3,
           compose: (g: WorkflowGraphV3) => WorkflowGraphV3 = (g) => g,
         ) => {
-          const specialised = specialiseForTicket(stored, ticket.type);
+          const specialised = specialiseForTicket(stored, floorType);
           const graph = compose(specialised.graph);
           const program = runnableProgram(stored, graph, graphContext, setup);
           const prompts = {
