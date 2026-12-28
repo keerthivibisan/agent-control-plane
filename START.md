@@ -242,18 +242,25 @@ run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
 ### Upgrading to 0.5.0 from 0.4.0
 
 - **Migrations.** A database made by 0.4.0 gets migrations 0013 to 0023 on the first start (agent
-  provider, code map, tool counts, plan options, project execution, project VM, project policy,
-  `runs_in`, standing lead). The backup is made once, before the first of them, as
-  `backups/acp-before-0013-<YYYYMMDD-HHMMSS>.sqlite`. If it cannot be made (disk too full or the
-  folder is not writable), the app does not migrate and does not start; your database is unchanged.
-  A database that already had some of these migrations gets a backup named for its first pending
-  one (for example `acp-before-0017-…`).
-- **Going back to 0.4.0.** Stop the app. Move `acp.sqlite`, `acp.sqlite-wal` and `acp.sqlite-shm`
-  out of `ACP_DATA_DIR`, copy the backup to `ACP_DATA_DIR/acp.sqlite`, check out 0.4.0
-  (`git switch --detach 18bde42`, the last 0.4.0 commit on `main`; there is no `v0.4.0` tag), run `pnpm install` and `pnpm build`, and start it. Do not start
-  0.5.0 on the restored file: it would run the migrations again. Everything done after the backup
-  (tickets, runs, settings) is not in it. Project VMs and their allow rules live in `sbx`, not in
-  the database: remove a VM you no longer want with `sbx rm acp-p-<project id>`, and only those.
+  provider, code map, tool counts, plan options, project execution, project VM, project policy
+  with its apply and enforcement journals, `runs_in`, standing lead). The app makes one backup,
+  before the first of them, as `backups/acp-before-0013-<YYYYMMDD-HHMMSS>.sqlite`. If it cannot make
+  the backup (disk too full or the folder is not writable), the app does not migrate and does not
+  start. Your database is unchanged. A database that already had some of these migrations gets a
+  backup named for its first pending one (for example `acp-before-0017-…`).
+- **Going back to 0.4.0.**
+  1. Stop the app.
+  2. Move `acp.sqlite`, `acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, and copy the
+     backup to `ACP_DATA_DIR/acp.sqlite`.
+  3. Check out 0.4.0 with `git switch --detach 18bde42`. This is the last 0.4.0 commit on `main`;
+     there is no `v0.4.0` tag.
+  4. Run `pnpm install` and `pnpm build`, and start the app.
+
+  Do not start 0.5.0 on the restored file: it would run the migrations again. Everything done
+  after the backup (tickets, runs, settings) is not in it. Project VMs and their allow rules live
+  in `sbx`, not in the database. Remove a VM you no longer want with `sbx rm acp-p-<project id>`,
+  and only those.
+
 - **Network allowlist for project VMs needs your global `sbx` deny-all.** It is only for project
   VMs (Settings → Where this project runs); a project that runs on this computer is not affected.
   ACP never changes your global `sbx` policy. To make the allowlist enforced, run this yourself:
@@ -272,7 +279,8 @@ run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
 - **New setting.** `ACP_MAX_SESSIONS` (default 3, 2 to 16) limits how many runs, chats and lead
   turns run at once. Before 0.5.0 nothing limited it, so a fourth ticket started at the same time
   now waits for a free slot.
-- **Not in 0.5.0.** The standing project lead is stored state only; it does not start sessions.
+- **Not in 0.5.0.** The standing project lead is stored state and a scheduler only. It starts no
+  session. The lead itself comes in 0.6.0.
 
 Before 1.0.0, features and data formats may still change between releases; see
 [CHANGELOG.md](CHANGELOG.md).
