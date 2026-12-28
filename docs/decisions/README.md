@@ -49,5 +49,5 @@ accepts or rejects it. Copy [0000-template.md](0000-template.md).
 | [0041](0041-docker-execution-backend.md)                   | A Docker execution backend for harness setup steps and checks  | proposed |
 | [0043](0043-project-vms-with-a-host-engine.md)             | Project VMs with a host engine                                 | proposed |
 | [0044](0044-standing-project-lead.md)                      | The standing project lead: notes, turns, one ticket at a time  | accepted |
-| [0044](0044-standing-project-lead.md)                      | The standing project lead: notes, turns, one ticket at a time  | proposed |
 | [0045](0045-dependency-cache-for-setup-steps.md)           | Dependency cache for setup steps                               | accepted |
+| [0046](0046-playbooks-and-lead-autonomy.md)                | Playbooks and lead autonomy                                    | accepted |

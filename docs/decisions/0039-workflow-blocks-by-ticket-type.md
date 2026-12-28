@@ -1,6 +1,9 @@
 # ADR-0039: Workflow blocks by ticket type
 
 - **Status:** accepted (project owner, in chat, 2026-11-15)
+- **Amended 2026-12-28 by [ADR-0046](0046-playbooks-and-lead-autonomy.md):** "Runs for" stays and
+  works inside a playbook, but a ticket type now maps to its own playbook, which is the way to give
+  a type its own flow (§14 of ADR-0046). No filter is removed or rewritten.
 - **Date:** 2026-11-15
 - **Deciders:** project owner; implementing agent (draft)
 - **Amends:** ADR-0037 (Agent blocks and typed arrows)
