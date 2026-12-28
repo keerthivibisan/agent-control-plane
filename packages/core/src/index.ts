@@ -20,6 +20,7 @@ export * from './redaction/redact.js';
 export * from './orchestration/orchestration.js';
 export * from './orchestration/limits.js';
 export * from './orchestration/role-tools.js';
+export * from './orchestration/standing-lead-tools.js';
 export * from './orchestration/failure-context.js';
 export * from './workspace/workspace.js';
 export * from './workspace/workflow.js';

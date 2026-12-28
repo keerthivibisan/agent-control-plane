@@ -4,6 +4,7 @@ import type {
   LeadToolName,
   ToolUseCategory,
 } from '../orchestration/orchestration.js';
+import type { StandingLeadToolHandler } from '../orchestration/standing-lead-tools.js';
 import type { ManagedProviderId } from '../domain/provider.js';
 import type { ApprovalMode } from '../workspace/workspace.js';
 
@@ -49,6 +50,12 @@ export interface ManagedAgentSpec {
   title?: string;
   /** Lead only: the fixed tool set (ADR-0012). Workers never get these tools (depth 1). */
   leadTools?: LeadToolHandler;
+  /**
+   * ADR-0044 §5: a standing lead's turn. Instead of `leadTools`, the agent gets the standing lead's
+   * own tools (`STANDING_LEAD_TOOL_NAMES`: the run-scoped ticket tools, `ask_owner` and
+   * `yield_lead`), answered by this handler. Never set together with `leadTools`.
+   */
+  standingLeadTools?: StandingLeadToolHandler;
   /**
    * Project context (ADR-0012 amendment): the chosen context files' text, read by the server from
    * the repository, appended to the system prompt. At most `MAX_CONTEXT_BYTES`.

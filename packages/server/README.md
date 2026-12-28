@@ -88,7 +88,8 @@ their code in snake_case. Responses are parsed by their `@acp/core/api` DTO befo
   `POST .../stop` and `DELETE` of the project's VM; all answer a `ProjectVmDto` (ADR-0043,
   proposed; see "Project VMs" below).
 - `routes/project-lead.ts`: `GET /api/projects/:id/lead` (read-only), `PUT .../lead/settings`
-  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`;
+  (on or off), `PUT` and `DELETE .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`, `POST .../lead/questions/:questionId/answer` and
+  `POST .../lead/continue` (the owner's Continue, step 6);
   all answer a `ProjectLeadDto` (ADR-0044; see "The standing project lead" below).
 - `routes/project-policy.ts`: `GET` and `PUT /api/projects/:id/policy`, the project's saved
   policy (`ProjectPolicyDto`; ADR-0043 §7, proposed). `PUT` needs the CSRF token. Present in demo
@@ -255,10 +256,21 @@ switch, its notes, its open questions and a summary of its queue. It reads and w
 `@acp/db`'s `createProjectLeadRepositories` and does nothing else. Mounted with the control panel
 and only when the project VM service exists, so never in demo mode.
 
-- **Nothing is dispatched.** No lead session starts, and no other part of the app records a lead
-  event yet. Switching the lead on stores a flag and changes no run, except that it holds one
-  session slot back (see "The session scheduler" below); every answer says `dispatch: "disabled"`.
-  The later steps of ADR-0044 §8 add dispatch.
+- **The owner's opt-in (step 6).** Switching the lead on is what starts anything: with
+  `leadDispatch` on (the default for a live server, below) a ticket run made while the project's
+  lead is on follows it, and the lead holds one session slot back (see "The session scheduler"
+  below). Where dispatch is off (demo mode, or a server composed with it off) the switch stores a
+  flag and changes no run. Every answer says which: `dispatch: "enabled"` or `"disabled"`. The view
+  also has `needsContinue`, the newest 20 `turns` (state, generation, the app's interrupt reason and
+  each turn's usage from its own provider session, `null` when unknown, never 0; `turn-usage.ts`
+  reads it through the session the turn noted when it started, migration 0025) and, as
+  `queue.admittedTicketId`, the ticket the lead works.
+- **Continue.** `POST .../lead/continue` (CSRF) clears the wait after a restart and requeues the
+  lead's blocked events; `409 lead_off` while the lead is off.
+- **One ticket at a time.** With the lead on (and serving), `BoardService.startTicket` refuses a
+  second Start with `409 lead_busy` while an open run of the project is a standing run (read from
+  the runs table, whatever its ticket's column; `standingTicketOf`); it is not queued. The check is
+  made early and again in the same synchronous step as `createTicketRun`.
 - **Enabling is refused** with a `409` and a plain sentence when the project has no VM
   (`lead_needs_vm`) or its workflow is not the simple flow (`lead_workflow_unsupported`, from core's
   `projectLeadFlowIssues`). Turning it off always works. `GET` makes no row.
@@ -266,19 +278,52 @@ and only when the project VM service exists, so never in demo mode.
   8 KiB limit is `409 lead_notes_full`; bad text is a `400`. The log carries ids and flags only,
   never this text.
 
+### The engine side, behind `leadDispatch` (ADR-0044 §8 step 4)
+
+`leadDispatch` is an option of `startServer` (default: on for a live server, off in demo mode;
+tests pass it explicitly; not an environment variable or a setting). It starts nothing for a
+project whose owner has not switched the lead on. Off, none of the three modules below is even made, and a run starts as before.
+
+- `lead/flow-issues.ts`: reads, without waiting, why the project's workflow is not one the lead
+  supports (`projectLeadFlowIssues` of the stored graph); `undefined` when it cannot be read.
+- `lead/standing-lead.ts`: decides at run creation whether the standing lead serves a run (the
+  project's lead is on, the project has its VM row and its workflow has no issues; recorded once
+  in `orchestration_runs.lead_mode`) and turns engine
+  transitions into lead events (`milestonesOf`, pure). The control service calls it after each
+  committed transition and for the owner's chat message; a failure is logged, never thrown. A
+  standing run's own lead session is skipped (`startAgent`).
+- `lead/wake-loop.ts`: claims a batch of one run's events, takes a `standing-lead` slot, starts the
+  turn through `ControlService.startLeadTurn`, and ends it as an interrupt unless the bridge
+  accepted a `yield_lead` (`yielded()` then stops the session). Poked by recorded events, ended
+  turns and the lead's switch; `recover()` runs at start-up; `forgetProject` and `close` stop
+  sessions without writing.
+- `lead/tool-bridge.ts` (step 5): the host side of a turn's tools. Checks the turn and its
+  generation, the project, the named run and the run's lead before any handler; a ticket tool goes
+  to the existing lead handler without `runId`; `ask_owner` stores a durable question;
+  `yield_lead` applies in one transaction (`turns.completeYield`) and ends the turn `yielded`.
+- `lead/turn-brief.ts`: the turn's brief from the notes (with ids), the claimed events (with ids,
+  kinds and keys) and the owner's answers this batch carries.
+- `startLeadTurn` (`control/service.ts`): a fresh read-only lead session in the project's VM, in a
+  read checkout, with the run's lead identity for its VM hold and the lead node's model and
+  effort. Its events do not reach the engine; usage is recorded; its tools are the standing lead's
+  (`spec.standingLeadTools`), answered by the bridge.
+- `POST /api/projects/:id/lead/questions/:questionId/answer` (CSRF): the owner answers an open
+  question; with the flag on it records an `owner_reply` event and wakes the lead.
+
 ## The session scheduler (ADR-0044 §9)
 
 `control/session-scheduler.ts` counts and orders the managed sessions ACP starts. `bootstrap.ts`
 makes one and passes it to the control service and the assistant.
 
 - **The cap gates roots only.** A root is a run's lead, a follow-up turn (`control/service.ts`), a
-  project assistant chat (`assistant/service.ts`) or, later, a standing lead's turn. A child (a
+  project assistant chat (`assistant/service.ts`) or a standing lead's turn (behind `leadDispatch`). A child (a
   planner, researcher, helper, tester or reviewer) is admitted at once and counted but not limited (the count is not shown anywhere yet), so
   a tree of agents that wait for each other is never stranded by the cap.
 - **The cap is `MAX_MANAGED_SESSIONS` (3), or `ACP_MAX_SESSIONS`** (2 to 16; a bad value stops
   start-up). One slot (`LEAD_RESERVED_SESSIONS`) is held back for a standing lead's turn only while
-  some project has its lead on (`leads.anyEnabled()`); otherwise the whole cap is free. Nothing
-  starts a lead turn yet, so this slot is held back for nothing.
+  some project has its lead on (`leads.anyEnabled()`); otherwise the whole cap is free. A lead
+  turn uses it only behind `leadDispatch`, which is on for a live server, so with a lead on it is
+  used by its turns.
 - **A root with no free slot waits** in arrival order, `starting` to the engine, and starts when a
   slot frees. A stop, Stop all or `close` ends the wait. A restart recovers it like a start that
   never finished (`NEEDS_REVIEW`).

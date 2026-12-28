@@ -2,6 +2,7 @@ import {
   ASSISTANT_INSTRUCTIONS,
   GIT_BROKER_INSTRUCTIONS,
   hasGitBrokerTools,
+  STANDING_LEAD_INSTRUCTIONS,
   isFollowUp,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
@@ -62,9 +63,16 @@ export function developerInstructionsFor(spec: ManagedAgentSpec): string {
   if (isFollowUp(spec)) lines.push(FOLLOW_UP_LINE);
   if (writes) lines.push(GIT_RULE);
   // ADR-0043: in a project's VM the agent asks the host about git instead of running it.
-  if (spec.leadTools !== undefined && hasGitBrokerTools(spec)) {
+  // A standing lead's turn is offered only its own tools (ADR-0044 §5), so not these words.
+  if (
+    spec.standingLeadTools === undefined &&
+    spec.leadTools !== undefined &&
+    hasGitBrokerTools(spec)
+  ) {
     lines.push(GIT_BROKER_INSTRUCTIONS);
   }
+  // ADR-0044 §5: the envelope, the yield and the notes' limits, in the same words on Claude.
+  if (spec.standingLeadTools !== undefined) lines.push(STANDING_LEAD_INSTRUCTIONS);
   const tools = offeredToolNames(spec);
   if (tools.length > 0) lines.push(`Your control-plane tools: ${tools.join(', ')}.`);
   const dirs = spec.readOnlyDirs ?? [];

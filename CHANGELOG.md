@@ -9,6 +9,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The project lead: the owner's page and opt-in** (ADR-0044 §8 step 6, planned for 0.6.0). A new
+  **Lead** page on every project: switch the lead on (only for a project with a VM and a supported
+  workflow; the page says why when it cannot), answer the questions the lead asks, read, edit and
+  delete its notes, see its turns with their state and the tokens each turn's own session used
+  ("Not available" is never shown as 0), and **Continue** it after a restart. The dispatch flag is
+  now on for a live server, and does nothing for a project until its owner switches the lead on;
+  host projects and projects not opted in behave as before. With the lead on, a second ticket
+  cannot start while another ticket's run follows the lead: **Start is refused** with the working
+  ticket's key (not queued), and switching the lead off lifts the limit. New:
+  `POST /api/projects/:id/lead/continue`; the lead's view gains `needsContinue`, `turns` and a
+  `dispatch` that can be `enabled`. Adds database migration 0025 (a turn's provider session id);
+  back up first. **Migration 0025 also switches every project lead off, once:** a lead switched on
+  earlier through the API does not go live on upgrade, and the owner switches it on again on the
+  Lead page (its notes, questions, events and turns are kept). The lead serves a run only while
+  the project still has its VM and a workflow the lead supports; if the VM is removed or the
+  workflow is edited after the switch, the page says "on, but not working" with the reason, and
+  tickets started then get a lead of their own. A cancelled ticket's run still counts as the
+  lead's open run until its stop is confirmed, and two Starts that overlap cannot both take the
+  lead. Tested with fake agents only: no real run with a real lead yet.
+- **The standing lead's tool bridge, switched off** (ADR-0044 §8 step 5). Behind the same
+  server-internal flag, a standing lead's turn gets its own tools: the lead's ticket tools with a
+  required `runId` (a call without it, naming another run or from an old turn is refused before
+  any handler, and today's role, budget, approval and review checks still apply), `ask_owner` (a
+  durable question for the owner, at most 20 open) and `yield_lead` (one transaction: note changes,
+  handled events, release of the rest; the turn ends `yielded`). The owner's answer is a new
+  route, `POST /api/projects/:id/lead/questions/:questionId/answer`, which records an `owner_reply`
+  event and wakes the lead. Nothing an owner does starts a turn yet.
+- **The standing lead's engine side, switched off** (ADR-0044 §8 step 4). Behind a server-internal
+  flag that no owner action can set, a ticket run made for a project whose lead is on follows the
+  standing lead (no lead session of its own), its milestones become lead events (ids and keys,
+  never text), and a wake loop starts a fresh, read-only lead session in the project's VM through
+  the reserved slot. Until the lead can yield (step 5), every turn ends as an interrupt, and the
+  third try blocks the events. A restart interrupts running turns and the lead waits for Continue.
+  Nothing an owner does starts a turn yet. Adds database migration 0024
+  (`orchestration_runs.lead_mode`); back up first.
 - **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
 - **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
   each setup step keeps its downloaded packages in a Docker volume named for the project and its

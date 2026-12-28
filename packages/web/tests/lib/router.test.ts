@@ -36,6 +36,17 @@ describe('hash router: project-first routes', () => {
     }
   });
 
+  it('parses the project’s Lead page, and refuses an item under it', () => {
+    expect(plain(parseRoute('#/p/p-1/lead'))).toMatchObject({
+      name: 'project',
+      projectId: 'p-1',
+      page: 'lead',
+      item: null,
+    });
+    expect(parseRoute('#/p/p-1/lead/x').name).toBe('not-found');
+    expect(href.projectPage('p-1', 'lead')).toBe('#/p/p-1/lead');
+  });
+
   it('keeps the query of a project page and decodes ids', () => {
     expect(plain(parseRoute('#/p/a%2Fb/sessions?status=stale&root=s-1'))).toEqual({
       name: 'project',

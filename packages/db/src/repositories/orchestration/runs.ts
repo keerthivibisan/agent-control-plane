@@ -73,6 +73,9 @@ export interface RunRemoval {
   activeWorktreePaths: string[];
 }
 
+/** Who leads a run (ADR-0044): its own lead, or the project's standing lead. */
+export type RunLeadMode = 'run' | 'standing';
+
 export interface OrchestrationRunsRepository {
   insert(input: RunInsertInput): OrchestrationRun;
   getById(id: string): OrchestrationRun | undefined;
@@ -94,6 +97,16 @@ export interface OrchestrationRunsRepository {
    * `invalid_input` for anything but 64 lowercase hex characters.
    */
   setPolicySha256(id: string, sha256: string): boolean;
+  /**
+   * ADR-0044 §6 (migration 0024): who leads the run. `null`: its own per-run lead (every run made
+   * without the standing lead, and every run from before 0024). `undefined` for an unknown run.
+   */
+  getLeadMode(id: string): RunLeadMode | null | undefined;
+  /**
+   * Records the mode, once: a mode already there is kept (a run never changes mode). True when this
+   * call wrote it; false when one was already set (the same or another), or the run is unknown.
+   */
+  setLeadMode(id: string, mode: RunLeadMode): boolean;
   /**
    * Deletes the run and, by cascade, its agents, sessions links, approvals, artifacts, workspaces,
    * and chat messages (ADR-0015). Returns undefined when it did not exist.
@@ -171,6 +184,10 @@ export function createOrchestrationRunsRepository(
   const policyOf = lazy(() => c.prepare(`SELECT policy_sha256 FROM ${T} WHERE id = ?`));
   const setPolicy = lazy(() =>
     c.prepare(`UPDATE ${T} SET policy_sha256 = ? WHERE id = ? AND policy_sha256 IS NULL`),
+  );
+  const leadModeOf = lazy(() => c.prepare(`SELECT lead_mode FROM ${T} WHERE id = ?`));
+  const setLeadMode = lazy(() =>
+    c.prepare(`UPDATE ${T} SET lead_mode = ? WHERE id = ? AND lead_mode IS NULL`),
   );
 
   return {
@@ -297,6 +314,17 @@ export function createOrchestrationRunsRepository(
         throw new DbError('invalid_input', 'invalid run policy hash');
       }
       return setPolicy().run(sha256, id).changes > 0;
+    },
+    getLeadMode(id) {
+      const row = leadModeOf().get(id) as { lead_mode: string | null } | undefined;
+      if (row === undefined) return undefined;
+      return row.lead_mode === 'run' || row.lead_mode === 'standing' ? row.lead_mode : null;
+    },
+    setLeadMode(id, mode) {
+      if (mode !== 'run' && mode !== 'standing') {
+        throw new DbError('invalid_input', 'invalid run lead mode');
+      }
+      return setLeadMode().run(mode, id).changes > 0;
     },
     remove(id) {
       return c.transaction((): RunRemoval | undefined => {

@@ -1,0 +1,603 @@
+import { describe, expect, it } from 'vitest';
+import { PROJECT_LEAD_MAX_EVENT_ATTEMPTS } from '@acp/core';
+import {
+  createSessionScheduler,
+  type SessionScheduler,
+  type SessionSlot,
+} from '../../src/control/session-scheduler.js';
+import {
+  createLeadWakeLoop,
+  type LeadTurnLauncher,
+  type LeadTurnStart,
+  type LeadTurnStartInput,
+} from '../../src/lead/wake-loop.js';
+import { collectingLogger, engineSetup, type EngineSetup } from './engine-setup.js';
+
+/*
+ * ADR-0044 §3, §6, §8 step 4: the wake loop, over a real database and the real session scheduler
+ * with a scripted launcher. No timers fire by themselves: the turn limit is a fake timer.
+ */
+
+/** One scripted session: the test ends it, or the loop stops it. */
+class FakeSession {
+  stopped = 0;
+  private finish!: () => void;
+  readonly ended = new Promise<void>((resolve) => (this.finish = resolve));
+  constructor(readonly input: LeadTurnStartInput) {}
+  end(): void {
+    this.finish();
+  }
+  stop(): void {
+    this.stopped++;
+    this.finish();
+  }
+}
+
+function scripted(s: EngineSetup, options: { refuse?: string } = {}) {
+  const sessions: FakeSession[] = [];
+  const launcher: LeadTurnLauncher = {
+    start(input): Promise<LeadTurnStart> {
+      if (options.refuse !== undefined) {
+        input.slot.release();
+        return Promise.resolve({ ok: false, reason: options.refuse });
+      }
+      const session = new FakeSession(input);
+      sessions.push(session);
+      void session.ended.then(() => input.slot.release());
+      // The run's lead identity, as the control service lends it to the session.
+      const agentRunId = s.orch.agentRuns
+        .listForRun(input.runId)
+        .find((a) => a.kind === 'lead')?.id;
+      if (agentRunId === undefined) throw new Error('the run has no lead agent');
+      return Promise.resolve({
+        ok: true,
+        agentRunId,
+        ended: session.ended,
+        stop: () => session.stop(),
+      });
+    },
+  };
+  return { sessions, launcher };
+}
+
+function fakeTimers() {
+  const pending: { fn: () => void; ms: number; handle: object; cleared: boolean }[] = [];
+  return {
+    pending,
+    timers: {
+      set(fn: () => void, ms: number) {
+        const handle = {};
+        pending.push({ fn, ms, handle, cleared: false });
+        return handle;
+      },
+      clear(handle: unknown) {
+        const entry = pending.find((p) => p.handle === handle);
+        if (entry !== undefined) entry.cleared = true;
+      },
+    },
+    fire(): void {
+      for (const entry of pending) if (!entry.cleared) entry.fn();
+    },
+  };
+}
+
+function loopOver(
+  s: EngineSetup,
+  options: {
+    dispatch?: boolean;
+    launcher: LeadTurnLauncher;
+    sessions?: SessionScheduler;
+    timers?: ReturnType<typeof fakeTimers>['timers'];
+  },
+) {
+  const log = collectingLogger();
+  const sessions =
+    options.sessions ?? createSessionScheduler({ leadOn: () => s.lead.leads.anyEnabled() });
+  const loop = createLeadWakeLoop({
+    repos: s.lead,
+    sessions,
+    launcher: options.launcher,
+    dispatch: () => options.dispatch ?? true,
+    logger: log.logger,
+    ...(options.timers !== undefined && { timers: options.timers }),
+  });
+  return { loop, sessions, log };
+}
+
+const settle2 = () => new Promise((resolve) => setImmediate(resolve));
+
+const settle = async (loop: { idle(): Promise<void> }) => {
+  await new Promise((resolve) => setImmediate(resolve));
+  await loop.idle();
+};
+
+/**
+ * Ends a session the way the model's process would, lets the loop write the turn's end, then
+ * closes the loop: it would otherwise claim the requeued events again at once (that is its job).
+ */
+async function endAndClose(session: FakeSession, loop: { close(): Promise<void> }) {
+  session.end();
+  await new Promise((resolve) => setImmediate(resolve));
+  await loop.close();
+}
+
+/** The session the loop started last, once it has been started. */
+async function nextSession(
+  fake: { sessions: FakeSession[] },
+  count: number,
+  loop: { idle(): Promise<void> },
+) {
+  for (let i = 0; i < 20 && fake.sessions.length < count; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const session = fake.sessions[count - 1];
+  if (session === undefined) {
+    await loop.idle();
+    throw new Error(`session ${count} did not start`);
+  }
+  return session;
+}
+
+describe('the wake loop', () => {
+  it('does nothing while dispatch is off: nothing is claimed, nothing starts', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 2);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { dispatch: false, launcher: fake.launcher });
+    await loop.wake();
+    await settle(loop);
+    expect(fake.sessions).toHaveLength(0);
+    expect(s.lead.events.counts(s.record.id)).toEqual({ queued: 2, claimed: 0, blocked: 0 });
+    expect(s.lead.turns.latest(s.record.id)).toBeUndefined();
+  });
+
+  it('claims one run’s events, briefs the turn from notes and events, and marks it running', async () => {
+    const s = engineSetup();
+    s.lead.notes.add(s.record.id, {
+      text: 'Prefer small pull requests',
+      author: 'owner',
+      sources: [],
+    });
+    const work = s.ticketRun();
+    const events = s.queue(work, 2);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input).toMatchObject({
+      projectId: s.project.id,
+      runId: work.run.id,
+      generation: 1,
+    });
+    // The brief is the notes and the claimed events' kinds and keys: no transcript.
+    expect(session.input.prompt).toContain('Prefer small pull requests');
+    for (const event of events) expect(session.input.prompt).toContain(event.sourceKey);
+    expect(session.input.prompt).toContain(work.run.id);
+    const turn = s.lead.turns.latest(s.record.id);
+    expect(turn).toMatchObject({ state: 'running', runId: work.run.id, generation: 1 });
+    expect(turn?.agentRunId).toBe(work.agent.id);
+    await endAndClose(session, loop);
+  });
+
+  it('takes the reserved slot for the lead turn while other roots hold every open slot', async () => {
+    const s = engineSetup();
+    // The machine's cap of three, one slot held back for the lead while a lead is on.
+    const sessions = createSessionScheduler({ leadOn: () => true });
+    const roots: SessionSlot[] = [];
+    for (const key of ['a', 'b']) {
+      const ticket = sessions.acquire({ class: 'root', key });
+      if (ticket.slot === undefined) throw new Error('a root should fit');
+      roots.push(ticket.slot);
+    }
+    // A third root must wait: the open slots are full.
+    expect(sessions.acquire({ class: 'root', key: 'c' }).slot).toBeUndefined();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher, sessions });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.slot.class).toBe('standing-lead');
+    expect(sessions.stats().running['standing-lead']).toBe(1);
+    await endAndClose(session, loop);
+    for (const slot of roots) slot.release();
+  });
+
+  it('runs one turn at a time per lead, and the next run after the first turn ended', async () => {
+    const s = engineSetup();
+    const first = s.ticketRun('First');
+    const second = s.ticketRun('Second');
+    s.queue(first);
+    s.queue(second);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const one = await nextSession(fake, 1, loop);
+    // More wake-ups while the turn runs start nothing: the lead has its turn.
+    await loop.wake();
+    await loop.wake();
+    expect(fake.sessions).toHaveLength(1);
+    expect(one.input.runId).toBe(first.run.id);
+    expect(s.lead.events.counts(s.record.id)).toMatchObject({ queued: 1, claimed: 1 });
+    one.end();
+    // The first turn was interrupted (no yield), so its event is queued again and goes first.
+    const two = await nextSession(fake, 2, loop);
+    expect(two.input.runId).toBe(first.run.id);
+    await endAndClose(two, loop);
+  });
+
+  it('is an interrupt when a session ends without a yield: the events requeue, the third try blocks', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const { loop, log } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    for (let tries = 1; tries <= PROJECT_LEAD_MAX_EVENT_ATTEMPTS; tries++) {
+      const session = await nextSession(fake, tries, loop);
+      expect(session.input.generation).toBe(tries);
+      // A quiet exit is never read as success.
+      session.end();
+      await new Promise((resolve) => setImmediate(resolve));
+      const turn = s.lead.turns.get(session.input.turnId);
+      expect(turn).toMatchObject({ state: 'interrupted', interruptReason: 'ended-without-yield' });
+    }
+    expect(fake.sessions).toHaveLength(PROJECT_LEAD_MAX_EVENT_ATTEMPTS);
+    expect(s.lead.events.counts(s.record.id)).toEqual({ queued: 0, claimed: 0, blocked: 1 });
+    // Nothing more starts for blocked events.
+    await loop.wake();
+    await settle(loop);
+    expect(fake.sessions).toHaveLength(PROJECT_LEAD_MAX_EVENT_ATTEMPTS);
+    expect(log.lines.some((l) => l.message === 'lead turn interrupted')).toBe(true);
+  });
+
+  it('interrupts a turn whose launch was refused, and frees the slot', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s, { refuse: 'no-vm' });
+    const { loop, sessions } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    await settle(loop);
+    expect(s.lead.turns.latest(s.record.id)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'launch-refused',
+    });
+    expect(sessions.stats().running['standing-lead']).toBe(0);
+    // Three refusals block the event: a refusal cannot spin the loop.
+    expect(s.lead.events.counts(s.record.id).blocked).toBe(1);
+  });
+
+  it('leaves the slot to the launcher after a refusal: it frees when the launcher says so', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    // A launcher that held a VM: it refuses now and frees the slot only after its stop is confirmed.
+    const held: SessionSlot[] = [];
+    const launcher: LeadTurnLauncher = {
+      start(input) {
+        held.push(input.slot);
+        return Promise.resolve({ ok: false, reason: 'vm-unavailable' });
+      },
+    };
+    const { loop, sessions } = loopOver(s, { launcher });
+    await loop.wake();
+    await settle(loop);
+    expect(held.length).toBeGreaterThan(0);
+    // Every refused turn still holds its slot: the loop did not free it behind the launcher.
+    expect(sessions.stats().running['standing-lead']).toBe(held.length);
+    for (const slot of held) slot.release();
+    expect(sessions.stats().running['standing-lead']).toBe(0);
+  });
+
+  it('keeps a turn that is still launching in the loop when it is interrupted, so no second session starts', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    // The launch is under way (the VM is being prepared) until the test finishes it.
+    const calls: LeadTurnStartInput[] = [];
+    let finishLaunch!: (start: LeadTurnStart) => void;
+    const launcher: LeadTurnLauncher = {
+      start(input) {
+        calls.push(input);
+        // Later tries (after the interrupt) are refused at once, so the loop can close.
+        if (calls.length > 1) {
+          input.slot.release();
+          return Promise.resolve({ ok: false, reason: 'later' });
+        }
+        return new Promise<LeadTurnStart>((resolve) => (finishLaunch = resolve));
+      },
+    };
+    const { loop } = loopOver(s, { launcher });
+    await loop.wake();
+    for (let i = 0; i < 20 && calls.length === 0; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const input = calls[0];
+    if (input === undefined) throw new Error('the launch did not begin');
+    expect(loop.interruptTurn(input.turnId, input.generation, 'stopped')).toBe(true);
+    // The turn is not over: the launch is still going, and so is the loop's hold on the project.
+    expect(loop.projectBusy(s.project.id)).toBe(true);
+    expect(s.lead.turns.get(input.turnId)?.state).toBe('ready');
+    // New events and wake-ups cannot start a second session for this lead beside it.
+    s.queue(s.ticketRun('Other'));
+    await loop.wake();
+    await settle2();
+    expect(calls).toHaveLength(1);
+    // The launch ends; the loop stops the session it did not want, and writes the interrupt then.
+    const session = new FakeSession(input);
+    const agentRunId = s.orch.agentRuns.listForRun(input.runId).find((a) => a.kind === 'lead')?.id;
+    if (agentRunId === undefined) throw new Error('no lead agent');
+    void session.ended.then(() => input.slot.release());
+    finishLaunch({ ok: true, agentRunId, ended: session.ended, stop: () => session.stop() });
+    for (let i = 0; i < 20 && session.stopped === 0; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(session.stopped).toBe(1);
+    expect(s.lead.turns.get(input.turnId)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'stopped',
+    });
+    await loop.close();
+  });
+
+  it('stops a turn that runs past its limit and interrupts it as a timeout', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const clock = fakeTimers();
+    const { loop } = loopOver(s, { launcher: fake.launcher, timers: clock.timers });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(clock.pending).toHaveLength(1);
+    expect(clock.pending[0]?.ms).toBe(5 * 60 * 1000);
+    clock.fire();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(session.stopped).toBe(1);
+    expect(s.lead.turns.get(session.input.turnId)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'timeout',
+    });
+  });
+
+  it('refuses a call from a stale generation: nothing about the current turn changes', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const { turnId, generation } = session.input;
+    expect(loop.accepts(turnId, generation)).toBe(true);
+    expect(loop.accepts(turnId, generation + 1)).toBe(false);
+    expect(loop.accepts(turnId, generation - 1)).toBe(false);
+    expect(loop.accepts('no-such-turn', generation)).toBe(false);
+    // A late interrupt that names an old generation changes nothing.
+    expect(loop.interruptTurn(turnId, generation - 1, 'stopped')).toBe(false);
+    expect(s.lead.turns.get(turnId)?.state).toBe('running');
+    expect(session.stopped).toBe(0);
+    // The right pair ends the turn, once.
+    expect(loop.interruptTurn(turnId, generation, 'stopped')).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(session.stopped).toBe(1);
+    expect(s.lead.turns.get(turnId)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'stopped',
+    });
+    expect(loop.interruptTurn(turnId, generation, 'stopped')).toBe(false);
+    await loop.close();
+  });
+
+  it('after a restart a running turn needs Continue, and nothing wakes until then', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const before = scripted(s);
+    const first = loopOver(s, { launcher: before.launcher });
+    await first.loop.wake();
+    await nextSession(before, 1, first.loop);
+    expect(s.lead.turns.latest(s.record.id)?.state).toBe('running');
+    // The process goes away: the old loop closes without writing anything.
+    await first.loop.close();
+    expect(s.lead.turns.latest(s.record.id)?.state).toBe('running');
+
+    const after = scripted(s);
+    const second = loopOver(s, { launcher: after.launcher });
+    expect(second.loop.recover()).toBe(1);
+    expect(s.lead.turns.latest(s.record.id)).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'restart',
+    });
+    expect(s.lead.leads.get(s.project.id)?.needsContinue).toBe(true);
+    await second.loop.wake();
+    await settle(second.loop);
+    expect(after.sessions).toHaveLength(0);
+    expect(s.lead.events.counts(s.record.id).queued).toBe(1);
+    // The owner's Continue (a repository call in this step) lets it claim again.
+    s.lead.turns.continueLead(s.record.id);
+    await second.loop.wake();
+    const resumed = await nextSession(after, 1, second.loop);
+    expect(resumed.input.generation).toBe(2);
+    await endAndClose(resumed, second.loop);
+  });
+
+  it('writes nothing when the app closes: sessions stop and the turn is left for the restart', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    await loop.close();
+    expect(session.stopped).toBe(1);
+    expect(s.lead.turns.get(session.input.turnId)?.state).toBe('running');
+    // A closed loop starts nothing.
+    await loop.wake();
+    expect(fake.sessions).toHaveLength(1);
+  });
+
+  it('stops the turn of a removed project and writes nothing for it', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work);
+    const fake = scripted(s);
+    const { loop, sessions } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(loop.projectBusy(s.project.id)).toBe(true);
+    // The project's rows go (cascade), as the removal service does.
+    s.repos.projects.removeWithHistory(s.project.id);
+    loop.forgetProject(s.project.id);
+    await settle(loop);
+    expect(session.stopped).toBe(1);
+    expect(loop.projectBusy(s.project.id)).toBe(false);
+    expect(s.db.connection.prepare('SELECT COUNT(*) FROM project_lead_turns').pluck().get()).toBe(
+      0,
+    );
+    expect(s.db.connection.prepare('SELECT COUNT(*) FROM project_lead_events').pluck().get()).toBe(
+      0,
+    );
+    expect(sessions.stats().running['standing-lead']).toBe(0);
+    // Nothing is left to wake.
+    await loop.wake();
+    await settle(loop);
+    expect(fake.sessions).toHaveLength(1);
+  });
+
+  it('logs ids, counts and reasons only: never a note, a prompt or an event key', async () => {
+    const s = engineSetup();
+    const secret = 'NOTE-TEXT-THAT-MUST-NOT-BE-LOGGED';
+    s.lead.notes.add(s.record.id, { text: secret, author: 'owner', sources: [] });
+    const work = s.ticketRun();
+    const events = s.queue(work);
+    const fake = scripted(s);
+    const { loop, log } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.prompt).toContain(secret);
+    await endAndClose(session, loop);
+    const logged = JSON.stringify(log.lines);
+    expect(logged).not.toContain(secret);
+    for (const event of events) expect(logged).not.toContain(event.sourceKey);
+    expect(log.lines.length).toBeGreaterThan(0);
+    // Events hold a kind, ids and a key: no text column exists on them.
+    const columns = s.db.connection
+      .prepare("SELECT name FROM pragma_table_info('project_lead_events')")
+      .pluck()
+      .all() as string[];
+    expect(columns.sort()).toEqual(
+      [
+        'attempts',
+        'created_at',
+        'handled_at',
+        'id',
+        'kind',
+        'lead_id',
+        'run_id',
+        'sequence',
+        'source_key',
+        'state',
+        'ticket_id',
+        'turn_id',
+        'updated_at',
+      ].sort(),
+    );
+  });
+});
+
+describe('the turn brief and the yield', () => {
+  it('names the run, the notes and the events by id, so a yield can refer to them', async () => {
+    const s = engineSetup();
+    const note = s.lead.notes.add(s.record.id, { text: 'Prefer small changes', author: 'owner' });
+    const work = s.ticketRun();
+    const events = s.queue(work, 2);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const prompt = session.input.prompt;
+    expect(prompt).toContain(`runId ${work.run.id}`);
+    expect(prompt).toContain(`noteId ${note.id}`);
+    for (const event of events) expect(prompt).toContain(`eventId ${event.id}`);
+    expect(prompt).toContain('yield_lead');
+    await endAndClose(session, loop);
+  });
+
+  it('tells the lead the owner’s answer once, and marks the answer delivered', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    const question = s.lead.questions.add(s.record.id, {
+      ticketId: work.ticket.id,
+      runId: work.run.id,
+      recipient: 'owner',
+      question: 'Follow the system setting?',
+    });
+    s.lead.questions.answer(s.record.id, question.id, 'Yes, follow it.');
+    s.lead.events.record(s.record.id, {
+      runId: work.run.id,
+      ticketId: work.ticket.id,
+      kind: 'owner_reply',
+      sourceKey: `question:${question.id}:answered`,
+    });
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.prompt).toContain('Follow the system setting?');
+    expect(session.input.prompt).toContain('Yes, follow it.');
+    expect(s.lead.questions.get(s.record.id, question.id)?.delivery).toBe('delivered');
+    await endAndClose(session, loop);
+  });
+
+  it('stops the session and its time limit when a yield was accepted, and counts a yield, not an interrupt', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    const events = s.queue(work, 2);
+    const fake = scripted(s);
+    const clock = fakeTimers();
+    const { loop } = loopOver(s, { launcher: fake.launcher, timers: clock.timers });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const turn = s.lead.turns.latest(s.record.id);
+    if (turn === undefined) throw new Error('no turn');
+    s.lead.turns.completeYield(turn.id, {
+      runId: work.run.id,
+      handledEventIds: events.map((e) => e.id),
+      noteUpdates: [],
+    });
+    expect(loop.yielded(turn.id, turn.generation)).toBe(true);
+    expect(session.stopped).toBe(1);
+    expect(clock.pending.every((t) => t.cleared)).toBe(true);
+    await settle(loop);
+    expect(loop.stats()).toMatchObject({ turnsYielded: 1, turnsInterrupted: 0 });
+    expect(s.lead.turns.latest(s.record.id)).toMatchObject({
+      state: 'yielded',
+      interruptReason: null,
+    });
+    // Nothing is left to claim: no second turn.
+    expect(fake.sessions).toHaveLength(1);
+    await loop.close();
+  });
+
+  it('answers false for a yield it cannot place: a stale generation, an unknown turn, or a turn not yielded', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    const turn = s.lead.turns.latest(s.record.id);
+    if (turn === undefined) throw new Error('no turn');
+    // Still running: nobody yielded it.
+    expect(loop.yielded(turn.id, turn.generation)).toBe(false);
+    expect(loop.yielded('ghost', 1)).toBe(false);
+    expect(loop.yielded(turn.id, turn.generation + 1)).toBe(false);
+    expect(session.stopped).toBe(0);
+    await endAndClose(session, loop);
+  });
+});

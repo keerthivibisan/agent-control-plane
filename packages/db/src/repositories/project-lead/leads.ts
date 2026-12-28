@@ -28,6 +28,8 @@ export interface ProjectLeadsRepository {
   setEnabled(projectId: string, enabled: boolean): ProjectLeadRecord;
   /** Whether any project has its lead switched on (the session scheduler's reserved slot). */
   anyEnabled(): boolean;
+  /** Every lead that is on, oldest first (the wake loop looks at these). */
+  listEnabled(): ProjectLeadRecord[];
 }
 
 export interface ProjectLeadDbRow {
@@ -69,6 +71,9 @@ export function createProjectLeadsRepository(ctx: RepositoryContext): ProjectLea
     ),
   );
   const anyOn = lazy(() => c.prepare(`SELECT 1 AS on_ FROM ${T} WHERE enabled = 1 LIMIT 1`));
+  const enabledRows = lazy(() =>
+    c.prepare(`SELECT ${LEAD_COLUMNS} FROM ${T} WHERE enabled = 1 ORDER BY created_at, id`),
+  );
   const setEnabled = lazy(() =>
     c.prepare(`UPDATE ${T} SET enabled = ?, updated_at = ? WHERE project_id = ?`),
   );
@@ -94,6 +99,7 @@ export function createProjectLeadsRepository(ctx: RepositoryContext): ProjectLea
     },
     ensure: (projectId) => ensure(projectId),
     anyEnabled: () => anyOn().get() !== undefined,
+    listEnabled: () => (enabledRows().all() as ProjectLeadDbRow[]).map(toLeadRecord),
     setEnabled: c.transaction((projectId: string, enabled: boolean): ProjectLeadRecord => {
       ensure(projectId);
       setEnabled().run(enabled ? 1 : 0, ctx.now().toISOString(), projectId);
