@@ -2,7 +2,7 @@ import type { ProjectLeadRecord, ProjectLeadRepositories, ProjectLeadTurnRecord 
 import { PROJECT_LEAD_TURN_TIMEOUT_MS } from '@acp/core';
 import type { SessionScheduler, SessionSlot } from '../control/session-scheduler.js';
 import { errorFields, type Logger } from '../logger.js';
-import { leadTurnBrief } from './turn-brief.js';
+import { leadTurnBrief, type LeadTurnTicket } from './turn-brief.js';
 
 /**
  * ADR-0044 §3, §6, §8 step 4: the wake loop. It claims a bounded batch of one run's queued events
@@ -52,6 +52,7 @@ export type LeadTurnEndReason =
   | 'timeout'
   | 'cancelled'
   | 'project-removed'
+  | 'lead-off'
   | 'stopped'
   | 'yielded';
 
@@ -61,6 +62,8 @@ export interface LeadWakeLoopDeps {
   launcher: LeadTurnLauncher;
   /** The dispatch switch (server-internal, off by default). */
   dispatch: () => boolean;
+  /** The ticket's key, title and description for the brief; `undefined` when it is gone. */
+  ticketOf?: (ticketId: string) => LeadTurnTicket | undefined;
   logger: Logger;
   /** Limit of one turn; default `PROJECT_LEAD_TURN_TIMEOUT_MS`. */
   turnTimeoutMs?: number;
@@ -89,6 +92,12 @@ export interface LeadWakeLoop {
    * call (wrong generation, or a turn that already ended) changes nothing and answers false.
    */
   interruptTurn(turnId: string, generation: number, reason: LeadTurnEndReason): boolean;
+  /**
+   * Interrupts every turn of the project that is starting or running here, by the same path as
+   * `interruptTurn`: the session is stopped at once and its slot and VM hold are freed once the
+   * stop is confirmed. For the owner switching the lead off. Answers how many turns it ended.
+   */
+  interruptProject(projectId: string, reason: LeadTurnEndReason): number;
   /**
    * The tool bridge accepted a `yield_lead`, so the turn is already `yielded` in the database: stop
    * its session and its timer. A stale call (wrong generation, or no such turn here) changes
@@ -241,6 +250,16 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     endTurn(entry, entry.endedBy ?? 'ended-without-yield');
   }
 
+  /** A ticket that cannot be read leaves the brief without its text; the turn still runs. */
+  function readTicket(ticketId: string): LeadTurnTicket | undefined {
+    try {
+      return deps.ticketOf?.(ticketId);
+    } catch (error) {
+      deps.logger.log('warn', 'lead brief ticket unreadable', { ticketId, ...errorFields(error) });
+      return undefined;
+    }
+  }
+
   /** Claims one run's batch for one lead and starts its turn. */
   function claimFor(lead: ProjectLeadRecord): void {
     const runId = repos.events.nextRunId(lead.id);
@@ -269,10 +288,12 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     } catch (error) {
       deps.logger.log('warn', 'lead turn workflow unreadable', { runId, ...errorFields(error) });
     }
+    const ticket = ticketId === undefined ? undefined : readTicket(ticketId);
     const prompt = leadTurnBrief({
       ...(workflow !== undefined && { workflow }),
       runId,
       ticketId: ticketId ?? '',
+      ticket,
       generation: turn.generation,
       notes: repos.notes.list(lead.id),
       events,
@@ -345,6 +366,22 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     return current;
   }
 
+  function interruptTurn(turnId: string, generation: number, reason: LeadTurnEndReason): boolean {
+    if (!accepts(turnId, generation)) return false;
+    const entry = active.get(turnId);
+    if (entry === undefined) {
+      repos.turns.interrupt(turnId, reason);
+      stats.turnsInterrupted++;
+      return true;
+    }
+    // The entry stays in `active` until `runTurn` is over, so no second session for this lead
+    // can start beside a launch still under way; `runTurn` writes the interrupt itself.
+    entry.endedBy = reason;
+    sessions.cancel(entry.slotKey);
+    entry.stop?.();
+    return true;
+  }
+
   return {
     wake: pass,
     recover() {
@@ -353,20 +390,14 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
       return turns;
     },
     accepts,
-    interruptTurn(turnId, generation, reason) {
-      if (!accepts(turnId, generation)) return false;
-      const entry = active.get(turnId);
-      if (entry === undefined) {
-        repos.turns.interrupt(turnId, reason);
-        stats.turnsInterrupted++;
-        return true;
+    interruptTurn,
+    interruptProject(projectId, reason) {
+      let ended = 0;
+      for (const entry of [...active.values()]) {
+        if (entry.projectId !== projectId || entry.endedBy !== undefined) continue;
+        if (interruptTurn(entry.turn.id, entry.turn.generation, reason)) ended++;
       }
-      // The entry stays in `active` until `runTurn` is over, so no second session for this lead
-      // can start beside a launch still under way; `runTurn` writes the interrupt itself.
-      entry.endedBy = reason;
-      sessions.cancel(entry.slotKey);
-      entry.stop?.();
-      return true;
+      return ended;
     },
     yielded(turnId, generation) {
       const turn = repos.turns.get(turnId);

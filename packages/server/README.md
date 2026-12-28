@@ -297,8 +297,10 @@ project whose owner has not switched the lead on. Off, none of the three modules
 - `lead/wake-loop.ts`: claims a batch of one run's events, takes a `standing-lead` slot, starts the
   turn through `ControlService.startLeadTurn`, and ends it as an interrupt unless the bridge
   accepted a `yield_lead` (`yielded()` then stops the session). Poked by recorded events, ended
-  turns and the lead's switch; `recover()` runs at start-up; `forgetProject` and `close` stop
-  sessions without writing.
+  turns and the lead's switch; `recover()` runs at start-up; `interruptProject` (the owner
+  switching the lead off) ends the project's turns at once as `lead-off`; `forgetProject` and
+  `close` stop sessions without writing. `turn-brief.ts` names the run's ticket in the brief
+  (quoted owner text, description cut to 2,000 characters).
 - `lead/tool-bridge.ts` (step 5): the host side of a turn's tools. Checks the turn and its
   generation, the project, the named run and the run's lead before any handler; a ticket tool goes
   to the existing lead handler without `runId`; `ask_owner` stores a durable question;

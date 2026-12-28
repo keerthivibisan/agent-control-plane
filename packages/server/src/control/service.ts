@@ -102,6 +102,7 @@ import {
   requestPermission,
   runGraphV3Of,
   runLimits,
+  serveLeadByProjectLead,
   stopAgent,
   stopFollowUp,
   timeOutRun,
@@ -1604,6 +1605,10 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       );
       countDiagnostic('lead-served-by-standing-lead');
       logger.log('info', 'run lead served by the standing lead', { runId, agentRunId });
+      // The lead row stands for the project lead on this run: say so, not "starting".
+      defer(() => {
+        apply(live, (s, c) => serveLeadByProjectLead(s, agentRunId, c));
+      });
       return;
     }
     const kind = effect.kind;

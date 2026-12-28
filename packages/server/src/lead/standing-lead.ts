@@ -182,6 +182,7 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
   function recordAll(
     run: { id: string; projectId: string; ticketId: string | null },
     milestones: readonly LeadMilestone[],
+    options: { wake: boolean } = { wake: true },
   ): void {
     if (milestones.length === 0 || !deps.dispatch() || run.ticketId === null) return;
     if (deps.modeOf(run.id) !== 'standing') return;
@@ -204,7 +205,8 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
         runId: run.id,
         created,
       });
-      deps.onRecorded?.();
+      // A recorded event is queued for the lead either way; only some of them start a turn.
+      if (options.wake) deps.onRecorded?.();
     }
   }
 
@@ -224,7 +226,11 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
     observe(prev, next, effects) {
       if (!deps.dispatch()) return;
       try {
-        recordAll(next.run, milestonesOf(prev, next, effects));
+        // A run the owner stopped records its end like any other, but it does not wake a turn by
+        // itself: the lead reads it on its next wake (ADR-0044 step 6 fix). Waking one costs a
+        // session that holds the project's VM, for a run that has nothing left to do.
+        const stopped = next.run.status === 'CANCELLING' || next.run.status === 'CANCELLED';
+        recordAll(next.run, milestonesOf(prev, next, effects), { wake: !stopped });
       } catch (error) {
         deps.logger.log('error', 'lead events not recorded', {
           runId: next.run.id,

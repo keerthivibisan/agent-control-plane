@@ -223,6 +223,14 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 
 ### Fixed
 
+- **Standing lead, found in the first real run** (ADR-0044). Switching the lead off now stops every
+  turn that is running for the project at once (reason `lead-off`), so its session ends and the
+  project's VM is no longer in use; before, the turn ran to its five-minute limit and removing the
+  VM was refused meanwhile. `yield_lead` stays refused once the lead is off. A turn's brief now
+  names the run's ticket (key, title and description, quoted as owner text and cut to 2,000
+  characters), so the lead no longer asks the owner what the ticket is. The run page no longer shows
+  the run's lead as starting forever: it says the lead is served by the project lead. A run that
+  the owner stopped records its end for the lead, but does not wake a turn by itself.
 - **A flaky test of the VM agent scripts** (`TERM stops the group…`) that failed about 17 times in
   20 under CPU load. The test's shell exited by itself when its only child died before its own
   KILL arrived; the test shell now keeps starting children. Test only: the stop script was correct.

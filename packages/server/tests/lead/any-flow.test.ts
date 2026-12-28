@@ -111,6 +111,22 @@ describe('a researcher before the lead plans', () => {
     });
   }, 60_000);
 
+  it('keeps the engine’s messages for a served lead that is RUNNING with no handle (PR #50 merge)', async () => {
+    const { b, runId, researcher } = await researched();
+    researcher.finish('success');
+    await b.settle();
+    const lead = b.control.peek(runId)?.agents.find((a) => a.kind === 'lead');
+    // The merged fix: the served lead reads RUNNING and says who serves it, and has no process.
+    expect(lead?.status).toBe('RUNNING');
+    expect(lead?.latestActivity).toBe('Served by the project lead');
+    // The mailbox would drop a message to this lead as "not a fault"; the capture runs before it,
+    // so the start brief still reaches the turn, and nothing was counted as a dropped message.
+    await b.turn(runId, (t) => {
+      expect(t.prompt).toContain('Plan first.');
+    });
+    expect(b.control.counters().diagnostics['message-dropped']).toBeUndefined();
+  }, 60_000);
+
   it('lets the lead write the plan with submit_plan, and wakes it when the owner approves, with the owner’s decision in its brief', async () => {
     const { b, ticket, runId, researcher } = await researched();
     researcher.finish('success');
