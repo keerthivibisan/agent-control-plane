@@ -26,6 +26,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `repeat_loop` on Claude and Codex. Migration 0027 is additive (`project_setup.lead_autonomy`,
   `orchestration_runs.lead_autonomy` and `run_decisions`). New projects stay strict until the
   setup wizard (step E); tested with fake agents only.
+- **Let the lead decide a ticket's type** (ADR-0046 step F). In a guided or open project whose lead
+  is on, New ticket offers **Let the lead decide**. The ticket is stored as a Feature and, while the
+  run waits for the lead's choice, the project lead may propose its type with `classify_ticket`
+  (before it chooses the playbook; once; only for a type you left open). The ticket page shows
+  **Type proposed by the lead** with its reason and **Keep** or **Change**. The run's own playbook
+  does not change: it was fixed at Start, and your later change applies to the next run. A type you
+  set yourself is never changed by the lead. Migration 0028 is additive (`tickets.type_source`,
+  `tickets.type_reason`; every ticket that exists stays yours). Claude and Codex; tested with fake
+  agents only.
 - **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
   the project's playbooks: create one from a template, rename it, map ticket types to it, make it
   the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at
