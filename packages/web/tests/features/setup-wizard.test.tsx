@@ -40,10 +40,12 @@ function summary(over: Partial<PlaybookSummaryDto> & { id: string; name: string 
 interface Options {
   routes?: RouteTable;
   playbooks?: PlaybookSummaryDto[];
+  /** The list route keeps answering with `playbooks`, as a list that was cached before the make. */
+  staleList?: boolean;
 }
 
 /** One project's routes. Each POST …/playbooks is recorded and added to the list, like the server. */
-function server({ routes = {}, playbooks = [] }: Options = {}) {
+function server({ routes = {}, playbooks = [], staleList = false }: Options = {}) {
   let current = setup();
   let listed = [...playbooks];
   let refuse: ((body: { name: string }) => Response | null) | null = null;
@@ -59,9 +61,9 @@ function server({ routes = {}, playbooks = [] }: Options = {}) {
       jsonResponse(
         200,
         PlaybookListDtoSchema.parse({
-          playbooks: listed,
+          playbooks: staleList ? playbooks : listed,
           max: 12,
-          unsaved: listed.length === 0 ? { stored: 'default' } : null,
+          unsaved: (staleList ? playbooks : listed).length === 0 ? { stored: 'default' } : null,
         }),
       ),
     'POST /api/projects': (body: unknown) =>
@@ -294,7 +296,8 @@ describe('setup wizard: skipping', () => {
 
 describe('setup wizard: errors keep what was typed', () => {
   it('keeps the choices when a workflow is refused, and does not make the made ones twice', async () => {
-    const s = server();
+    // A list that does not show the made flow yet (a stale cache): the step remembers it itself.
+    const s = server({ staleList: true });
     s.refusePlaybook((body) =>
       body.name === 'Bug flow'
         ? jsonResponse(409, {
