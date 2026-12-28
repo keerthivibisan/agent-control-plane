@@ -309,7 +309,7 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
       return servers.toolNames[0] ?? [];
     };
     for (const mode of [undefined, 'strict'] as const) {
-      for (const tool of ['skip_block', 'repeat_loop', 'choose_playbook']) {
+      for (const tool of ['skip_block', 'repeat_loop', 'choose_playbook', 'classify_ticket']) {
         expect(offered(mode)).not.toContain(tool);
       }
     }
@@ -317,11 +317,14 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
       expect(offered(mode)).toEqual(expect.arrayContaining(['skip_block', 'repeat_loop']));
       // The per-ticket lead never chooses the playbook: its run starts the planner first.
       expect(offered(mode)).not.toContain('choose_playbook');
+      // Nor does it classify the ticket: only the project's standing lead, in the hold (§6.4).
+      expect(offered(mode)).not.toContain('classify_ticket');
     }
     // A helper never gets them, whatever the project's mode.
     servers.toolNames.length = 0;
     optionsFor(spec('worker', { leadAutonomy: 'open', canStartHelpers: true }));
     expect(servers.toolNames[0] ?? []).not.toContain('skip_block');
+    expect(servers.toolNames[0] ?? []).not.toContain('classify_ticket');
   });
 
   it('gives a worker without canStartHelpers its note tool only, and none without a handler', () => {
