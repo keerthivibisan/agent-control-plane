@@ -350,6 +350,20 @@ describe('the workflow routes are the default playbook (ADR-0046 §11)', () => {
     expect(repos(s).workflow.isStored(s.project.id)).toBe(false);
   });
 
+  it('answers the version 1 routes with 409 once a playbook exists, even over a stored version 1 row', async () => {
+    const s = await setupBoard();
+    const stages = defaultProjectWorkflow(s.project.id, s.project.createdAt).stages;
+    const v1 = { plannerMode: 'lead' as const, stages };
+    repos(s).workflow.put({ projectId: s.project.id, ...v1 });
+    // Before any playbook, the version 1 route still answers for the version 1 row.
+    expect((await s.get(`${base(s)}/workflow`)).status).toBe(200);
+    await create(s, 'Quick fix', LEAD_ONLY);
+    const get = await s.get(`${base(s)}/workflow`);
+    expect([get.status, code(get)]).toEqual([409, 'workflow_is_graph']);
+    const put = await s.send('put', `${base(s)}/workflow`, v1);
+    expect([put.status, code(put)]).toEqual([409, 'workflow_is_graph']);
+  });
+
   it('the version 1 PUT is the first save too, with the mode at that moment', async () => {
     const s = await setupBoard();
     await projectMode(s, 'full-auto');
