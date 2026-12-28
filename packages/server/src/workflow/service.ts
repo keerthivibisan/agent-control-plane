@@ -229,6 +229,19 @@ export function createWorkflowService(deps: WorkflowServiceDeps): WorkflowServic
     return saved;
   }
 
+  /**
+   * The version 1 PUT's write: the first playbook only, never over one. The check and the insert
+   * run with no await between them, so a graph PUT or a first playbook made while the PUT read
+   * its facts is never overwritten (ADR-0023 §9): the PUT answers 409 instead.
+   */
+  function saveFirst(projectId: string, graph: WorkflowGraphV3) {
+    redesign.playbooks.materialiseStored(projectId);
+    if (redesign.playbooks.count(projectId) > 0) throw workflowIsGraph();
+    const saved = redesign.playbooks.create({ projectId, name: DEFAULT_PLAYBOOK_NAME, graph });
+    if (saved === undefined) throw notFound(`Project ${projectId} not found`);
+    return saved;
+  }
+
   const playbooks = createPlaybookService({
     redesign,
     project,
@@ -264,7 +277,7 @@ export function createWorkflowService(deps: WorkflowServiceDeps): WorkflowServic
       const facts = await projectFacts(projectId);
       const issues = await issuesOf(projectId, graph, facts);
       if (!isGraphRunnable(issues)) throw workflowInvalid(issues);
-      saveDefault(projectId, graph);
+      saveFirst(projectId, graph);
       changed(projectId);
       return dto(projectId, saved);
     },
