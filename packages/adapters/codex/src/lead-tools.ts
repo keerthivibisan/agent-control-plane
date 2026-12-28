@@ -1,7 +1,7 @@
 import {
   LeadToolInputs,
   STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
-  STANDING_LEAD_TOOL_NAMES,
+  standingLeadToolsFor,
   standingTicketToolDescription,
   StandingLeadToolInputs,
   managedToolNames,
@@ -66,6 +66,12 @@ const DESCRIPTIONS: Record<LeadToolName, string> = {
     "Get the stored review findings of one helper's change again: the review agent's verdict and findings text. Refused when no review agent has reviewed it.",
   reroute_fix:
     "Move a fix the workflow started along a When arrow: pass fixId (from the notice) or changeId (the agent whose change is being fixed, or the fixer), and to: a helper block's id or label, author (whoever wrote the failing code) or lead (you take it over). The running fix turn is stopped first; note is your own words for the new fixer. Refused for a fix that is not running.",
+  choose_playbook:
+    'Choose how the control plane processes this ticket, while the run waits for you at the start: a playbook of this project (by name or id) and a short reason. In an open project you may also add up to 4 helper, tester or final-review blocks from other playbooks (addBlocks, as playbook/block). A choice that would take away a required block, a Checks block, the Author, an owner gate or an approval mode is refused and says why. After this the playbook is fixed for the run.',
+  skip_block:
+    'Skip one block of this run that has not started yet, with a short reason the owner can read. Refused for a required block (a reviewer, a tester the playbook marks required, Checks), for the planner, for a block that has started, and for a skip that would take a required block or a Checks block with it. The owner sees every skip.',
+  repeat_loop:
+    'Run one more round of a loop: a rework arrow (the helper reworks its change) or a When arrow (the fix runs again after its failure), with a short reason. It counts against the same round cap as the arrow itself and is refused when the cap is used up, when the failure did not happen, or when the arrow leads to you.',
   view_workflow:
     'Read this run\'s workflow in words: every agent block with its role, and every arrow as a sentence, the When arrows that route failures included. Read-only; the same text as the "Your workflow" part of your brief.',
   code_map:
@@ -101,7 +107,14 @@ export interface DynamicToolSpec {
 /** What the lead-tools functions read of a spec. */
 type ToolSpec = Pick<
   ManagedAgentSpec,
-  'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'standingLeadTools' | 'vm'
+  | 'kind'
+  | 'followUp'
+  | 'reviewScope'
+  | 'canStartHelpers'
+  | 'leadTools'
+  | 'standingLeadTools'
+  | 'vm'
+  | 'leadAutonomy'
 >;
 
 /**
@@ -109,7 +122,7 @@ type ToolSpec = Pick<
  * turn (ADR-0044 §5, `spec.standingLeadTools`) gets its own set instead of the lead's.
  */
 export function offeredToolNames(spec: ToolSpec): readonly string[] {
-  if (spec.standingLeadTools !== undefined) return STANDING_LEAD_TOOL_NAMES;
+  if (spec.standingLeadTools !== undefined) return standingLeadToolsFor(spec.leadAutonomy);
   return spec.leadTools === undefined ? [] : managedToolNames(spec);
 }
 

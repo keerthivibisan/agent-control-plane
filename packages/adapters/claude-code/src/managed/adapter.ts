@@ -13,6 +13,7 @@ import {
   hasGitBrokerTools,
   RESEARCHER_INSTRUCTIONS,
   STANDING_LEAD_INSTRUCTIONS,
+  standingLeadToolsFor,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
   MAX_REPO_MAP_BYTES,
@@ -210,7 +211,10 @@ export function buildOptions(
   if (spec.standingLeadTools !== undefined) {
     // ADR-0044 §5: a standing lead's turn has its own tools, never the lead's usual set.
     options.mcpServers = {
-      [LEAD_MCP_SERVER_NAME]: createStandingLeadToolServer(spec.standingLeadTools),
+      [LEAD_MCP_SERVER_NAME]: createStandingLeadToolServer(
+        spec.standingLeadTools,
+        standingLeadToolsFor(spec.leadAutonomy),
+      ),
     };
   } else if (spec.leadTools !== undefined && toolNames.length > 0) {
     options.mcpServers = {

@@ -1,5 +1,6 @@
 import {
   ASSISTANT_CONTROL_TOOL_NAMES,
+  AUTONOMY_TOOL_NAMES,
   GIT_BROKER_TOOL_NAMES,
   LEAD_TOOL_NAMES,
   MAX_CONTEXT_BYTES,
@@ -289,7 +290,9 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
           // ADR-0043: the git broker's tools come with an agent's VM, not with the role.
           !GIT_BROKER_TOOL_NAMES.includes(n) &&
           // ADR-0035: the project assistant's own tools.
-          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
+          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n) &&
+          // ADR-0046 §6: offered only in a guided or open project (see the autonomy tests).
+          !AUTONOMY_TOOL_NAMES.includes(n),
       ),
     ]);
     expect(servers.toolNames[0]).toContain('get_review_findings');

@@ -1,5 +1,6 @@
 import {
   ASSISTANT_CONTROL_TOOL_NAMES,
+  AUTONOMY_TOOL_NAMES,
   GIT_BROKER_TOOL_NAMES,
   CHANGE_DECISION_TOOL_NAMES,
   LEAD_TOOL_NAMES,
@@ -218,7 +219,9 @@ describe('P3-B canUseTool (ADR-0013 §4)', () => {
           // ADR-0043: the git broker's tools come with an agent's VM, not with the role.
           !GIT_BROKER_TOOL_NAMES.includes(n) &&
           // ADR-0035: the project assistant's own tools.
-          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
+          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n) &&
+          // ADR-0046 §6: offered only in a guided or open project (see the autonomy tests).
+          !AUTONOMY_TOOL_NAMES.includes(n),
       ),
     );
     for (const name of CHANGE_DECISION_TOOL_NAMES) expect(LEAD_ROLE_TOOL_NAMES).toContain(name);
