@@ -1,12 +1,23 @@
 // Fake VM runtime, scripted fake adapter, temp git repository: never sbx, claude or the Agent SDK.
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { PROJECT_LEAD_MAX_EVENT_ATTEMPTS, defaultProjectWorkflow, isPathInside } from '@acp/core';
-import { createOrchestrationRepositories, createProjectLeadRepositories } from '@acp/db';
+import {
+  PROJECT_LEAD_MAX_EVENT_ATTEMPTS,
+  defaultProjectWorkflow,
+  isPathInside,
+  workflowTemplateV3,
+} from '@acp/core';
+import {
+  createOrchestrationRepositories,
+  createProjectLeadRepositories,
+  createRepositories,
+  createWorkspaceRepositories,
+} from '@acp/db';
 import { setupBoard } from '../board/helpers.js';
 import { fakeVmRuntime } from '../control/vm-helpers.js';
 import { createSessionScheduler } from '../../src/control/session-scheduler.js';
 import { createStandingLead, type StandingLead } from '../../src/lead/standing-lead.js';
+import { createProjectLeadStore } from '../../src/lead/project-lead-store.js';
 import { createLeadWakeLoop } from '../../src/lead/wake-loop.js';
 import { LEAD_TURN_NO_TOOLS_MESSAGE } from '../../src/control/service.js';
 import { collectingLogger } from './engine-setup.js';
@@ -133,6 +144,31 @@ describe('a new ticket run, by mode', () => {
       state: 'queued',
     });
     expect(b.control.counters().diagnostics['lead-served-by-standing-lead']).toBe(1);
+  });
+
+  it('shows the run’s lead as served by the project lead, not as a lead that never started', async () => {
+    const b = await boot({ dispatch: 'on' });
+    const { runId } = await b.start();
+    const lead = b.control.peek(runId)?.agents.find((a) => a.kind === 'lead');
+    expect(lead?.status).toBe('RUNNING');
+    expect(lead?.latestActivity).toBe('Served by the project lead');
+    // The run page reads the same row.
+    const page = await b.get(`/api/runs/${runId}`);
+    const shown = (page.body as { agents: { kind: string; status: string }[] }).agents.find(
+      (a) => a.kind === 'lead',
+    );
+    expect(shown?.status).toBe('RUNNING');
+    // The owner's chat to it is not a fault: the project lead reads it as an event.
+    const dropsBefore = b.control.counters().diagnostics['message-dropped'] ?? 0;
+    b.control.chat(runId, { text: 'Prefer the small change.' });
+    await b.settle();
+    expect(b.control.counters().diagnostics['message-dropped'] ?? 0).toBe(dropsBefore);
+    // A run with its own lead is left as it was: its lead is a session that starts by itself.
+    const own = await boot({ dispatch: 'on', lead: false });
+    const ownRun = await own.start();
+    expect(
+      own.control.peek(ownRun.runId)?.agents.find((a) => a.kind === 'lead')?.latestActivity,
+    ).not.toBe('Served by the project lead');
   });
 
   it('a run keeps its mode: switching the lead on or off later changes nothing for runs already made', async () => {
@@ -375,6 +411,49 @@ describe('a standing-lead turn through the control service', () => {
     }
     expect(b.sessions.stats().running['standing-lead']).toBe(0);
     expect(b.control.vmInUse(b.project.id)).toBe(false);
+    await b.loop.close();
+  });
+
+  it('ends a running turn at once when the owner switches the lead off, and frees the project', async () => {
+    const b = await turnSetup();
+    const store = createProjectLeadStore({
+      repos: b.lead,
+      vm: createWorkspaceRepositories(b.db).projectVm,
+      projects: createRepositories(b.db).projects,
+      workflowOf: () =>
+        Promise.resolve({ graph: workflowTemplateV3('todays-setup', { planner: true }) }),
+      onSwitchedOff: (projectId) => b.loop.interruptProject(projectId, 'lead-off'),
+      logger: b.log.logger,
+    });
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    const turn = b.lead.turns.latest(b.record.id);
+    expect(turn).toMatchObject({ state: 'running' });
+    expect(b.control.vmInUse(b.project.id)).toBe(true);
+
+    await store.setEnabled(b.project.id, false);
+    // Not the five-minute limit: the turn ends as soon as the stop is confirmed.
+    await b.loop.idle();
+    expect(b.lead.turns.get(turn?.id ?? '')).toMatchObject({
+      state: 'interrupted',
+      interruptReason: 'lead-off',
+    });
+    // `yield_lead` stays refused: the lead is off, and the turn is over.
+    await expect(
+      agent.callStanding('yield_lead', { runId: b.runId, handledEventIds: [], noteUpdates: [] }),
+    ).rejects.toThrow();
+    expect(b.lead.turns.get(turn?.id ?? '')?.state).toBe('interrupted');
+    // The slot frees once the VM's stop is confirmed; then nothing holds the project's VM, which
+    // is what removing the VM checks.
+    const until = Date.now() + 10_000;
+    while (b.sessions.stats().running['standing-lead'] !== 0 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(b.sessions.stats().running['standing-lead']).toBe(0);
+    expect(b.control.vmInUse(b.project.id)).toBe(false);
+    expect(b.loop.projectBusy(b.project.id)).toBe(false);
+    // Nothing started again for the events that went back to the queue.
+    expect(b.leadAgents()).toHaveLength(1);
     await b.loop.close();
   });
 

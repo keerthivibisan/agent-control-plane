@@ -163,6 +163,17 @@ async function showCanvas(page: Page): Promise<void> {
     .evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
 }
 
+/** A point on screen that lies on the link's drawn path (a quarter of the way along it). */
+async function pointOnLink(edge: Locator): Promise<{ x: number; y: number }> {
+  return edge.locator('path.react-flow__edge-path').evaluate((path) => {
+    const svg = path as unknown as SVGGeometryElement;
+    const at = svg.getPointAtLength(svg.getTotalLength() / 4);
+    const m = svg.getScreenCTM();
+    if (m === null) throw new Error('link not on screen');
+    return { x: m.a * at.x + m.c * at.y + m.e, y: m.b * at.x + m.d * at.y + m.f };
+  });
+}
+
 async function centre(locator: Locator): Promise<{ x: number; y: number }> {
   const box = await locator.boundingBox();
   if (box === null) throw new Error('handle not on screen');
@@ -533,7 +544,10 @@ test('a click on a problem selects its link; the selected link is highlighted', 
     .getByText(/Merges through/)
     .waitFor();
   const merge = page.locator('.react-flow__edge.link-merge');
-  await merge.click({ force: true });
+  // ADR-0040: links bend around the stage columns, so the middle of a link's box is empty canvas.
+  // Click a point on the link itself.
+  const onLink = await pointOnLink(merge);
+  await page.mouse.click(onLink.x, onLink.y);
   await expect(panel(page).getByTestId('edge-panel')).toHaveAttribute('data-type', 'merge');
   await expect(merge.locator('path.react-flow__edge-path')).toHaveCSS(
     'stroke',
@@ -649,12 +663,17 @@ test('P-C: a link from any side connector, dropped on a block body or snapped ne
   await expect(block(page, 'helper-1')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Hovering a block shows a connector on each side (12px+ dots in 24px+ targets at this zoom).
+  // Hovering a block shows a connector on each side: 12px+ dots in 24px+ targets at 100% zoom. Fit
+  // now zooms far out for the left-to-right run map (ADR-0040), so the size is read in canvas
+  // pixels: what is on screen divided by the zoom.
   await showCanvas(page);
   await block(page, 'helper-1').hover();
+  const zoom =
+    Number.parseInt((await page.getByTestId('zoom-level').textContent()) ?? '0', 10) / 100;
+  expect(zoom).toBeGreaterThan(0);
   for (const side of ['left', 'top', 'bottom']) {
     const box = await page.getByTestId(`connector-${side}-helper-1`).boundingBox();
-    expect(box?.width ?? 0).toBeGreaterThanOrEqual(24);
+    expect((box?.width ?? 0) / zoom).toBeGreaterThanOrEqual(24);
   }
   // From the bottom connector, dropped anywhere on the change reviewer: review or custom fit.
   const start = await centre(page.getByTestId('connector-bottom-helper-1'));
@@ -902,10 +921,13 @@ test('FR-6: the Author block, a When arrow and the flow in words', async ({ page
   await expect(edge.getByTestId('when-event-review-rework')).toBeChecked();
   await expect(edge.getByTestId('when-receives')).toHaveAttribute('data-receiver', 'author');
 
-  // The flow in words lists the route; the lead decides the other failures by default.
-  const words = page.getByTestId('flow-words');
+  // The lead's playbook (ADR-0040, which replaced "Flow in words") lists the route as a step; the
+  // lead decides the other failures by default.
+  const playbook = page.getByTestId('playbook');
+  await expect(playbook.locator('[data-testid="playbook-step"][data-routing="when"]')).toHaveCount(
+    1,
+  );
   await expect(
-    words.locator('[data-testid="flow-words-sentence"][data-routing="when"]'),
-  ).toHaveCount(1);
-  await expect(words.getByTestId('flow-words-default').first()).toBeVisible();
+    playbook.locator('[data-testid="playbook-step"][data-routing="default"]').first(),
+  ).toBeVisible();
 });

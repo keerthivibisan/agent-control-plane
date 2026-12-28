@@ -124,7 +124,11 @@ export function Legend() {
       </ul>
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-1.5" aria-label={L.links}>
         {LINK_FAMILIES.map(({ family, types }) => (
-          <li key={family} className="flex items-center gap-2" data-testid={`legend-${family}`}>
+          <li
+            key={family}
+            className="flex flex-wrap items-center gap-x-2 gap-y-1"
+            data-testid={`legend-${family}`}
+          >
             <span
               className="flex items-center gap-1 font-medium text-ink"
               style={{ color: types[0] !== undefined ? EDGE_LOOK[types[0]].stroke : undefined }}

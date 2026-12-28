@@ -57,6 +57,8 @@ export {
   requestPermission,
   requestReview,
   runWorkingMs,
+  SERVED_BY_PROJECT_LEAD_ACTIVITY,
+  serveLeadByProjectLead,
   stopAgent,
   continueStages,
   timeOutRun,
