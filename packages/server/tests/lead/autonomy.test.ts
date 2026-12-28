@@ -110,10 +110,11 @@ describe('the hold (ADR-0046 §7)', () => {
     const run = await detailOf(s, runId);
     expect(run.status).toBe('PLANNING');
     expect(run.leadAutonomy).toBe('guided');
-    expect(run.hold).toMatchObject({ openedAt: expect.any(String), expiresAt: expect.any(String) });
+    expect(typeof run.hold?.openedAt).toBe('string');
+    expect(typeof run.hold?.expiresAt).toBe('string');
     expect(run.agents.filter((a) => a.status === 'RUNNING')).toEqual([]);
     expect(s.fake.agents.filter((a) => a.spec.kind !== 'lead')).toEqual([]);
-    await s.turn(runId, async (t) => {
+    await s.turn(runId, (t) => {
       expect(t.prompt).toContain('waiting for your choice of playbook');
       expect(t.prompt).toContain('Careful');
       expect(t.prompt).toContain('Light');
