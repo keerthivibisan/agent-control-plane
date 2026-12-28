@@ -82,6 +82,7 @@ import {
   cancelRun,
   checkReviewAction,
   chooseRunPlaybook,
+  recordTicketType,
   closeHold,
   completeCancellation,
   continueStages,
@@ -1078,6 +1079,17 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       },
     },
   });
+
+  /** The run's ticket as the lead's brief states its type (ADR-0046 §6.4); undefined with none. */
+  function ticketOfRun(
+    state: RunState,
+  ): { key: string; type: string; typeSource: 'owner' | 'default' | 'lead' } | undefined {
+    const ticketId = state.run.ticketId;
+    const ticket = ticketId === null ? undefined : store.workspaceRepos.tickets.getById(ticketId);
+    return ticket === undefined
+      ? undefined
+      : { key: ticket.key, type: ticket.type, typeSource: ticket.typeSource };
+  }
 
   function ticketOf(live: LiveRun): { key: string; title: string } | null {
     const ticketId = live.state.run.ticketId;
@@ -4084,6 +4096,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   ): Promise<string> {
     const runId = live.state.run.id;
     if (name === 'choose_playbook') return choosePlaybook(live, agentRunId, input);
+    if (name === 'classify_ticket') return Promise.resolve(classifyTicket(live, agentRunId, input));
     const [result, sends] = mailbox.capture(() =>
       apply(live, (s, c) =>
         leadToolCall(
@@ -4211,6 +4224,86 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
+  }
+
+  /**
+   * ADR-0046 §6.4, step F: the standing lead's `classify_ticket`. It works only while the run's
+   * hold is open (so only for a standing lead of a guided or open project), only for the run's own
+   * ticket, and only when the ticket's type source is `default` (the owner left the type open). The
+   * ticket's type and its source `lead` are written first, under that same condition, and the
+   * engine records the decision; if the engine refuses, the ticket is put back. The run's floor
+   * playbook was fixed at Start (§4.4) and is not touched: the type informs the lead's
+   * `choose_playbook` and the owner, nothing more. Logs carry codes only, never the reason.
+   */
+  function classifyTicket(live: LiveRun, agentRunId: string, input: unknown): string {
+    const runId = live.state.run.id;
+    const refuse = (code: string, message: string): never => {
+      logger.log('info', 'lead tool refused', { runId, tool: 'classify_ticket', code });
+      throw new Error(message);
+    };
+    const parsed = LeadToolInputs.classify_ticket.safeParse(input);
+    if (!parsed.success) {
+      return refuse(
+        'invalid-input',
+        'classify_ticket is not valid: name the ticket, a type (feature, bug, chore or harness) and a short reason.',
+      );
+    }
+    if (live.state.agents.find((a) => a.kind === 'lead')?.id !== agentRunId) {
+      return refuse('not-lead', "Only the project lead can propose the ticket's type.");
+    }
+    if (live.state.hold === undefined || !holdPlanners.has(runId)) {
+      return refuse(
+        'no-hold',
+        "The ticket's type can only be proposed while the run waits for the choice of playbook; that time is over.",
+      );
+    }
+    const ticketId = live.state.run.ticketId;
+    const tickets = store.workspaceRepos.tickets;
+    const ticket = ticketId === null ? undefined : tickets.getById(ticketId);
+    if (ticket === undefined) return refuse('no-ticket', 'This run has no ticket.');
+    const named = parsed.data.ticket.trim();
+    if (named !== ticket.key && named !== ticket.id) {
+      return refuse(
+        'other-ticket',
+        `This run's ticket is ${ticket.key}; you can only classify that one.`,
+      );
+    }
+    if (ticket.typeSource !== 'default') {
+      return refuse(
+        'owner-type',
+        ticket.typeSource === 'lead'
+          ? 'The type of this ticket is already proposed; the owner keeps or changes it.'
+          : "The owner set this ticket's type. You can propose a type only for a ticket whose type the owner left to you.",
+      );
+    }
+    const { type, reason } = parsed.data;
+    const written = tickets.setType(
+      ticket.id,
+      { type, typeSource: 'lead', typeReason: reason },
+      'default',
+    );
+    if (written === undefined) {
+      return refuse(
+        'owner-type',
+        "The owner set this ticket's type just now; it is not yours to change.",
+      );
+    }
+    const result = apply(live, (s, c) => recordTicketType(s, { type, reason }, c));
+    if (!result.ok) {
+      // The engine's own check failed after the write: put the ticket back as it was.
+      tickets.setType(ticket.id, { type: ticket.type, typeSource: 'default' }, 'lead');
+      return refuse(result.refusal.code, result.refusal.message);
+    }
+    deps.publish({
+      kind: 'tickets-changed',
+      lastEventId: deps.repos.events.maxId() ?? 0,
+      sessionIds: [],
+      projectIds: [live.state.run.projectId],
+      runIds: [runId],
+      ticketIds: [ticket.id],
+    });
+    logger.log('info', 'lead tool called', { runId, tool: 'classify_ticket' });
+    return `Ticket ${ticket.key} is proposed as a ${type}. The owner keeps or changes it; this run's playbook is not changed by it. Choose the playbook next.`;
   }
 
   /**
@@ -5091,6 +5184,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (state?.leadAutonomy === undefined) return undefined;
       const planner = holdPlanners.get(runId);
       const hold = state.hold;
+      const ticketFacts = ticketOfRun(state);
       return autonomyBrief({
         mode: state.leadAutonomy,
         ...(hold !== undefined &&
@@ -5101,6 +5195,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
                 'the playbook the run was created with',
               expiresAt: new Date(Date.parse(hold.openedAt) + PLAYBOOK_HOLD_MS).toISOString(),
               playbooks: planner.playbooks(),
+              ...(ticketFacts !== undefined && { ticket: ticketFacts }),
             },
           }),
         decisions: state.decisions ?? [],

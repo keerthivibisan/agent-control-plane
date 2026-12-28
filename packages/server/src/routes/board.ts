@@ -135,6 +135,10 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
     const dto = board.updateTicket(param(req.params['id']), req.body);
     res.json(out(TicketDetailDtoSchema, dto));
   });
+  // ADR-0046 §6.4: Keep, on a type the lead proposed. No body; the owner's change is the PATCH.
+  router.post('/tickets/:id/type/confirm', csrf, json, (req, res) => {
+    res.json(out(TicketDetailDtoSchema, board.confirmTicketType(param(req.params['id']))));
+  });
   router.post('/tickets/:id/move', csrf, json, (req, res) => {
     res.json(out(TicketDtoSchema, board.moveTicket(param(req.params['id']), req.body)));
   });

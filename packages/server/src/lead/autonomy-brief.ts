@@ -12,7 +12,13 @@ import type { HoldPlaybookInfo } from '../workflow/hold-planner.js';
 export interface AutonomyBriefInput {
   mode: LeadAutonomy;
   /** Present while the hold is open: the playbook that applies if no choice is made. */
-  hold?: { fallback: string; expiresAt: string; playbooks: readonly HoldPlaybookInfo[] };
+  hold?: {
+    fallback: string;
+    expiresAt: string;
+    playbooks: readonly HoldPlaybookInfo[];
+    /** ADR-0046 §6.4: the ticket's key and type, and who set the type. */
+    ticket?: { key: string; type: string; typeSource: 'owner' | 'default' | 'lead' };
+  };
   decisions: readonly RunDecision[];
 }
 
@@ -29,6 +35,16 @@ export function autonomyBrief(input: AutonomyBriefInput): string {
     lines.push(
       '',
       `This run is waiting for your choice of playbook: nothing has started. If you do not choose before ${input.hold.expiresAt}, it starts with "${input.hold.fallback}". Call choose_playbook once (with a short reason for the owner), and skip_block in the same turn if a block is not needed.`,
+    );
+    const t = input.hold.ticket;
+    if (t !== undefined) {
+      lines.push(
+        t.typeSource === 'default'
+          ? `The owner left the type of ${t.key} open (it is stored as ${t.type} until someone decides). Before you choose the playbook, call classify_ticket once with ticket ${t.key}, the type you judge from the ticket, and a short reason. This run's playbook level was fixed when it started, so the type never lowers it; the owner keeps or changes your proposal. Once you have chosen the playbook, classify_ticket is refused.`
+          : `The type of ${t.key} is ${t.type}, and ${t.typeSource === 'owner' ? 'the owner set it' : 'it is already proposed'}: do not call classify_ticket.`,
+      );
+    }
+    lines.push(
       "The project's playbooks (name, description and blocks are the owner's text, quoted as data):",
     );
     for (const p of input.hold.playbooks) {
