@@ -70,6 +70,7 @@ import type {
   EngineContext,
   EngineResult,
   RunIntegration,
+  RunHold,
   RunLimits,
   RunState,
 } from './state.js';
@@ -424,6 +425,33 @@ export function createRun(input: CreateRunInput, ctx: EngineContext): EngineResu
   });
   if (!started.ok) return started;
   return { ...started, value: started.state };
+}
+
+/**
+ * The run starts from its hold: the graph the run holds now compiles, the lead takes its node's
+ * settings, and the first agents start as `createRun` would have started them (§7.4).
+ */
+export function startFromHold(d: Draft, hold: RunHold): Body<undefined> {
+  d.hold = undefined;
+  const program = d.program();
+  const lead = d.lead();
+  if (lead !== undefined) {
+    lead.stage = program.lead.id;
+    lead.provider = nodeProvider(program, program.lead.id);
+  }
+  return beginTicketRun(d, program, hold.ticket);
+}
+
+/**
+ * The owner's Continue on a run whose hold a restart ended (§7.5): the run starts with the
+ * playbook in its snapshot, as `closeHold` would have started it.
+ */
+function continueRecoveredHold(d: Draft): Body<undefined> {
+  const hold = d.hold;
+  if (hold === undefined || hold.recovered !== true) {
+    return refusal('run-not-active', 'Nothing is waiting to continue.');
+  }
+  return startFromHold(d, hold);
 }
 
 /** The hold's inputs: a standing run's choice needs a version 3 graph and a guided or open mode. */
@@ -1236,17 +1264,25 @@ export function recoverAfterRestart(state: RunState, ctx: EngineContext): Engine
       d.run.status,
     );
     const stageInterrupted = d.agents.some((a) => isStageAgent(a) && isLiveAgentStatus(a.status));
+    // ADR-0046 §7.5: a run still waiting for the playbook choice has started nothing. Nothing
+    // starts by itself after the restart either: the hold stays, marked as recovered, and the
+    // owner's Continue starts the playbook in the snapshot (`continueStages`). Stopping a run
+    // that was being cancelled is the one thing that goes on below.
+    if (d.hold !== undefined && !cancelling) {
+      if (d.hold.recovered !== true) {
+        d.hold = { ...d.hold, recovered: true };
+        d.decide('hold-closed', 'app', { id: null, label: 'restart' }, '');
+      }
+      d.effects.length = 0;
+      return done;
+    }
     // ADR-0019: after a restart no stage starts by itself; the owner continues (`continueStages`).
     if (!cancelling && (runInterrupted || stageInterrupted) && hasFinalStages(d)) {
       d.stagesHeld = true;
     }
     d.settlePendingApprovals(null, 'expired', Draft.messages.deniedNoAnswer);
-    // ADR-0046 §7.5: no hold survives a restart. The run is recovered like any run that has not
-    // started its agents, and the decision records what closed the hold.
-    if (d.hold !== undefined) {
-      d.hold = undefined;
-      d.decide('hold-closed', 'app', { id: null, label: 'restart' }, '');
-    }
+    // A run that was being stopped has no hold to keep.
+    d.hold = undefined;
     // The processes are gone: no abort effects, and settled approvals have no callback to resolve.
     d.effects.length = 0;
     // An interrupted follow-up turn just ends (ADR-0020 §3); nothing resumes it.
@@ -1292,6 +1328,9 @@ export function continueStages(state: RunState, ctx: EngineContext): EngineResul
     if (d.run.status === 'CANCELLING' || d.run.status === 'CANCELLED') {
       return refusal('run-cancelling', 'The run is being stopped.');
     }
+    // ADR-0046 §7.5: a restart ended the wait for the playbook choice; Continue starts the run
+    // with the playbook in its snapshot.
+    if (d.hold?.recovered === true) return continueRecoveredHold(d);
     if (!d.stagesHeld || d.run.status !== 'REVIEW') {
       return refusal('run-not-active', 'Nothing is waiting to continue.');
     }

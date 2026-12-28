@@ -278,18 +278,18 @@ describe('how a hold closes without the lead (ADR-0046 §7.4)', () => {
 });
 
 describe('a restart (ADR-0046 §7.5)', () => {
-  it('leaves no hold open: the run is recovered like any run that has not started, and the decision says so', async () => {
+  it('keeps the hold, recovered, with the decision; Continue then starts the run with its own playbook', async () => {
     const { s } = await guidedBoard();
     const { runId, ticket } = await s.start();
     expect((await detailOf(s, runId)).hold).not.toBeNull();
     const again = await setupBoard({
       reopen: { dbPath: s.dbPath, repo: s.repo, dataDir: s.dataDir },
     });
-    const res = await again.get(`/api/runs/${runId}`);
-    const run = RunDetailDtoSchema.parse(res.body);
-    expect(run.hold ?? null).toBeNull();
-    expect(run.status).toBe('NEEDS_REVIEW');
+    const run = RunDetailDtoSchema.parse((await again.get(`/api/runs/${runId}`)).body);
+    expect(run.hold).toMatchObject({ recovered: true });
+    expect(run.status).toBe('PLANNING');
     expect(run.leadAutonomy).toBe('guided');
+    expect(again.fake.agents).toHaveLength(0);
     const decisions = (await again.get(`/api/runs/${runId}/decisions`)).body as {
       decisions: { kind: string; by: string; subject: { label: string } }[];
     };
@@ -301,8 +301,22 @@ describe('a restart (ADR-0046 §7.5)', () => {
         .listForTicket(ticket.id)
         .some((c) => c.body.includes('wait for the lead')),
     ).toBe(true);
-    // A choice cannot be made any more: there is no hold.
+    // A choice cannot be made any more, and "Start with" has no planner left to choose from.
     expect((await again.post(`/api/runs/${runId}/playbook`, { playbookId: 'x' })).status).toBe(409);
+    // The owner's Continue starts the playbook in the snapshot, with the briefs stored with it.
+    const go = await again.post(`/api/runs/${runId}/continue`, {});
+    expect(go.status, JSON.stringify(go.body).slice(0, 300)).toBe(200);
+    const started = RunDetailDtoSchema.parse(go.body);
+    expect(started.hold ?? null).toBeNull();
+    expect(started.status).toBe('PLANNING');
+    await again.settle();
+    expect(again.fake.agents.length).toBeGreaterThan(0);
+    expect(again.fake.agents[0]?.spec.prompt).toContain(ticket.key);
+    // A second restart finds nothing waiting, and records nothing more.
+    const kept = (await again.get(`/api/runs/${runId}/decisions`)).body as {
+      decisions: { kind: string }[];
+    };
+    expect(kept.decisions.map((d) => d.kind)).toEqual(['hold-closed']);
   });
 
   it('keeps a choice the lead already made, in the stored snapshot and the playbook', async () => {

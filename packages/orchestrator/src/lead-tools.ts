@@ -198,6 +198,24 @@ export function leadToolCall(
       refusal: refusal('not-lead', 'Only the project assistant has this tool.'),
     };
   }
+  // ADR-0046 §7.2: while the hold is open nothing of the run starts or changes. The lead may read
+  // the workflow and choose the playbook; every other tool of the run waits until the hold closes
+  // (a plan, a skip or an agent made now would refer to a graph the choice replaces).
+  if (
+    state.hold !== undefined &&
+    call.name !== 'choose_playbook' &&
+    call.name !== 'view_workflow'
+  ) {
+    return {
+      ok: false,
+      refusal: refusal(
+        'run-not-active',
+        call.name === 'skip_block'
+          ? 'Choose the playbook first; skip blocks after the wait for your choice has ended.'
+          : 'The run waits for the choice of playbook: nothing else can be done until it is made.',
+      ),
+    };
+  }
   const loop = state.integration !== undefined;
   if (call.name === 'code_map') {
     // ADR-0034 §4: any agent of the run may look up the code map; it changes no engine state.

@@ -271,15 +271,17 @@ nothing in §0.1 to §0.6. In a `guided` or `open` run:
 - **The hold.** A standing run whose playbook the owner did not name at Start starts in PLANNING
   with no agent. The lead's first turn lists the project's playbooks and the fallback (the one
   the run resolved at Start). The hold closes on: the lead's `choose_playbook`; the owner's
-  **Start with**; the lead being switched off or not serving the run; 10 minutes; a restart. It
-  then starts the run's agents as a run starts without a hold. The wait does not count toward the
-  run's time limit (`trackOwnerWait`). After a restart the run is recovered like any run that had
-  not started (NEEDS_REVIEW) and records a `hold-closed` decision with the label `restart`; the
-  ADR text "Continue starts the playbook" is not built: Continue is the generic recovery.
+  **Start with**; the lead being switched off or not serving the run; 10 minutes. It then starts
+  the run's agents as a run starts without a hold. While it is open the engine accepts only
+  `choose_playbook` and `view_workflow` from the lead (no plan, no skip) and refuses a plan
+  decision. The wait does not count toward the run's time limit (`trackOwnerWait`). After a
+  restart the run keeps its hold, marked recovered, with its briefs from the snapshot, and
+  records one `hold-closed` decision with the label `restart`; nothing starts by itself, and the
+  owner's **Continue** starts the playbook in the snapshot.
 - **`choose_playbook`** (standing lead only). One call per hold; only a playbook the owner marked
   `selectableByLead` that passes the floor; in `open`, with at most 4 blocks added from the
   owner's other playbooks.
-- **`skip_block`** (guided and open, any lead). One optional Agent block that has not started,
+- **`skip_block`** (guided and open, any lead; refused while the hold is open: choose first). One optional Agent block that has not started,
   not the planner, whose removal leaves a valid, compiling graph and takes away no required
   block, Checks block or started block and no arrow of a gate.
 - **`repeat_loop`** (guided and open, any lead). On a rework arrow it sends the change back as

@@ -5,7 +5,7 @@ import { Button } from '../../components/Button';
 import { AlertIcon } from '../../components/icons';
 import { Select, hintClass, labelClass } from '../../components/Input';
 import { Badge } from '../../components/Pill';
-import { playbookPaths, playbookSchemas, startWithPlaybook } from '../../lib/api';
+import { continueRun, playbookPaths, playbookSchemas, startWithPlaybook } from '../../lib/api';
 import { LEAD_AUTONOMY_COPY } from '../../lib/copy';
 import { useApiQuery } from '../../lib/query';
 import { ActionError } from '../control/bits';
@@ -76,9 +76,43 @@ export function PlaybookHold({ run }: { run: RunDetailDto }) {
     playbookSchemas.list,
   ).data;
   const start = useTicketAction(startWithPlaybook);
+  const resume = useTicketAction(continueRun);
   const id = useId();
   const [picked, setPicked] = useState<string | null>(null);
   if (hold === null || hold === undefined) return null;
+  // ADR-0046 §7.5: a restart ended the wait; the owner's Continue starts the run's own playbook.
+  if (hold.recovered === true) {
+    return (
+      <div
+        role="status"
+        data-testid="playbook-hold-recovered"
+        className="mx-5 mb-4 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-control border border-warning/30 bg-warning-soft px-4 py-3"
+      >
+        <AlertIcon size={16} className="shrink-0 self-start text-warning" />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium text-ink">{C.holdRecoveredTitle}</p>
+          <p className="text-dim">
+            {run.playbook?.name !== undefined && run.playbook.name !== null
+              ? C.holdRecoveredText(run.playbook.name)
+              : C.holdRecoveredTextNone}
+          </p>
+        </div>
+        <Button
+          variant="primary"
+          disabled={resume.pending}
+          onClick={() => void resume.run(run.id)}
+          data-testid="playbook-hold-continue"
+        >
+          {resume.pending ? C.holdRecoveredPending : C.holdRecoveredAction}
+        </Button>
+        {resume.error ? (
+          <div className="basis-full">
+            <ActionError error={resume.error} message={C.holdRecoveredFailed} />
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   const playbooks = list?.playbooks ?? [];
   const fallbackId = run.playbook?.id ?? null;
   const chosen = picked ?? fallbackId ?? playbooks.find((p) => p.isDefault)?.id ?? '';

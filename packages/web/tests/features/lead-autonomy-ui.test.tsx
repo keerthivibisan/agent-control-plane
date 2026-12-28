@@ -224,6 +224,23 @@ describe('Run page: the hold', () => {
     expect(post?.body).toEqual({ playbookId: 'pb-2' });
   });
 
+  it('after a restart it offers Continue, not a choice, and posts to the run’s continue route', async () => {
+    const detail = { ...held(), hold: { openedAt: T, expiresAt: T_END, recovered: true as const } };
+    const s = fakeServer({
+      '/api/control/token': { token: CSRF },
+      [`${P}/playbooks`]: () => jsonResponse(200, list),
+      [`POST /api/runs/${detail.id}/continue`]: () => jsonResponse(200, { ...detail, hold: null }),
+    });
+    const { container } = renderWithApi(<PlaybookHold run={detail} />, s);
+    const box = await screen.findByTestId('playbook-hold-recovered');
+    expect(box.textContent).toContain('The app restarted while the run waited');
+    expect(box.textContent).toContain('“Standard”');
+    expect(container.querySelector('[data-testid="playbook-hold-select"]')).toBeNull();
+    fireEvent.click(screen.getByTestId('playbook-hold-continue'));
+    await waitFor(() => expect(s.calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(s.calls.find((c) => c.method === 'POST')?.path).toBe(`/api/runs/${detail.id}/continue`);
+  });
+
   it('shows nothing once the hold is closed, and nothing for a run with no hold', () => {
     const s = fakeServer({});
     const closed = renderWithApi(<PlaybookHold run={run({ hold: null })} />, s);

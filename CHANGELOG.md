@@ -18,7 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   block, gates and approval modes), skip an optional block that has not started, and send a loop
   round once more; in open it may add up to four helper, tester or final-review blocks from your
   other playbooks. A standing run waits up to 10 minutes for the lead's choice and the run page
-  offers **Start with** to end the wait. The run page and the plan approval show the playbook, who
+  offers **Start with** to end the wait; while it lasts no plan is made or approved and no skip is
+  taken (skip after the choice). If the app restarts during the wait, the run keeps waiting and
+  **Continue** starts it with its own playbook. The floor also keeps a plan gate that asks you, and
+  where a failed check goes. The run page and the plan approval show the playbook, who
   chose it and every decision and skipped block. Tools `choose_playbook`, `skip_block` and
   `repeat_loop` on Claude and Codex. Migration 0027 is additive (`project_setup.lead_autonomy`,
   `orchestration_runs.lead_autonomy` and `run_decisions`). New projects stay strict until the

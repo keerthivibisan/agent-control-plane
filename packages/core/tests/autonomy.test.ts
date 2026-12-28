@@ -107,6 +107,24 @@ describe('the floor (ADR-0046 §4.4)', () => {
     expect(floorIssues(floor, elsewhere, 'auto-edits').map((i) => i.part)).toContain('checks');
   });
 
+  it("names a Checks block whose failures go to another route than the floor's", () => {
+    const route = (r: 'owner' | 'lead') =>
+      patch(todays(), (n) => (n.type === 'checks' ? { ...n, onFailure: r } : n));
+    expect(floorIssues(route('owner'), route('lead'), 'auto-edits').map((i) => i.part)).toContain(
+      'checks',
+    );
+    expect(floorIssues(route('owner'), route('owner'), 'auto-edits')).toEqual([]);
+  });
+
+  it('names a plan gate that approves by itself where the floor asks the owner', () => {
+    const auto = (on: boolean) =>
+      patch(todays(), (n) => (n.type === 'plan-approval' ? { ...n, auto: on } : n));
+    const issues = floorIssues(auto(false), auto(true), 'auto-edits');
+    expect(issues.map((i) => i.part)).toEqual(['gate']);
+    expect(floorIssues(auto(true), auto(false), 'auto-edits')).toEqual([]);
+    expect(floorIssues(auto(true), auto(true), 'auto-edits')).toEqual([]);
+  });
+
   it('names a missing Author block', () => {
     const floor = workflowTemplateV3('bdd');
     const chosen = patch(floor, (n) => (n.type === 'author' ? null : n));

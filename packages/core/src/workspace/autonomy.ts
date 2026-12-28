@@ -11,6 +11,7 @@ import {
   type LeadAutonomy,
 } from './lead-autonomy.js';
 import type { ApprovalMode } from './workspace.js';
+import { checkBlockOf } from './graph/check-blocks.js';
 import { deriveRoles, type DerivedRole } from './graph/v3/roles.js';
 import { arrowIdFor } from './graph/v3/templates.js';
 import {
@@ -125,13 +126,16 @@ export interface FloorIssue {
 const GATE_TYPES = ['ticket', 'plan-approval', 'ticket-merge', 'owner-merge', 'done'] as const;
 const EDITING_ROLE_KEYS = ['worker', 'tester'];
 
-/** A Checks block's identity for the floor: where it runs and which checks (the command set). */
+/**
+ * A Checks block's identity for the floor: where it runs, which checks (the command set) and where
+ * a failure goes. The route is part of it: a failed check that goes to the lead where the floor
+ * sends it to the owner takes the owner's decision away.
+ */
 function checksKey(node: Extract<WorkflowNodeV3, { type: 'checks' }>): string {
-  const place = node.place ?? 'merge';
-  const select = node.select ?? { kind: 'required' as const };
+  const { place, select, onFailure } = checkBlockOf(node);
   const names =
     select.kind === 'required' ? [] : select.kind === 'ids' ? [...select.ids] : [...select.labels];
-  return `${place}|${select.kind}|${names.sort().join(',')}`;
+  return `${place}|${select.kind}|${names.sort().join(',')}|${onFailure}`;
 }
 
 function effectiveMode(node: AgentNode, projectMode: ApprovalMode): ApprovalMode {
@@ -142,7 +146,8 @@ function effectiveMode(node: AgentNode, projectMode: ApprovalMode): ApprovalMode
  * ADR-0046 §4.4: what makes `chosen` weaker than `floor`. Empty: no weaker. The caller has
  * already compared the owner's `selectableByLead` flag. Pure; compares derived roles, not ids.
  * - every role the floor requires stays a required block;
- * - every Checks block of the floor: the same command set at the same place;
+ * - every Checks block of the floor: the same command set at the same place, with the same
+ *   failure route;
  * - the Author block, when the floor has one;
  * - every gate the floor has;
  * - approval modes no looser, role by role: every editing block (helper, tester) of `chosen` is
@@ -187,6 +192,17 @@ export function floorIssues(
     if (floor.nodes.some((n) => n.type === gate) && !chosen.nodes.some((n) => n.type === gate)) {
       issues.push({ part: 'gate', message: `The playbook lacks the ${gate} gate.` });
     }
+  }
+  // The plan gate asks the owner unless it is automatic: an automatic one in the choice, where the
+  // floor asks, would approve every plan for the owner (in Full auto, at once).
+  const floorAsks = floor.nodes.some((n) => n.type === 'plan-approval' && !n.auto);
+  const chosenAuto = chosen.nodes.some((n) => n.type === 'plan-approval' && n.auto);
+  if (floorAsks && chosenAuto) {
+    issues.push({
+      part: 'gate',
+      message:
+        'The playbook approves plans by itself, and the project’s own flow asks you to approve each plan.',
+    });
   }
   issues.push(...approvalIssues(floor, chosen, projectMode));
   return issues;

@@ -112,6 +112,20 @@ describe('run audit repository (R-G)', () => {
     expect(audit.getRunSnapshot(run.id)).toBeNull();
     audit.setRunSnapshot(run.id, { maxConcurrentHelpers: 4, maxDepth: 2 });
     expect(audit.getRunSnapshot(run.id)).toEqual({ maxConcurrentHelpers: 4, maxDepth: 2 });
+    // ADR-0046 §7.5: an open or recovered hold keeps its briefs, so Continue can start the run.
+    const hold = {
+      openedAt: '2026-12-28T10:00:00.000Z',
+      recovered: true as const,
+      ticket: { leadPrompt: 'Ticket WEB-1', plannerPrompt: 'Plan it', researcherPrompt: 'Look' },
+    };
+    audit.setRunSnapshot(run.id, { maxConcurrentHelpers: 4, maxDepth: 2, hold });
+    expect(audit.getRunSnapshot(run.id)?.hold).toEqual(hold);
+    audit.setRunSnapshot(run.id, {
+      maxConcurrentHelpers: 4,
+      maxDepth: 2,
+      hold: { openedAt: hold.openedAt },
+    });
+    expect(audit.getRunSnapshot(run.id)?.hold).toEqual({ openedAt: hold.openedAt });
     audit.setRunSnapshot(run.id, null);
     expect(audit.getRunSnapshot(run.id)).toBeNull();
     expect(audit.getRunSnapshot('nope')).toBeNull();
