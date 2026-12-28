@@ -179,7 +179,7 @@ describe('the ticket page: Type proposed by the lead', () => {
     const s = proposalServer();
     renderWithApi(<TypeProposal ticket={proposed()} />, s);
     fireEvent.click(screen.getByTestId('type-proposal-change'));
-    const select = screen.getByTestId('type-proposal-select') as HTMLSelectElement;
+    const select = screen.getByTestId<HTMLSelectElement>('type-proposal-select');
     expect([...select.options].map((o) => o.value)).toEqual(['feature', 'bug', 'chore', 'harness']);
     expect(select.value).toBe('bug');
     fireEvent.change(select, { target: { value: 'chore' } });
