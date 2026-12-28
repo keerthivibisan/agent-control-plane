@@ -86,7 +86,8 @@ choices, so a skipped Approvals or Team step never reaches them. The Lead step
 uses the existing lead API; autonomy and required blocks go through the `LeadModesClient`
 interface (`wizard/lead-modes.tsx`) and show "Coming with the lead modes" until a server provides
 one; a project the wizard makes is saved as `guided` with the change reviewer required right after
-it is made (the step's edits overwrite that). The wizard's progress is not stored.
+it is made (the step's edits overwrite that). A refused save is kept and shown on the Lead step;
+Next and Skip there save again (a second Skip leaves). The wizard's progress is not stored.
 
 **Where this project runs** (`features/project-setup/ProjectVmCard.tsx`, ADR-0043, proposed). A card
 on Settings: agents run on this computer, or in the project's VM. Create VM (memory 512 to 32,768

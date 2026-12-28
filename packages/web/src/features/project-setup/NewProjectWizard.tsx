@@ -8,6 +8,7 @@ import { CheckIcon } from '../../components/icons';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import {
+  type ApiError,
   isProjectSetupPath,
   paths,
   projectSetupPaths,
@@ -50,7 +51,7 @@ import {
   type SetupErrors,
 } from './setup-form';
 import { SourceDone, SourceStep, useSourceStep, type SourceMode } from './SourceStep';
-import { useLeadStep } from './wizard/LeadStep';
+import { toApiError, useLeadStep } from './wizard/LeadStep';
 import { NEW_PROJECT_LEAD_MODES, useLeadModes } from './wizard/lead-modes';
 import { usePlaybooksStep } from './wizard/PlaybooksStep';
 import { TeamRoles } from './wizard/TeamRoles';
@@ -187,6 +188,11 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
   const [savedTeam, setSavedTeam] = useState<Team>(emptyTeam);
   /** A new project's lead modes were saved at creation; else the Lead step saves them. */
   const [leadDefaultsSaved, setLeadDefaultsSaved] = useState(false);
+  /** Why the save at creation was refused (kept, never dropped); the Lead step shows it. */
+  const [leadDefaultsError, setLeadDefaultsError] = useState<ApiError | null>(null);
+  /** The Skip on the Lead step already tried the save again. */
+  const [leadSkipTried, setLeadSkipTried] = useState(false);
+  const [leadDefaultsPending, setLeadDefaultsPending] = useState(false);
   const [errors, setErrors] = useState<SetupErrors>({});
   /** ADR-0025: the owner's branching strategy, if they open that section; saved with the team. */
   const [branchingEdit, setBranchingEdit] = useState<BranchingDraft | null>(null);
@@ -197,16 +203,27 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
     setCreatedFresh(source.draft.mode === 'new');
     setStep(1);
     // ADR-0046 §13: a project the wizard makes gets the guided defaults when it is made, not when
-    // the owner reaches the Lead step, so skipping that step (or leaving) keeps them. A refusal
-    // leaves `leadDefaultsSaved` false, and the Lead step saves them on its Next and shows why
-    // when that fails too.
-    if (leadModes.available) {
-      leadModes
-        .save(p.id, NEW_PROJECT_LEAD_MODES)
-        .then(() => setLeadDefaultsSaved(true))
-        .catch(() => undefined);
-    }
+    // the owner reaches the Lead step, so skipping that step (or leaving) keeps them. A refusal is
+    // kept in `leadDefaultsError`: the Lead step shows it, and its Next and Skip save them again.
+    void saveLeadDefaults(p.id);
   });
+
+  /** Saves a new project's lead modes; a refusal is kept in state. True once they are saved. */
+  async function saveLeadDefaults(projectId: string): Promise<boolean> {
+    if (!leadModes.available) return true;
+    setLeadDefaultsPending(true);
+    try {
+      await leadModes.save(projectId, NEW_PROJECT_LEAD_MODES);
+      setLeadDefaultsSaved(true);
+      setLeadDefaultsError(null);
+      return true;
+    } catch (e) {
+      setLeadDefaultsError(toApiError(e));
+      return false;
+    } finally {
+      setLeadDefaultsPending(false);
+    }
+  }
 
   const id = projectId ?? created?.id ?? null;
   const project = useApiQuery(reopen ? paths.project(projectId) : null, schemas.project);
@@ -256,11 +273,13 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
     projectId: id,
     isNew: !reopen,
     needsDefaults: !reopen && !leadDefaultsSaved,
+    defaultsError: leadDefaultsError,
   });
 
   const key = keys[step] ?? 'source';
   const last = step === keys.length - 1;
-  const pending = source.pending || save.pending || playbooks.pending || lead.pending;
+  const pending =
+    source.pending || save.pending || playbooks.pending || lead.pending || leadDefaultsPending;
 
   /** One step's setup change: the saved values, this step's edits, and what only it sends. */
   const saveStep = async (
@@ -297,6 +316,17 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
   /** Skip: nothing is saved, and what was typed on this step is dropped (back to what is saved). */
   const skipStep = () => {
     switch (key) {
+      case 'lead':
+        // A new project that is still strict because the save at creation was refused: try once
+        // more. If that fails the owner sees why; a second Skip then leaves knowingly.
+        if (leadModes.available && !reopen && id !== null && !leadDefaultsSaved && !leadSkipTried) {
+          setLeadSkipTried(true);
+          void saveLeadDefaults(id).then((ok) => {
+            if (ok) advance();
+          });
+          return;
+        }
+        break;
       case 'agents':
         setTeam(savedTeam);
         setProvider(null);

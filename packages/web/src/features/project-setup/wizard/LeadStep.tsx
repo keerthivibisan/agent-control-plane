@@ -26,7 +26,7 @@ import {
 
 const C = SETUP_WIZARD_COPY.lead;
 
-function toApiError(e: unknown): ApiError {
+export function toApiError(e: unknown): ApiError {
   if (e instanceof ApiError) return e;
   return new ApiError({
     kind: 'parse',
@@ -48,11 +48,14 @@ export function useLeadStep({
   projectId,
   isNew,
   needsDefaults,
+  defaultsError,
 }: {
   projectId: string | null;
   isNew: boolean;
   /** A new project whose lead modes were not saved at creation: this step saves them. */
   needsDefaults: boolean;
+  /** Why the save at creation was refused, until a later save works: shown with the step. */
+  defaultsError: ApiError | null;
 }): {
   view: ReactNode;
   run: () => Promise<boolean>;
@@ -67,7 +70,7 @@ export function useLeadStep({
   const [wantOn, setWantOn] = useState<boolean | null>(null);
   const [settings, setSettings] = useState<LeadModesSettings>(NEW_PROJECT_LEAD_MODES);
   const [touched, setTouched] = useState(false);
-  const [error, setError] = useState<{ message: string; error: ApiError } | null>(null);
+  const [stepError, setError] = useState<{ message: string; error: ApiError } | null>(null);
   const [pending, setPending] = useState(false);
 
   // A reopened wizard shows what the project has; a new project starts at the wizard's defaults.
@@ -85,6 +88,8 @@ export function useLeadStep({
     };
   }, [modes, projectId, isNew]);
 
+  const error =
+    stepError ?? (defaultsError === null ? null : { message: C.failed, error: defaultsError });
   const enabled = lead.data?.enabled ?? false;
   const on = wantOn ?? enabled;
   const unavailable = lead.data === undefined && isLeadUnavailable(lead.error);

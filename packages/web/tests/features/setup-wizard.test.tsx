@@ -442,6 +442,59 @@ describe('setup wizard: a new project gets the guided lead modes when it is made
     expect(refused).toHaveBeenCalledTimes(2);
   });
 
+  it('shows a refused save at creation on the Lead step, and Skip there tries again', async () => {
+    const s = server();
+    const modes = fakeModes();
+    const save = vi.spyOn(modes.client, 'save').mockRejectedValue(new Error('refused'));
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <NewProjectWizard />
+      </LeadModesProvider>,
+      s,
+    );
+    await addFolder();
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    const leadStep = await step('lead');
+    expect((await within(leadStep).findByTestId('wizard-lead-error')).textContent).toContain(
+      'The lead settings could not be saved.',
+    );
+    // Skip tries again; still refused, so the owner stays and sees why.
+    skip();
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(window.location.hash).not.toBe(`#/p/${PROJECT_ID}/board`);
+    expect(within(await step('lead')).queryByTestId('wizard-lead-error')).not.toBeNull();
+    // The second Skip leaves, knowing.
+    skip();
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('Skip on the Lead step saves them when the save at creation was refused once', async () => {
+    const s = server();
+    const modes = fakeModes();
+    const save = vi.spyOn(modes.client, 'save').mockRejectedValueOnce(new Error('refused'));
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <NewProjectWizard />
+      </LeadModesProvider>,
+      s,
+    );
+    await addFolder();
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    await step('lead');
+    skip();
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
   it('a reopened wizard saves nothing for the lead modes unless they are edited', async () => {
     const s = server();
     const modes = fakeModes({ autonomy: 'strict', required: [] });
