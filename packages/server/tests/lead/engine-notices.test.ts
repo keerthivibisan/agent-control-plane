@@ -92,7 +92,7 @@ describe('lead engine notices', () => {
     expect(header).toBeGreaterThan(0);
     const after = lines.slice(header + 1);
     expect(after.length).toBe(8);
-    for (const line of after) expect(line.startsWith('> ')).toBe(true);
+    for (const line of after) expect(line.startsWith('| ')).toBe(true);
     expect(lines.filter((l) => /^\[\d+\]/.test(l))).toEqual([
       '[1] from Helper (agentId a1), data:',
     ]);
