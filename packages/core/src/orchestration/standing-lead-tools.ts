@@ -50,6 +50,7 @@ export const STANDING_LEAD_TICKET_TOOL_NAMES = [
   'choose_playbook',
   'skip_block',
   'repeat_loop',
+  'classify_ticket',
 ] as const satisfies readonly LeadToolName[];
 export type StandingLeadTicketToolName = (typeof STANDING_LEAD_TICKET_TOOL_NAMES)[number];
 
@@ -62,7 +63,7 @@ export type StandingLeadToolName = (typeof STANDING_LEAD_TOOL_NAMES)[number];
 
 /**
  * ADR-0046 §6, §16: the standing lead's tools in a project of this autonomy mode. Strict offers
- * none of `choose_playbook`, `skip_block` and `repeat_loop`; guided and open offer all three
+ * none of `choose_playbook`, `skip_block`, `repeat_loop` and `classify_ticket`; guided and open offer all three
  * (`choose_playbook` works only while a hold is open, and `addBlocks` only in open). Both
  * adapters use this one function, so they cannot disagree.
  */
@@ -73,7 +74,12 @@ export function standingLeadToolsFor(
   return STANDING_LEAD_TOOL_NAMES.filter((name) => !isAutonomyToolName(name));
 }
 
-const AUTONOMY_NAMES: readonly string[] = ['choose_playbook', 'skip_block', 'repeat_loop'];
+const AUTONOMY_NAMES: readonly string[] = [
+  'choose_playbook',
+  'skip_block',
+  'repeat_loop',
+  'classify_ticket',
+];
 export function isAutonomyToolName(name: string): boolean {
   return AUTONOMY_NAMES.includes(name);
 }
@@ -124,6 +130,7 @@ export const StandingLeadToolInputs = {
   choose_playbook: LeadToolInputs.choose_playbook.extend({ runId: RunIdSchema }),
   skip_block: LeadToolInputs.skip_block.extend({ runId: RunIdSchema }),
   repeat_loop: LeadToolInputs.repeat_loop.extend({ runId: RunIdSchema }),
+  classify_ticket: LeadToolInputs.classify_ticket.extend({ runId: RunIdSchema }),
   ask_owner: StandingAskOwnerInputSchema,
   yield_lead: YieldLeadInputSchema,
 } as const satisfies Record<StandingLeadToolName, z.ZodType>;

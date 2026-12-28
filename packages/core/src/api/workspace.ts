@@ -197,7 +197,12 @@ export type StartTicketRequest = z.infer<typeof StartTicketRequestSchema>;
 export const CreateTicketRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(20_000).default(''),
-  type: TicketTypeSchema.default('feature'),
+  /**
+   * ADR-0046 §6.4: absent means the owner left the type open ("Let the lead decide"): the server
+   * stores `feature` and marks the type's source `default`. A given type is the owner's. There is
+   * no default value here, so the two cases stay apart.
+   */
+  type: TicketTypeSchema.optional(),
   priority: TicketPrioritySchema.default('medium'),
   labels: z.array(TicketLabelSchema).max(10).default([]),
   /** RL-H: the ticket's own run options; absent (or an absent field) follows the project. */

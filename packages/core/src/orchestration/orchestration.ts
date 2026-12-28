@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { WorkflowNodeIdSchema } from '../workspace/node-id.js';
 import { DecisionReasonSchema } from '../workspace/lead-autonomy.js';
+import { TicketTypeSchema } from '../workspace/ticket-type.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
 import {
   GitDiffToolInputSchema,
@@ -477,6 +478,18 @@ export const LeadToolInputs = {
     reason: DecisionReasonSchema,
   }),
   /**
+   * ADR-0046 §6.4: the standing lead proposes the ticket's type while the run waits for its choice
+   * of playbook, and only when the owner left the type open ("Let the lead decide"). `ticket` is
+   * the run's ticket key (or id); the control plane checks it is the run's own ticket. The type
+   * never changes the run's floor playbook (§4.4); the owner keeps or changes it. Offered to the
+   * standing lead only, in guided and open projects.
+   */
+  classify_ticket: z.object({
+    ticket: z.string().trim().min(1).max(64),
+    type: TicketTypeSchema,
+    reason: DecisionReasonSchema,
+  }),
+  /**
    * ADR-0038 §5 (FR-5): the run's workflow in words (every agent and every arrow as a sentence),
    * read-only; the same text as the lead's "Your workflow" brief section.
    */
@@ -595,6 +608,7 @@ export const CONTROL_TOOL_LABELS: Readonly<Record<LeadToolName, string>> = Objec
   choose_playbook: "Chose the run's playbook",
   skip_block: 'Skipped a block',
   repeat_loop: 'Repeated a loop',
+  classify_ticket: "Proposed the ticket's type",
   view_workflow: 'Read the workflow',
   code_map: 'Looked up the code map',
   git_status: 'Looked at the changed files',
