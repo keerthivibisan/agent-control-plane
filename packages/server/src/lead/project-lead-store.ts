@@ -68,6 +68,11 @@ export interface ProjectLeadStoreDeps {
   onSwitch?: () => void;
   /** The server-internal dispatch flag: an answer records an event and wakes only when it is on. */
   dispatch?: () => boolean;
+  /**
+   * Called after the owner switched the lead off (the switch is already stored): the turns that
+   * are running for the project stop at once (ADR-0044 step 6 fix).
+   */
+  onSwitchedOff?: (projectId: string) => void;
   /** Called after an event was recorded for the lead, or the owner continued it (wakes the loop). */
   onRecorded?: () => void;
   /**
@@ -192,6 +197,8 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
       const lead = repos.leads.setEnabled(projectId, enabled);
       // Ids and a flag only: no text of the lead's goes to the log.
       deps.logger.log('info', 'project lead switched', { projectId, enabled });
+      // Stored first: from here `yield_lead` and the other tools see the lead as off.
+      if (!enabled) deps.onSwitchedOff?.(projectId);
       deps.onSwitch?.();
       return build(projectId, lead);
     },

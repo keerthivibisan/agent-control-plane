@@ -27,6 +27,9 @@ import {
 import { LEAD_COLUMNS, toLeadRecord, type ProjectLeadDbRow } from './leads.js';
 import type { ProjectLeadNotesRepository } from './notes.js';
 
+/** The interrupt reason when the owner switched the lead off (`LeadTurnEndReason` `lead-off`). */
+export const LEAD_OFF_REASON = 'lead-off';
+
 /** One short session of the lead, serving the events of one run (ADR-0044 §3). */
 export interface ProjectLeadTurnRecord {
   id: string;
@@ -212,6 +215,13 @@ export function createProjectLeadTurnsRepository(
     ),
   );
   // A claimed event goes back to the queue, or is blocked after its last try.
+  // The owner switching the lead off is not the events' fault: the try it took is given back.
+  const refundTry = lazy(() =>
+    c.prepare(
+      `UPDATE project_lead_events SET attempts = MAX(attempts - 1, 0), updated_at = ?
+       WHERE turn_id = ? AND state = 'claimed'`,
+    ),
+  );
   const release = lazy(() =>
     c.prepare(
       `UPDATE project_lead_events
@@ -347,6 +357,7 @@ export function createProjectLeadTurnsRepository(
     const turn = get(turnId);
     if (turn === undefined) return undefined;
     if (turn.state === 'yielded' || turn.state === 'interrupted') return turn;
+    if (reason === LEAD_OFF_REASON) refundTry().run(ctx.now().toISOString(), turnId);
     endTurn(turn, 'interrupted', reason);
     return need(turnId);
   });

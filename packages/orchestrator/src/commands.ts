@@ -649,6 +649,32 @@ export function agentEvent(
 }
 
 /** P-D: the Latest line of a helper whose rework turn could not continue its saved session. */
+/** What the run page says of a lead that the project's standing lead serves (ADR-0044 §6). */
+export const SERVED_BY_PROJECT_LEAD_ACTIVITY = 'Served by the project lead';
+
+/**
+ * ADR-0044 §6: a run made for the project's standing lead has no lead session of its own. Its
+ * lead row is the standing lead's identity for this run, so it must not stay `STARTING`, which
+ * reads as a lead that never started. It moves to `RUNNING` and says who serves it. No session is
+ * recorded and no effect is made; a lead that already left `STARTING` is left alone.
+ */
+export function serveLeadByProjectLead(
+  state: RunState,
+  agentRunId: string,
+  ctx: EngineContext,
+): EngineResult {
+  return applyCommand(state, ctx, (d) => {
+    const agent = d.agent(agentRunId);
+    if (agent === undefined || agent.kind !== 'lead') {
+      return refusal('unknown-agent', 'Unknown lead.');
+    }
+    if (agent.status !== 'STARTING') return done;
+    d.setAgentStatus(agent, 'RUNNING');
+    agent.latestActivity = SERVED_BY_PROJECT_LEAD_ACTIVITY;
+    return done;
+  });
+}
+
 export const REWORK_NEW_SESSION_ACTIVITY =
   'Started a new session: its earlier conversation could not be continued';
 

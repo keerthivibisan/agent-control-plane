@@ -15,6 +15,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MIGRATIONS_DIR,
+  LEAD_OFF_REASON,
   createProjectLeadRepositories,
   createRepositories,
   loadMigrations,
@@ -755,6 +756,22 @@ describe('a turn that does not yield', () => {
     expect(repos.turns.interrupt(retry.turn.id, 'a late exit')?.state).toBe('yielded');
     expect(repos.turns.interrupt('no-such-turn', 'x')).toBeUndefined();
     expect(code(() => repos.turns.interrupt(retry.turn.id, ''))).toBe('invalid_input');
+  });
+
+  it('gives the try back when the owner switched the lead off, so a batch is never blocked by it', () => {
+    const { repos, leadId, work } = started();
+    const [event] = recordEvents(repos, leadId, work, 1);
+    for (let i = 0; i < 4; i++) {
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error(`no claim ${i}`);
+      repos.turns.markRunning(claim.turn.id);
+      repos.turns.interrupt(claim.turn.id, LEAD_OFF_REASON);
+    }
+    expect(repos.events.list(leadId)[0]).toMatchObject({
+      id: event!.id,
+      state: 'queued',
+      attempts: 0,
+    });
   });
 
   it('blocks an event after its third try, until the owner continues', () => {
