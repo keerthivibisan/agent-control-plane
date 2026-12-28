@@ -116,7 +116,9 @@ describe('the requirement field of an agent block', () => {
     fireEvent.click(toggle());
     fireEvent.click(screen.getByTestId('save-workflow'));
     await waitFor(() =>
-      expect('requirement' in (savedGraph(s).nodes.find((n) => n.id === 'helpers') ?? {})).toBe(false),
+      expect('requirement' in (savedGraph(s).nodes.find((n) => n.id === 'helpers') ?? {})).toBe(
+        false,
+      ),
     );
   });
 });
