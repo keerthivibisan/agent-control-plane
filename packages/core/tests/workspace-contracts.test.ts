@@ -140,6 +140,7 @@ describe('tickets, plans and requests (ADR-0016)', () => {
         title: 'Dark mode',
         description: '',
         type: 'feature',
+        typeSource: 'owner',
         priority: 'high',
         labels: ['ui'],
         status: 'ACTIVE',
@@ -165,7 +166,6 @@ describe('tickets, plans and requests (ADR-0016)', () => {
   });
   it('fills ticket request defaults and requires a comment to request plan changes', () => {
     expect(CreateTicketRequestSchema.parse({ title: 'Fix login' })).toMatchObject({
-      type: 'feature',
       priority: 'medium',
       labels: [],
       description: '',

@@ -15,6 +15,7 @@ describe('tickets repository (P4-B)', () => {
       title: 'Dark mode',
       description: '',
       type: 'feature',
+      typeSource: 'owner',
       priority: 'medium',
       labels: [],
       status: 'BACKLOG',
