@@ -160,6 +160,11 @@ allowed them.
   (GitHub flow, Git flow or custom) with a preview, local branches, and Push & open PR, Merge pull
   request and Delete branch. Conflict recovery can delegate push/PR delivery under explicit project
   policy; defaults remain manual. The app never reads or stores a token.
+- **Lead** (off by default; only for a project that runs in a VM): one long-lived lead that works
+  the project's tickets one at a time and keeps a few short notes between them. On the project's
+  **Lead** page you switch it on, answer its questions, read, edit and delete its notes, and see
+  its turns and the tokens each used. Tickets already running keep their own lead. Tested with
+  fake agents only; no real run yet. See [START.md](START.md#optional-a-project-lead).
 - Attachments on tickets (up to 10 MB each); agents get read-only copies, never committed.
 - **Remove from ACP** (Settings, after you type the project's name): deletes the project's
   tickets, runs and the app's own copies of it. The folder, its git repository and every branch,
@@ -265,6 +270,7 @@ automatically on start; back up your data folder before an upgrade). What works 
 - GitHub (create or connect a repository, push, open and merge pull requests) and branching
   strategies;
 - owner-triggered conflict recovery, optional automatic recovery and explicit verification/delivery policies;
+- the opt-in project lead for VM projects (tested with fake agents; ADR-0044);
 - the demo mode.
 
 It is tested by thousands of unit and integration tests, a browser end-to-end suite and an

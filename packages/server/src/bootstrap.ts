@@ -14,6 +14,7 @@ import {
   createCodeMapRepositories,
   createOrchestrationRepositories,
   createProjectLeadRepositories,
+  createRedesignRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -24,6 +25,7 @@ import { createApp } from './app.js';
 import { createCheckService } from './board/checks.js';
 import { createProjectHarness } from './board/harness.js';
 import { createBoardService } from './board/service.js';
+import { createLeadFlowIssues } from './lead/flow-issues.js';
 import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
@@ -39,6 +41,7 @@ import { createNotifier } from './notifier.js';
 import { createPipeline } from './pipeline/ingest.js';
 import { createScheduler } from './scheduler.js';
 import { createServices } from './services/index.js';
+import { createTurnUsage } from './lead/turn-usage.js';
 import { managedAgentEnv } from './control/env.js';
 import {
   createControlService,
@@ -117,9 +120,10 @@ export interface StartOptions {
    */
   codeHost?: { cli?: CliRunner; ghCommand?: string };
   /**
-   * ADR-0044 §8 step 4: the dispatch switch of the standing project lead. A server-internal flag,
-   * off by default, and not an environment variable, a setting or an owner action: only code that
-   * composes the server can turn it on (step 6 does, for owners). Off, no lead event is recorded,
+   * ADR-0044 §8 steps 4 and 6: the dispatch switch of the standing project lead. A server-internal
+   * flag, not an environment variable, a setting or an owner action. Default: on for a live
+   * server, off in demo mode; tests pass it explicitly. On, nothing changes for a project until
+   * its owner switches that project's lead on (VM projects only); off, no lead event is recorded,
    * no lead turn starts and every run keeps its own lead, exactly as before.
    */
   leadDispatch?: boolean;
@@ -356,16 +360,27 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // ADR-0044 §8 step 3: every managed session of the machine, a run's agents and the assistant's
   // chats, takes a slot here. One slot is held back while any project has its lead on.
   const projectLeadRepos = createProjectLeadRepositories(db, { now });
-  const leadDispatch = options.leadDispatch === true;
+  // ADR-0044 §8 step 6: on for a live server, off in demo mode, and explicit in tests. On, it
+  // still does nothing for a project until its owner switches that project's lead on, which the
+  // store allows for a VM project only; hosts and projects not opted in behave as before.
+  const leadDispatch = options.leadDispatch ?? config.mode !== 'demo';
   const orchestrationRepos = createOrchestrationRepositories(db);
   // The wake loop is made below (it needs the control service); events poke it through this.
   const wakeLead = { current: (): Promise<void> => Promise.resolve() };
   // An accepted `yield_lead` tells the loop, which is made after the control service.
   const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
+  const redesignRepos = createRedesignRepositories(db, { now });
+  const leadFlowIssues = createLeadFlowIssues({
+    workflow: redesignRepos.workflow,
+    setup: workspaceRepos.projectSetup,
+    logger,
+  });
   const standingLead = leadDispatch
     ? createStandingLead({
         repos: projectLeadRepos,
         modeOf: (runId) => orchestrationRepos.runs.getLeadMode(runId),
+        vmOf: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+        flowIssuesOf: (projectId) => leadFlowIssues(projectId),
         dispatch: () => leadDispatch,
         onRecorded: () => void wakeLead.current(),
         logger,
@@ -546,6 +561,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
     logger,
     ...(options.board?.legacyTicketRuns === true && { legacyTicketRuns: true }),
+    ...(standingLead !== undefined && { standingLead }),
   });
   Object.assign(workspaceHooks, board.controlHooks());
   const workflow = createWorkflowService({
@@ -564,6 +580,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
           repos: projectLeadRepos,
           dispatch: () => leadDispatch,
           onRecorded: () => void wakeLead.current(),
+          workingTicketOf: (projectId) => board.standingTicketOf(projectId),
+          usageOf: createTurnUsage({ sessions: repos.sessions, queries }),
           // The reserved slot appears or goes with the switch.
           onSwitch: () => {
             sessions.poke();

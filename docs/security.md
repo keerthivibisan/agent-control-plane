@@ -752,9 +752,10 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
 
-### The standing project lead's turns (ADR-0044 step 4) [implemented behind a flag, off]
+### The standing project lead's turns (ADR-0044 steps 4 to 6) [implemented; off until the owner opts in]
 
-Behind a server-internal flag (`leadDispatch`) that no owner action can set, a standing lead's
+Behind a server-internal flag (`leadDispatch`; on for a live server, off in demo mode, and never
+settable by an owner action or an agent), and only for a project whose owner switched its lead on, a standing lead's
 turn is one fresh session in the project's VM: read-only (every permission request is denied),
 with only the standing lead's tools (the tool bridge, below), in a read checkout of the project, never on
 the host (a project without a VM is refused). It takes the scheduler's reserved slot, is limited
@@ -774,13 +775,31 @@ model only through the adapters' in-process tool servers; the gate allows no oth
 The notes, questions and answers they store are the owner-visible text of ADR-0044 §2, with its
 caps; logs carry ids, tool names, refusal codes and counts only.
 
-### The standing project lead's notes and questions (ADR-0044, accepted) [stored state only]
+**The owner's page and opt-in (ADR-0044 step 6).** The only thing that starts a lead is the owner's
+switch on the project's Lead page (`PUT .../lead/settings`, CSRF), refused for a project without a
+VM and for a workflow the lead does not support; the page does not offer it there either. A host
+project, a project without a VM and a project whose lead is off run exactly as before. A lead is
+served only while its project has a VM and a supported workflow; a lead that is on but lost either
+gets no run, and a ticket started then gets a lead of its own. Migration 0025 switches every lead
+off once, so none that was switched on before the page existed goes live on upgrade. With the
+lead on, a second ticket cannot start while another ticket's run follows it (`409 lead_busy`; a cancelled ticket's run counts until its stop is confirmed, and the check is made
+again right before the run is made),
+which removes a class of races between turns and branches; it does not change who may merge or
+publish: the lead still never creates, switches, commits to, resets or pushes a branch, and only the
+owner's click merges a ticket branch or publishes. The owner's Continue (`POST .../lead/continue`,
+CSRF) is the only way a lead works again after a restart. A turn records its provider session id
+(migration 0025) so the page can show the tokens it used; that id is not conversation content and
+is not logged. The view shows an unknown usage as unavailable, never as 0. Tested with fake agents
+and a fake VM runtime; no real lead has run yet.
+
+### The standing project lead's notes and questions (ADR-0044, accepted) [implemented]
 
 Accepted by the owner on 2026-12-24. This is a narrow exception to "no conversation content stored" (ADR-0009),
-and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. In
-this version the app **stores and shows** it; no lead session starts and nothing writes a note or
-a question except the owner's own edit and delete. Switching the lead on stores a flag and
-changes no run (`dispatch` is `disabled` in every answer).
+and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. The
+app stores and shows it on the project's Lead page. A note or a question is written by the owner's
+own edit, or by a lead's turn through `yield_lead` and `ask_owner` (the turns section above), and
+only for a project whose owner switched its lead on. Where dispatch is off the switch changes no
+run (`dispatch` in the answer says which).
 
 - **What is stored.** Three kinds of short text, all shown to the owner, who can edit a note and
   delete a note or a question:

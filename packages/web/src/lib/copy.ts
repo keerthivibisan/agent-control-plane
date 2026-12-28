@@ -2170,6 +2170,7 @@ export const SHELL_COPY = {
     pages: {
       board: 'Board',
       workflow: 'Workflow',
+      lead: 'Lead',
       skills: 'Skills & Agents',
       harness: 'Harness',
       'code-map': 'Code map',
@@ -5299,4 +5300,151 @@ export const ASSISTANT_COPY = {
       failed: 'Failed',
     } satisfies Record<AssistantProposalState, string>,
   },
+} as const;
+
+// --- The project lead (ADR-0044, proposed; step 6) -----------------------------------------------
+
+export const LEAD_COPY = {
+  title: 'Project lead',
+  description:
+    'One lead that works this project’s tickets, one at a time, and remembers what it learned.',
+  tip: 'With the lead on, new ticket runs follow one long-lived lead instead of a lead of their own. It works inside the project’s VM, keeps a few short notes between tickets that you can read, edit and delete, and asks you when it needs a decision. Runs that already started keep the lead they began with.',
+  unavailable:
+    'This server has no project lead. It is part of the app from version 0.6.0, and it is not in demo mode.',
+  /** Said when the server does not start leads: the switch would only store a setting. */
+  dispatchOff:
+    'This server does not start project leads, so switching the lead on here only stores the setting. Nothing runs.',
+  optIn: {
+    title: 'Use a project lead',
+    description: 'Off by default. It works only for projects that run in a VM.',
+    on: 'On',
+    off: 'Off',
+    switchOn: 'Switch on',
+    switchOff: 'Switch off',
+    switching: 'Saving…',
+    /** Plain words for what changes, and what does not. */
+    whatChanges:
+      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works one ticket at a time: starting another is refused until the first run is over.',
+    notWorking:
+      'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
+    needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',
+    settings: 'the project’s Settings',
+    workflow: 'The lead does not support this project’s workflow yet:',
+    failed: 'The setting was not saved.',
+  },
+  state: {
+    label: 'Right now',
+    words: {
+      idle: 'Idle',
+      ready: 'Starting a turn',
+      running: 'Working',
+      yielding: 'Finishing a turn',
+      interrupted: 'Stopped',
+    },
+    working: 'Working on ticket',
+    noTicket: 'No ticket yet',
+    queued: (n: number) =>
+      n === 1 ? '1 update waits for the lead' : `${n} updates wait for the lead`,
+    nothingQueued: 'Nothing waits for the lead',
+  },
+  continue: {
+    restart:
+      'The app restarted while the lead was working, so its turn was stopped. It waits for you before it works again.',
+    blocked: (n: number) =>
+      n === 1
+        ? 'One update failed three times and waits for you.'
+        : `${n} updates failed three times and wait for you.`,
+    button: 'Continue',
+    retry: 'Try again',
+    working: 'Continuing…',
+    failed: 'The lead could not continue.',
+    off: 'The lead is off. Switch it on first.',
+  },
+  questions: {
+    title: 'Questions for you',
+    description: 'What the lead needs you to decide. Your answer goes back to the lead at once.',
+    empty: 'No open questions.',
+    ticket: 'Open the ticket',
+    asked: 'Asked',
+    answerLabel: 'Your answer',
+    send: 'Send answer',
+    sending: 'Sending…',
+    dismiss: 'Dismiss',
+    dismissQuestion: 'Dismiss this question without answering it?',
+    dismissing: 'Dismissing…',
+    keep: 'Keep',
+    failed: 'The answer was not sent.',
+    closed: 'This question was already answered or dismissed.',
+    tooLong: (max: number) => `Keep the answer under ${max} characters.`,
+    blank: 'Write an answer first.',
+  },
+  notes: {
+    title: 'What the lead remembers',
+    description:
+      'Short notes the lead keeps between tickets. You can change or delete any of them.',
+    empty: 'The lead has no notes yet.',
+    by: { lead: 'Written by the lead', owner: 'Edited by you' },
+    edit: 'Edit',
+    save: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    delete: 'Delete',
+    deleteQuestion: 'Delete this note? The lead will not remember it.',
+    confirmDelete: 'Delete note',
+    deleting: 'Deleting…',
+    keep: 'Keep',
+    editLabel: 'Note text',
+    updated: 'Changed',
+    failed: 'The note was not changed.',
+    full: 'The notes would be over their size limit. Shorten them first.',
+    used: (bytes: number, max: number) =>
+      `${bytes.toLocaleString('en-US')} of ${max.toLocaleString('en-US')} bytes used`,
+    tooLong: (max: number) => `Keep a note under ${max} characters.`,
+    blank: 'A note cannot be empty.',
+  },
+  turns: {
+    title: 'Turns',
+    description:
+      'Each time the lead wakes up it works one short turn. The newest turns are listed first.',
+    empty: 'The lead has not had a turn yet.',
+    label: 'The lead’s turns',
+    turn: 'Turn',
+    state: 'State',
+    started: 'Started',
+    tokens: 'Tokens used',
+    reason: 'Why it stopped',
+    words: {
+      ready: 'Starting',
+      running: 'Working',
+      yielding: 'Finishing',
+      yielded: 'Done',
+      interrupted: 'Stopped',
+    },
+    unavailable: 'Not available',
+    usageNote:
+      'Tokens are those observed in the turn’s own session. “Not available” means none were recorded: it does not mean zero.',
+    categories: {
+      input: 'In',
+      output: 'Out',
+      cacheCreation: 'Cache write',
+      cacheRead: 'Cache read',
+    },
+    notReported: 'n/a',
+    reasons: {
+      restart: 'The app restarted',
+      timeout: 'It took too long',
+      stopped: 'It was stopped',
+      cancelled: 'It was cancelled',
+      'ended-without-yield': 'The session ended without finishing its turn',
+      'launch-refused': 'The session could not start',
+      'project-removed': 'The project was removed',
+    } as Record<string, string>,
+  },
+  conflicts: {
+    lead_needs_vm:
+      'The project lead works inside the project’s VM. Create the VM first, in Settings.',
+    lead_off: 'The lead is off. Switch it on first.',
+    question_closed: 'This question was already answered or dismissed.',
+    lead_notes_full: 'The notes would be over their size limit. Shorten them first.',
+  } as Record<string, string>,
 } as const;

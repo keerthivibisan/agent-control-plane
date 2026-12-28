@@ -71,6 +71,8 @@ async function boot(options: {
   ref.current = createStandingLead({
     repos: lead,
     modeOf: (runId) => orch.runs.getLeadMode(runId),
+    vmOf: () => true,
+    flowIssuesOf: () => [],
     dispatch: () => flag.on,
     logger: log.logger,
   });
@@ -267,6 +269,42 @@ describe('a standing-lead turn through the control service', () => {
     expect(b.control.peek(b.runId)?.agents.find((a) => a.id === leadId)?.status).toBe(
       before?.agents.find((a) => a.id === leadId)?.status,
     );
+    agent.finish('success');
+    await b.loop.close();
+  });
+
+  it('notes the turn’s own provider session when it starts, for the owner’s usage view', async () => {
+    const b = await turnSetup();
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    const turn = b.lead.turns.latest(b.record.id);
+    expect(turn).toMatchObject({ provider: null, providerSessionId: null });
+    agent.started('sess-turn-1');
+    await b.settle();
+    expect(b.lead.turns.get(turn?.id ?? '')).toMatchObject({
+      provider: 'claude-code',
+      providerSessionId: 'sess-turn-1',
+    });
+    agent.finish('success');
+    await b.loop.close();
+  });
+
+  it('keeps a turn running when its session cannot be noted, and counts it', async () => {
+    const b = await turnSetup();
+    await b.loop.wake();
+    const agent = await nextLeadAgent(b, 1);
+    const turn = b.lead.turns.latest(b.record.id);
+    const noting = vi.spyOn(b.lead.turns, 'recordSession').mockImplementation(() => {
+      throw new Error('the database is busy');
+    });
+    try {
+      agent.started('sess-turn-2');
+      await b.settle();
+    } finally {
+      noting.mockRestore();
+    }
+    expect(b.lead.turns.get(turn?.id ?? '')).toMatchObject({ state: 'running' });
+    expect(b.control.counters().diagnostics['lead-turn-session-not-noted']).toBe(1);
     agent.finish('success');
     await b.loop.close();
   });

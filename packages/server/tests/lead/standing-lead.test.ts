@@ -137,12 +137,21 @@ describe('milestonesOf', () => {
   });
 });
 
-function standingOver(s: ReturnType<typeof engineSetup>, options: { dispatch?: boolean } = {}) {
+function standingOver(
+  s: ReturnType<typeof engineSetup>,
+  options: {
+    dispatch?: boolean;
+    vm?: boolean;
+    issues?: readonly string[] | undefined;
+  } = {},
+) {
   const log = collectingLogger();
   const woke = { count: 0 };
   const standing = createStandingLead({
     repos: s.lead,
     modeOf: (runId) => s.orch.runs.getLeadMode(runId),
+    vmOf: () => options.vm ?? true,
+    flowIssuesOf: () => ('issues' in options ? options.issues : []),
     dispatch: () => options.dispatch ?? true,
     onRecorded: () => woke.count++,
     logger: log.logger,
@@ -190,6 +199,21 @@ describe('the standing lead’s recorder', () => {
     expect(standing.serves('unknown-project')).toBe(false);
     s.lead.leads.setEnabled(s.project.id, true);
     expect(standing.serves(s.project.id)).toBe(true);
+  });
+
+  it('serves nothing for a lead that is on but cannot work: no VM, or a workflow it does not support', () => {
+    const s = engineSetup();
+    s.lead.leads.setEnabled(s.project.id, true);
+    expect(standingOver(s).standing.serves(s.project.id)).toBe(true);
+    // No VM row: the lead works in the VM only.
+    expect(standingOver(s, { vm: false }).standing.serves(s.project.id)).toBe(false);
+    // A workflow with issues, and one that could not be read (unknown means no).
+    expect(
+      standingOver(s, {
+        issues: ['The workflow has no planner; the standing lead needs one.'],
+      }).standing.serves(s.project.id),
+    ).toBe(false);
+    expect(standingOver(s, { issues: undefined }).standing.serves(s.project.id)).toBe(false);
   });
 
   it('records a run’s milestones once, however often they are observed, and wakes the loop', () => {
@@ -241,6 +265,8 @@ describe('the standing lead’s recorder', () => {
     const wrong = createStandingLead({
       repos: s.lead,
       modeOf: () => 'standing',
+      vmOf: () => true,
+      flowIssuesOf: () => [],
       dispatch: () => true,
       logger: log.logger,
     });

@@ -36,6 +36,7 @@ describe('palette commands', () => {
     expect(ids(pages)).toEqual([
       'page:board',
       'page:workflow',
+      'page:lead',
       'page:skills',
       'page:harness',
       'page:code-map',

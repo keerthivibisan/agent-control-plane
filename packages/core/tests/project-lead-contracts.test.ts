@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PROJECT_LEAD_VIEW_TURNS,
   ProjectLeadDtoSchema,
   PutProjectLeadNoteRequestSchema,
   PutProjectLeadSettingsRequestSchema,
@@ -266,12 +267,13 @@ describe('the API', () => {
     );
   });
 
-  it('the lead response says dispatch is disabled, and nothing else', () => {
+  describe('the lead response (step 6)', () => {
     const dto = {
       projectId: 'p1',
       enabled: false,
       dispatch: 'disabled',
       state: 'idle',
+      needsContinue: false,
       flowIssues: [],
       hasVm: true,
       notes: [note],
@@ -286,9 +288,65 @@ describe('the API', () => {
         admittedTicketId: null,
       },
       latestTurn: null,
+      turns: [],
     };
-    expect(ProjectLeadDtoSchema.safeParse(dto).success).toBe(true);
-    expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'enabled' }).success).toBe(false);
+    const turn = {
+      id: 't1',
+      state: 'yielded',
+      generation: 1,
+      runId: 'r1',
+      startedAt: '2026-12-26T09:00:00.000Z',
+      endedAt: '2026-12-26T09:01:00.000Z',
+      interruptReason: null,
+      usage: null,
+    };
+
+    it('says whether this server dispatches, as one of two words', () => {
+      expect(ProjectLeadDtoSchema.safeParse(dto).success).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'enabled' }).success).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'on' }).success).toBe(false);
+    });
+
+    it('needs the continue flag and the turns list, so an older server fails loudly', () => {
+      const { needsContinue: _flag, ...withoutFlag } = dto;
+      const { turns: _turns, ...withoutTurns } = dto;
+      expect(ProjectLeadDtoSchema.safeParse(withoutFlag).success).toBe(false);
+      expect(ProjectLeadDtoSchema.safeParse(withoutTurns).success).toBe(false);
+    });
+
+    it('lists turns with a generation and a usage that is null when unknown', () => {
+      const withTurn = { ...dto, latestTurn: turn, turns: [turn] };
+      expect(ProjectLeadDtoSchema.safeParse(withTurn).success).toBe(true);
+      const used = {
+        ...turn,
+        usage: {
+          tokens: { input: 10, output: 2, cacheCreation: null, cacheRead: null },
+          recordCount: 1,
+          recordsWithUnavailable: { input: 0, output: 0, cacheCreation: 1, cacheRead: 1 },
+          provenance: 'derived',
+        },
+      };
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: [used] }).success).toBe(true);
+      // Never a made-up zero: a missing usage is `null`, and a turn without one is not accepted.
+      const { usage: _usage, ...noUsage } = turn;
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: [noUsage] }).success).toBe(false);
+      expect(
+        ProjectLeadDtoSchema.safeParse({ ...dto, turns: [{ ...turn, generation: 0 }] }).success,
+      ).toBe(false);
+    });
+
+    it('lists no more than the newest PROJECT_LEAD_VIEW_TURNS turns', () => {
+      const many = Array.from({ length: PROJECT_LEAD_VIEW_TURNS + 1 }, (_, i) => ({
+        ...turn,
+        id: `t${i}`,
+        generation: i + 1,
+      }));
+      expect(
+        ProjectLeadDtoSchema.safeParse({ ...dto, turns: many.slice(0, PROJECT_LEAD_VIEW_TURNS) })
+          .success,
+      ).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: many }).success).toBe(false);
+    });
   });
 });
 

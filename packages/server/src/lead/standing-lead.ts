@@ -97,6 +97,13 @@ export interface StandingLeadDeps {
   repos: Pick<ProjectLeadRepositories, 'leads' | 'events'>;
   /** Mode of a run, read from the database (`runs.getLeadMode`). */
   modeOf: (runId: string) => RunLeadMode | null | undefined;
+  /** Whether the project has a VM now. The lead works in the VM only (ADR-0044 §6). */
+  vmOf: (projectId: string) => boolean;
+  /**
+   * Why the project's workflow is not one the lead supports now (`projectLeadFlowIssues` over the
+   * effective graph); empty when it is, `undefined` when it cannot be read (then nothing is served).
+   */
+  flowIssuesOf: (projectId: string) => readonly string[] | undefined;
   /** The dispatch switch. A server-internal flag; false by default and never the owner's. */
   dispatch: () => boolean;
   /** Called after an event was newly recorded: the wake loop looks again. */
@@ -106,8 +113,11 @@ export interface StandingLeadDeps {
 
 export interface StandingLead {
   /**
-   * Whether a run created now for the project is served by the standing lead: dispatch is on and
-   * the project's lead is on. Decided once, at creation; the run keeps the answer (ADR-0044 §6).
+   * Whether a run created now for the project is served by the standing lead: dispatch is on, the
+   * project's lead is on, and the project still has a VM and a workflow the lead supports (the
+   * owner's opt-in checked both once; an opted-in project that lost either fails safe and its
+   * runs get a lead of their own). Decided once, at creation; the run keeps the answer
+   * (ADR-0044 §6).
    */
   serves(projectId: string): boolean;
   /** Whether the run was created in standing mode (a stored fact, read without the flag). */
@@ -151,7 +161,10 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
   return {
     serves(projectId) {
       if (!deps.dispatch()) return false;
-      return deps.repos.leads.get(projectId)?.enabled === true;
+      if (deps.repos.leads.get(projectId)?.enabled !== true) return false;
+      if (!deps.vmOf(projectId)) return false;
+      const issues = deps.flowIssuesOf(projectId);
+      return issues !== undefined && issues.length === 0;
     },
     // The stored mode, not the flag: a run never changes mode (ADR-0044 §6), so a standing run
     // never gets a lead of its own, even if dispatch is later off.

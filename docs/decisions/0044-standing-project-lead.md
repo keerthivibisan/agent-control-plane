@@ -1,6 +1,7 @@
 # ADR-0044: The standing project lead
 
-- **Status:** accepted (2026-12-24)
+- **Status:** accepted (2026-12-24); steps 1 to 6 implemented (step 6 on 2026-12-27, with two
+  differences from the text of §3 and §4: see "Step 6" below)
 - **Date:** 2026-12-24
 - **Deciders:** project owner (decisions in chat, 2026-12-24, who then asked the lead to proceed); implementing agent (draft)
 - **Relates to:** ADR-0043 §8 and §9 (project VMs, the standing lead), ADR-0009 (no conversation
@@ -91,8 +92,8 @@ step 4.
    - An exit, error, timeout or end of stream without an accepted yield is an **interrupted**
      turn. Success is never inferred from a process that ended quietly. The turn's events go back
      to the queue. An event that was claimed three times without being handled becomes `blocked`
-     and shows to the owner as such; the owner's Continue puts it back with its tries reset. (The repository has Continue; the owner's
-     button and its endpoint arrive with the UI step, §8.)
+     and shows to the owner as such; the owner's Continue puts it back with its tries reset.
+     (Step 6: `POST /api/projects/:id/lead/continue` and the Continue button on the Lead page.)
    - A late call from an old turn cannot touch the next one: a turn has a generation, a state and
      its run, and every call is checked against them.
 
@@ -166,6 +167,9 @@ step 4.
    5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
       **Implemented behind the same dispatch flag** (see "Step 5" below).
    6. The board and UI opt-in: queued Start, pause and continue, the notes and questions view.
+      **Implemented** (see "Step 6" below). A second Start is **refused**, not queued, and
+      pausing is switching the lead off; the dispatch flag is now on for a live server, and the
+      owner's per-project opt-in is what starts anything.
 
    Each later step is its own pull request. The owner accepted this ADR on 2026-12-24.
 
@@ -302,7 +306,59 @@ step 4.
 - **Logs.** Ids, tool names, refusal codes and counts. Never a question, a note, an answer or tool
   input.
 - **Gaps left to step 6.** The owner's Continue and the answer button are the endpoints only (no UI
-  yet); the turn's output-token budget is not enforced.
+  yet); the turn's output-token budget is not enforced. _(Step 6 below adds the Continue endpoint
+  and the UI; the output-token budget is still not enforced.)_
+
+### Step 6: the owner's page and the opt-in (implemented)
+
+- **The dispatch default.** `leadDispatch` stays an option of `startServer`, but its default is now
+  **on for a live server and off in demo mode** (`options.leadDispatch ?? config.mode !== 'demo'`);
+  tests pass it explicitly. This is the only place the flag turns on, and nothing is started by it
+  alone: every path still needs the project's lead to be switched on, which the app allows only
+  for a project with a VM and a supported workflow (§6). A host project, a project without a VM
+  and a project whose owner has not switched the lead on behave exactly as before.
+- **The opt-in.** The Lead page (`#/p/<project>/lead`) has the switch. The page does not offer it
+  where the server would refuse (no VM, a workflow the lead does not support) and says why in
+  plain words; the server still refuses with `409 lead_needs_vm` or `lead_workflow_unsupported`.
+  Switching it off is always possible. The server's answer carries `dispatch`: `"enabled"` on a
+  server that starts leads, `"disabled"` where it does not (then the page says that switching on
+  only stores the setting).
+- **One ticket at a time: refused, not queued.** §4 describes a queue of Start requests. This step
+  does the simpler, safer thing: while the project's lead is on and **another ticket's open run is
+  a standing run**, `POST /api/tickets/:id/start` is refused with `409 lead_busy` and the sentence
+  "The project lead is working on <key>. Start this ticket when that run is over." Nothing is made
+  for the refused ticket. The rule is stateless: it reads the project's open runs (not terminal) and
+  their stored mode, whatever column their ticket is in, so a cancelled ticket's run still counts
+  until its stop is confirmed; it survives a restart and needs no new table. The rule is checked
+  twice in `startTicket`: early, for a fast refusal, and again in the same synchronous step as
+  `createTicketRun`, so two Starts that overlap cannot both make a standing run. Runs that began
+  with their own lead never count, and switching the lead off lifts the limit.
+  The `project_lead_start_requests` table and its repository (step 1) stay unused; the view's
+  `queue.queuedTickets` is always 0 and `queue.admittedTicketId` is the ticket the lead works.
+  A queue can be added later without a change of shape. The owner's pause is switching the lead
+  off: its events stay queued and nothing new is recorded.
+- **Continue.** `POST /api/projects/:id/lead/continue` (CSRF, no body) clears the wait after a
+  restart and puts the lead's blocked events back with their tries reset, then wakes the loop. It
+  is refused with `409 lead_off` while the lead is off and with `404` for a project that has no lead
+  record. The view has `needsContinue`, and the page shows the button after a restart and for
+  blocked events.
+- **The owner's view.** `GET /api/projects/:id/lead` now also carries the newest 20 turns
+  (`turns`, newest first; `latestTurn` is the first), each with its generation, state, run,
+  times, the app's own interrupt reason and its **usage**. The page shows the open questions with
+  an answer box (the route is step 5's), the notes (edit and delete; who wrote each; the bytes
+  used of the 8 KiB), the turns and the status. While the lead is on, the page reads it again every
+  five seconds.
+- **Usage per turn.** Migration 0025 adds two nullable columns to `project_lead_turns`: the
+  provider and the provider session id of the turn's own session, written once when the session
+  reports it started. The view asks the usage pipeline's records for that session
+  (`directUsageBySession`): the tokens are `derived`, a category nobody reported is `null`, and a
+  turn with no known session, an unknown session or no records has `usage: null`. The page says
+  "Not available" and never shows zero. Nothing about the conversation is stored: two ids.
+- **Logs and storage.** Unchanged: ids, counts and codes only. The new session note is not logged
+  with its id.
+- **Gaps.** The turn's output-token budget (§6) is still not enforced. A queue of Start requests
+  (§4) is not built. The Lead page is in the sidebar of every project, also in demo mode, where it
+  says there is no lead.
 
 ## Alternatives considered
 
@@ -328,16 +384,25 @@ step 4.
   answers above. docs/security.md and docs/domain-model.md say so, with the caps. Nothing else
   about conversation content changes: the owner and lead chat (ADR-0015), plans and comments keep
   their own rules.
-- Migration 0024 adds `orchestration_runs.lead_mode` (step 4).
+- Migration 0024 adds `orchestration_runs.lead_mode` (step 4). Migration 0025 adds the turn's
+  provider and provider session id (step 6).
 - Migration 0023 adds six tables. Migrations 0019 to 0022 are used on other branches (vm-policy
   and vm-ui); the runner allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
   both are shared contracts and change only in their own pull request.
 - The API gains `GET /api/projects/:id/lead`, `PUT .../lead/settings`, `PUT` and `DELETE
 .../lead/notes/:noteId` and `DELETE .../lead/questions/:questionId`; step 5 adds `POST .../lead/questions/:questionId/answer`.
-  The `dispatch` field of every answer is `"disabled"` until a later step turns dispatch on.
-- Until steps 4 to 6 exist, switching the lead on has no effect on any run, except that it holds
-  one session slot back (§9). The owner can see that dispatch is off in the answer. A project's VM can be removed after the lead was switched on; the switch stays on,
-  the answer shows `hasVm: false`, and a later dispatch step must check the VM when it claims.
+  Step 6 adds `POST .../lead/continue`. The `dispatch` field of every answer is `"enabled"` on a
+  live server and `"disabled"` where no lead session can start (demo mode).
+- With step 6, switching the lead on makes new ticket runs of that project follow it, on a server
+  that dispatches (a live one); where dispatch is off the switch has no effect on a run, except
+  that it holds one session slot back (§9), and the answer says so. A project's VM can be removed,
+  or its workflow edited, after the lead was switched on; the switch stays on and the answer shows
+  `hasVm: false` or `flowIssues`. From step 6 the lead then serves nothing: `serves(projectId)`
+  needs a VM row and a workflow with no issues at the moment a run is made, so a Start gets a lead
+  of its own (the safe side), and the page says the lead is on but not working, with the reason.
+- **Consent after upgrade.** Migration 0025 sets every lead's `enabled` to 0 once. Before step 6 a
+  lead could be switched on only through the API; none goes live on upgrade without the owner
+  turning it on in the page that shows what it does. Notes, questions, events and turns are kept.
 - Events are never pruned in this step. They hold ids and keys only and are removed with their run,
   ticket or project, but a very long-lived project grows. A later step may prune handled events of
   finished runs.

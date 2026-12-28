@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Compass,
   Copy,
   Folder,
   GitMerge,
@@ -81,6 +82,8 @@ export const SparkIcon = icon(Sparkle, 'SparkIcon');
 
 export const BoardNavIcon = icon(SquareKanban, 'BoardNavIcon');
 export const WorkflowIcon = icon(Workflow, 'WorkflowIcon');
+// The Lead page (ADR-0044).
+export const LeadIcon = icon(Compass, 'LeadIcon');
 export const SkillsIcon = icon(Sparkles, 'SkillsIcon');
 export const HarnessIcon = icon(ShieldCheck, 'HarnessIcon');
 // The Code map page (ADR-0034, CM-4).
