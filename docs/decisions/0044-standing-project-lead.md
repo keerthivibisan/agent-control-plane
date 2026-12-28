@@ -383,10 +383,17 @@ tool set, the turn brief and the Lead page. It adds no migration and no event ki
   brief with research findings and the approved plan, a plan decision, a failure that waits for the
   lead, a fix that started, the owner's chat text, a helper's question). The standing lead has no
   session of its own for the run, so the control service keeps those texts in memory for the run
-  (at most 30, each cut at 6,000 characters) and the next turn's brief carries them. They are
-  dropped when a turn's `yield_lead` is accepted, and lost on a restart, after which the lead
-  waits for Continue as before. They are never stored or logged (ADR-0009). The brief also shows
-  the run's workflow in run order, as a per-ticket lead's brief does.
+  (at most 30, each cut at 6,000 characters) and the next turn's brief carries them. Each has a
+  number that is not reused in the run, and an accepted `yield_lead` removes only the notices
+  that turn's brief carried (by number, not by count), so one that arrived during the turn, or
+  that the cap would otherwise shift, is not lost. Every line of a notice is quoted with `>` (the
+  same rule as the ticket's text), so nothing in it can pass for a line of the brief. A notice
+  "from the engine" (the start brief, a plan decision, a failure for the lead, a fix, the owner's
+  chat text) holds directions the lead acts on; a notice from a helper (its question or report)
+  is named by role and agent id and is data. Such a message is also in the run's message record
+  as delivered, as it is for a lead that runs. Notices are lost on a restart, after which the
+  lead waits for Continue as before. They are never stored or logged (ADR-0009). The brief also
+  shows the run's workflow in run order, as a per-ticket lead's brief does.
 - **Events.** Existing kinds, new source keys: a plan decision is `plan_decided` (key
   `plan:<planId>:decided:<status>`, which nothing produced before); a helper's question is
   `specialist_question` (`question:<agentId>:asked:<count>:<time>`); a failure the workflow sends

@@ -24,7 +24,7 @@ function cut(text: string, max: number): string {
 }
 
 /** Every line quoted, so the owner's text cannot pass for a line of the brief. */
-function quoted(text: string): string[] {
+export function quoted(text: string): string[] {
   // Every line separator a model may read as a new line: CRLF, LF, CR, U+2028, U+2029, U+0085.
   return text.split(/\r\n|[\n\r\u2028\u2029\u0085]/).map((line) => `> ${line}`);
 }
