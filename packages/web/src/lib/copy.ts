@@ -4452,6 +4452,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
       bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
+      'bug-fix': 'A planner finds the cause, a helper fixes it, a reviewer and a tester check it.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
