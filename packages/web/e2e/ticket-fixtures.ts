@@ -50,6 +50,7 @@ const ticketBase = {
   description:
     'Add a dark mode toggle to the settings page.\n\nIt should follow the system setting until the user picks one, and remember the choice.',
   type: 'feature',
+  typeSource: 'owner',
   priority: 'high',
   labels: ['ui', 'settings'],
   currentRunId: RUN_ID,

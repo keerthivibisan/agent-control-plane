@@ -118,6 +118,7 @@ export function harnessTicket(): TicketDto {
     title: 'Build the harness',
     description: 'Give this project a harness.',
     type: 'harness',
+    typeSource: 'owner',
     priority: 'high',
     labels: ['harness'],
     status: 'BACKLOG',
