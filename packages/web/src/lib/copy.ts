@@ -1348,6 +1348,10 @@ export const BOARD_COPY = {
     titleMissing: 'Give the ticket a title.',
     titleTooLong: 'Keep the title to 200 characters or fewer.',
     type: 'Type',
+    /** ADR-0046 §6.4: offered when the project's lead may decide and is on. */
+    letLeadDecide: 'Let the lead decide',
+    letLeadDecideHint:
+      'The project lead proposes the type when it starts the ticket. Until then it is stored as a Feature, and you can keep or change what it proposes.',
     priority: 'Priority',
     labels: 'Labels',
     labelsHint: 'Optional. Separate labels with commas: up to 10, each up to 30 characters.',
@@ -5157,6 +5161,20 @@ export const LEAD_AUTONOMY_COPY = {
   /** Only the standing lead has a choice to make before the run starts. */
   needsLead:
     'A playbook choice is made by the project lead before a run starts, so it needs the project lead switched on. Without it a guided project still lets each run’s lead skip and repeat.',
+  /** The ticket page, on a type the lead proposed (ADR-0046 §6.4). */
+  typeProposal: {
+    title: 'Type proposed by the lead',
+    reasonLabel: 'Its reason',
+    keep: 'Keep',
+    keeping: 'Keeping…',
+    change: 'Change',
+    changeLabel: 'Type',
+    save: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    nextRun: 'A change applies to the next run. The run that is under way keeps its playbook.',
+    failed: 'The type could not be saved.',
+  },
   /** The run page and the plan approval. */
   run: {
     modeWord: (mode: string) => `Lead autonomy: ${mode}`,
