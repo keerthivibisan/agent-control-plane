@@ -45,15 +45,13 @@ import {
  *   is validated with `validateWorkflowGraphV3` (the same function the editor and the run start
  *   use) and stored as version 3 only without errors (422 `workflow_invalid` otherwise).
  * - **Version 1** (`/workflow`, until WG-V removes it): which optional stages run, and each agent
- *   stage's model and skill. It answers 409 `workflow_is_graph` once the project stores a graph,
- *   so an older page can never silently overwrite one.
- * - **Playbooks** (ADR-0046 §11): the two routes above are now the project's default playbook.
- *   A stored version 2 or 3 graph became it on first read; a version 1 workflow or none is
- *   computed as before until the first save, and a `PUT` on either route is that first save. Once
- *   a playbook exists, the `PUT`s edit the default playbook and `project_workflow` is never
- *   written again. The version 1 `PUT` converts and replaces the default playbook's graph; the
- *   version 1 `GET` answers with the version 1 setup that playbook was made from (`legacyV1`) and
- *   is a 409 when it has none, as over a graph in 0.5.0.
+ *   stage's model and skill. It answers 409 `workflow_is_graph` once the project stores a graph
+ *   or a playbook, so an older page can never silently overwrite one.
+ * - **Playbooks** (ADR-0046 §11): the graph routes are now the project's default playbook. A
+ *   stored version 2 or 3 graph became it on first read; a version 1 workflow or none is computed
+ *   as before until the first save, and a `PUT` on either route is that first save. Once a
+ *   playbook exists, the graph `PUT` edits the default playbook and `project_workflow` is never
+ *   written again; both version 1 routes answer 409 `workflow_is_graph`, as over a graph in 0.5.0.
  *
  * Limits and the allowlist stay in the agent setup (one source for each value), so the DTOs carry
  * the setup alongside, plus the project's skill (and agent file) names so the page can offer them
@@ -122,20 +120,9 @@ export function createWorkflowService(deps: WorkflowServiceDeps): WorkflowServic
 
   function v1Workflow(projectId: string): ProjectWorkflow {
     redesign.playbooks.materialiseStored(projectId);
-    // ADR-0046 §11.3: once the project has a default playbook, the version 1 route answers with the
-    // version 1 setup that playbook was made from (`legacyV1`, what a version 1 `PUT` saved). A
-    // playbook made some other way has none, and is a graph as in 0.5.0 (ADR-0023 §9): 409.
-    const playbook = redesign.playbooks.getDefault(projectId);
-    if (playbook !== undefined) {
-      const legacy = playbook.graph.legacyV1;
-      if (legacy === undefined) throw workflowIsGraph();
-      return {
-        projectId,
-        plannerMode: legacy.plannerMode,
-        stages: legacy.stages,
-        updatedAt: playbook.updatedAt,
-      };
-    }
+    // ADR-0046 §11.3: once the project has a playbook, the version 1 setup is a graph as in 0.5.0
+    // (ADR-0023 §9): 409, so an older page can never read a stale setup or overwrite the graph.
+    if (redesign.playbooks.count(projectId) > 0) throw workflowIsGraph();
     let workflow: ProjectWorkflow | undefined;
     try {
       workflow = redesign.workflow.get(projectId);
@@ -261,10 +248,12 @@ export function createWorkflowService(deps: WorkflowServiceDeps): WorkflowServic
     async put(projectId, body) {
       project(projectId);
       const input = UpdateWorkflowRequestSchema.parse(body);
-      // ADR-0046 §11.3: the stages become a graph with the project's mode now
-      // (`migrateWorkflowV1ToV3`, as every Start did) and that graph is the default playbook (the
-      // first save of a project with none, else a replacement of its graph); `project_workflow`
-      // is not written.
+      // ADR-0046 §11.3: only before the first playbook. The stages become a graph with the
+      // project's mode now (`migrateWorkflowV1ToV3`, as every Start did) and that graph is the
+      // first playbook (the default); `project_workflow` is not written. Over a playbook it is a
+      // 409, as over a graph in 0.5.0 (ADR-0023 §9).
+      redesign.playbooks.materialiseStored(projectId);
+      if (redesign.playbooks.count(projectId) > 0) throw workflowIsGraph();
       const saved: ProjectWorkflow = {
         projectId,
         ...input,

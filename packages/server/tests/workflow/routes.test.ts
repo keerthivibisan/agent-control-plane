@@ -84,11 +84,10 @@ describe('PUT /api/projects/:id/workflow (R-G)', () => {
     ).toBe(true);
 
     // ADR-0046 §11.3: the first save. The stages became a graph (with the project's mode) that is
-    // the default playbook; project_workflow was not written, and the version 1 read answers with
-    // the setup that playbook was made from.
+    // the default playbook; project_workflow was not written, and the version 1 read is a 409
+    // from now on (ADR-0023 §9).
     const again = await s.get(`/api/projects/${s.project.id}/workflow`);
-    expect(again.status).toBe(200);
-    expect(dtoOf(again).workflow.stages).toEqual(dto.workflow.stages);
+    expect(again.status).toBe(409);
     const repos = createRedesignRepositories(s.db);
     expect(repos.workflow.isStored(s.project.id)).toBe(false);
     const effective = await s.workflow.effective(s.project.id);
