@@ -4,6 +4,10 @@ name: CI
 # them (docs-only pushes are skipped) and on every pull request into them, including from forks, so
 # a required check always reports. Other branches: start it from the Actions tab with "Run
 # workflow". It uses no secrets and reads the repository only.
+#
+# Cost rule (owner decision 2026-12-28): change this pipeline only in ways that cost nothing. Use the
+# free GitHub-hosted `ubuntu-latest` runners of this public repository and free actions; no larger
+# or paid runners, no paid services.
 on:
   push:
     branches: [main, dev, 'dev/**', 'release/**']
