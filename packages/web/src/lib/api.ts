@@ -103,6 +103,14 @@ import {
   ValidateWorkflowGraphResultDtoSchema,
   WorkflowGraphDtoSchema,
 } from '@acp/core/api';
+// Playbooks (ADR-0046 step C).
+import {
+  CreatePlaybookRequestSchema,
+  PlaybookDtoSchema,
+  PlaybookListDtoSchema,
+  SetPlaybookTypesRequestSchema,
+  UpdatePlaybookRequestSchema,
+} from '@acp/core/api';
 // Code hosting and branching (G-B, ADR-0025).
 import {
   CodeHostStatusDtoSchema,
@@ -1039,13 +1047,21 @@ export function isWorkflowGraphPath(projectId: string): (key: string) => boolean
   return (key) => key.startsWith(graph) || key.startsWith(setup);
 }
 
-/** PUT /api/projects/:id/workflow-graph: the whole graph (422 `workflow_invalid` on an error). */
+/**
+ * PUT /api/projects/:id/workflow-graph: the whole graph (422 `workflow_invalid` on an error). With
+ * a `playbookId` it is that playbook's graph (PUT …/playbooks/:id/graph, ADR-0046); without, the
+ * project's default playbook, which is the first save of one for a project that has none.
+ */
 export async function updateWorkflowGraph(
   client: ApiClient,
   projectId: string,
   input: UpdateWorkflowGraphRequest,
+  playbookId?: string,
 ) {
-  const path = workflowGraphPaths.graph(projectId);
+  const path =
+    playbookId === undefined
+      ? workflowGraphPaths.graph(projectId)
+      : playbookPaths.graph(projectId, playbookId);
   return controlPut(
     client,
     path,
@@ -1067,6 +1083,108 @@ export async function validateWorkflowGraphOnServer(
     checked(UpdateWorkflowGraphRequestSchema, input, path),
     workflowGraphSchemas.validate,
   );
+}
+
+// --- Playbooks (ADR-0046 step C) -----------------------------------------------------------------
+//
+// A project's named workflows. The list, the library's writes (CSRF) and one playbook's graph in
+// the editor's shape. A server from before playbooks answers the list with 404: the Workflow page
+// then shows today's single editor.
+
+export type CreatePlaybookRequest = ReturnType<typeof CreatePlaybookRequestSchema.parse>;
+export type UpdatePlaybookRequest = ReturnType<typeof UpdatePlaybookRequestSchema.parse>;
+export type SetPlaybookTypesRequest = ReturnType<typeof SetPlaybookTypesRequestSchema.parse>;
+
+export const playbookPaths = {
+  list: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/playbooks`,
+  one: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}`,
+  types: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/types`,
+  makeDefault: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/default`,
+  graph: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/graph`,
+} as const;
+
+export const playbookSchemas = {
+  list: PlaybookListDtoSchema,
+  one: PlaybookDtoSchema,
+  graph: WorkflowGraphDtoSchema,
+} as const;
+
+/** True for one project's cached playbook list and playbook graphs. */
+export function isPlaybookPath(projectId: string): (key: string) => boolean {
+  const prefix = playbookPaths.list(projectId);
+  return (key) => key.startsWith(prefix);
+}
+
+/**
+ * What a playbook change makes stale: the playbooks, and the workflow graph route, which answers
+ * for the default playbook (the Start dialog and the run options read it).
+ */
+export function isWorkflowOrPlaybookPath(projectId: string): (key: string) => boolean {
+  const workflow = isWorkflowGraphPath(projectId);
+  const playbooks = isPlaybookPath(projectId);
+  return (key) => workflow(key) || playbooks(key);
+}
+
+/** POST …/playbooks: a new playbook (409 for a taken name or the limit, 422 for a bad graph). */
+export function createPlaybook(client: ApiClient, projectId: string, input: CreatePlaybookRequest) {
+  const path = playbookPaths.list(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(CreatePlaybookRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** PATCH …/playbooks/:id: rename, describe or mark it for the lead. */
+export function updatePlaybook(
+  client: ApiClient,
+  projectId: string,
+  playbookId: string,
+  input: UpdatePlaybookRequest,
+) {
+  const path = playbookPaths.one(projectId, playbookId);
+  return controlPatch(
+    client,
+    path,
+    checked(UpdatePlaybookRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** PUT …/playbooks/:id/types: the ticket types that map to the playbook (409 if one maps elsewhere). */
+export function setPlaybookTypes(
+  client: ApiClient,
+  projectId: string,
+  playbookId: string,
+  input: SetPlaybookTypesRequest,
+) {
+  const path = playbookPaths.types(projectId, playbookId);
+  return controlPut(
+    client,
+    path,
+    checked(SetPlaybookTypesRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** POST …/playbooks/:id/default: makes it the project's default playbook. */
+export function makePlaybookDefault(client: ApiClient, projectId: string, playbookId: string) {
+  return controlPost(
+    client,
+    playbookPaths.makeDefault(projectId, playbookId),
+    {},
+    playbookSchemas.one,
+  );
+}
+
+/** DELETE …/playbooks/:id (409 for the default one). */
+export function removePlaybook(client: ApiClient, projectId: string, playbookId: string) {
+  return controlDelete(client, playbookPaths.one(projectId, playbookId));
 }
 
 // --- Skills (redesign, wp/r-d-skills) -----------------------------------------------------------

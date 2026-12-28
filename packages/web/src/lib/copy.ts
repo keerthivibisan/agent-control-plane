@@ -2572,6 +2572,86 @@ export const TOKENS_COPY = {
 // --- Workflow page (redesign R-B, wp/r-b-workflow) ---------------------------------------------
 // Add-only. The process graph, the stage panel and the agent files list (docs/redesign §4.2).
 
+/** The Workflow page's playbook library (ADR-0046 step C). */
+export const PLAYBOOKS_COPY = {
+  title: 'Playbooks',
+  tip: 'A playbook is a named workflow. A ticket follows the playbook its type is set to, else the default one; you can pick another when you start it. A run keeps the playbook it started with, even if you change it later.',
+  description:
+    'Named workflows for this project. Pick one to edit it below. A ticket follows the playbook its type maps to, else the default.',
+  loading: 'Loading the playbooks…',
+  listLabel: 'Playbooks of this project',
+  newPlaybook: 'New playbook',
+  limit: (max: number) => `A project can have at most ${max} playbooks.`,
+  defaultBadge: 'Default',
+  unsaved: {
+    name: 'Default workflow',
+    text: 'Not saved as a playbook yet. It is built from the project’s approval mode each time a ticket starts, until you save it below.',
+  },
+  runsFor: (types: string) => `Runs for: ${types}`,
+  runsForNone: 'No ticket type is set to it',
+  counts: (blocks: number, required: number) =>
+    `${blocks} ${blocks === 1 ? 'agent block' : 'agent blocks'} · ${required} required`,
+  lead: 'The lead may pick it',
+  editing: (name: string) => `Editing “${name}”`,
+  actions: {
+    edit: 'Edit',
+    editing: 'Editing',
+    rename: 'Rename',
+    types: 'Ticket types',
+    makeDefault: 'Make default',
+    remove: 'Remove',
+  },
+  create: {
+    title: 'New playbook',
+    description: 'Start from a template. You can change everything afterwards.',
+    name: 'Name',
+    nameHint: 'Up to 40 characters; each name is used once in a project.',
+    descriptionLabel: 'Description (optional)',
+    template: 'Template',
+    submit: 'Create playbook',
+    creating: 'Creating…',
+    cancel: 'Cancel',
+    failed: 'The playbook was not created.',
+  },
+  rename: {
+    title: 'Rename playbook',
+    name: 'Name',
+    descriptionLabel: 'Description (optional)',
+    lead: 'The standing lead may pick this playbook for a run',
+    leadHint: 'Off unless you turn it on. Only playbooks you mark are open to the lead.',
+    submit: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    failed: 'The playbook was not changed.',
+  },
+  types: {
+    title: (name: string) => `Ticket types for “${name}”`,
+    description:
+      'Tickets of these types follow this playbook. A type that is set to no playbook follows the default. Each type belongs to one playbook.',
+    taken: (name: string) => `Set to “${name}”`,
+    submit: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    failed: 'The ticket types were not saved.',
+  },
+  remove: {
+    title: (name: string) => `Remove “${name}”?`,
+    text: 'Its ticket types go back to the default playbook. Runs that used it keep their own copy.',
+    submit: 'Remove playbook',
+    removing: 'Removing…',
+    cancel: 'Keep it',
+    failed: 'The playbook was not removed.',
+  },
+  makeDefaultFailed: 'The default playbook was not changed.',
+  leave: 'You have unsaved changes in the playbook you are editing. Leave them behind?',
+  start: {
+    legend: 'Playbook',
+    automatic: 'Automatic',
+    automaticHint: 'The playbook this ticket’s type is set to, else the default.',
+    hint: 'The playbook this run follows.',
+  },
+} as const;
+
 export const WORKFLOW_COPY = {
   title: 'Workflow',
   description: 'How agents work on a ticket, from plan to merge. Select a stage to change it.',

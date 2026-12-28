@@ -10,11 +10,18 @@ import {
 } from '@acp/core';
 import type { StartTicketRequest } from '@acp/core/api';
 import { useId, useState } from 'react';
+import { Select, hintClass, labelClass } from '../../components/Input';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { LoadingBlock } from '../../components/Skeleton';
-import type { ApiError } from '../../lib/api';
-import { REVIEW_LOOP_COPY, TICKET_OPTIONS_COPY, WORKFLOW_LIVE_COPY } from '../../lib/copy';
+import { playbookPaths, playbookSchemas, type ApiError } from '../../lib/api';
+import {
+  PLAYBOOKS_COPY,
+  REVIEW_LOOP_COPY,
+  TICKET_OPTIONS_COPY,
+  WORKFLOW_LIVE_COPY,
+} from '../../lib/copy';
+import { useApiQuery } from '../../lib/query';
 import { MissingTargetFix } from '../branching/Branches';
 import { useBranchDefaults } from '../branching/TicketBranchFields';
 import { ActionError } from '../control/bits';
@@ -84,6 +91,10 @@ export function StartDialog({
   const branchDefaults = useBranchDefaults(projectId);
   const [picked, setPicked] = useState<Partial<StartChoice>>({});
   const [pickedMode, setPickedMode] = useState<ModeChoice | null>(null);
+  // ADR-0046 §2: with more than one playbook the owner may pick the run's; none picked, the server
+  // chooses (the ticket type's, else the default). A server without playbooks answers an error.
+  const playbooks = useApiQuery(playbookPaths.list(projectId), playbookSchemas.list).data;
+  const [playbookId, setPlaybookId] = useState('');
   const name = useId();
   const dto = q.data;
   const own = compactRunOptions(ticketOptions);
@@ -102,6 +113,7 @@ export function StartDialog({
       : {
           ...(mode === defaultMode || mode === NO_LIMIT ? {} : { approvalMode: mode }),
           ...startRequest({ ...choice, approvalMode: defaults.approvalMode }, defaults),
+          ...(playbookId === '' ? {} : { playbookId }),
         };
   const changed = Object.keys(request).length;
   const limit: ApprovalMode | null = mode === NO_LIMIT ? null : mode;
@@ -167,6 +179,32 @@ export function StartDialog({
                 only tighten them (ADR-0023), and one that changes nothing says so. */}
             {limit !== null && noEffect !== null ? (
               <NoEffectNote mode={limit} reason={noEffect} />
+            ) : null}
+            {playbooks !== undefined && playbooks.playbooks.length > 1 ? (
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <label htmlFor={`${name}-playbook`} className={labelClass}>
+                  {PLAYBOOKS_COPY.start.legend}
+                </label>
+                <Select
+                  id={`${name}-playbook`}
+                  value={playbookId}
+                  onChange={(e) => setPlaybookId(e.target.value)}
+                  aria-describedby={`${name}-playbook-hint`}
+                  data-testid="start-playbook"
+                >
+                  <option value="">{PLAYBOOKS_COPY.start.automatic}</option>
+                  {playbooks.playbooks.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.isDefault ? `${p.name} · ${PLAYBOOKS_COPY.defaultBadge}` : p.name}
+                    </option>
+                  ))}
+                </Select>
+                <span id={`${name}-playbook-hint`} className={hintClass}>
+                  {playbookId === ''
+                    ? PLAYBOOKS_COPY.start.automaticHint
+                    : PLAYBOOKS_COPY.start.hint}
+                </span>
+              </div>
             ) : null}
             <ChoiceCards<ChangeReviewerMode>
               legend={S.reviewer}
