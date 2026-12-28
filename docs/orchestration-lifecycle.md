@@ -259,7 +259,8 @@ page, `POST /api/projects/:id/lead/continue`). The lead works one ticket per pro
 ticket's run is a standing run and open (whatever its ticket's column, so a cancelled ticket counts
 until its stop is confirmed), a Start is refused (`409 lead_busy`), not queued; the check is made
 again right before the run is made. The lead serves a run only while the project has its VM and a
-supported workflow. With
+supported workflow. Switching the lead off stops the project's running turns at once (`lead-off`).
+A run the owner stopped records its end for the lead but does not wake a turn by itself. With
 the flag off, or the project's lead off, none of this runs and a run starts exactly as in §0.5.
 
 ## 1. Principles

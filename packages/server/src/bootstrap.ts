@@ -462,6 +462,12 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
         sessions,
         launcher: { start: (input) => controlService.startLeadTurn(input) },
         dispatch: () => leadDispatch,
+        ticketOf: (ticketId) => {
+          const ticket = workspaceRepos.tickets.getById(ticketId);
+          return ticket === undefined
+            ? undefined
+            : { key: ticket.key, title: ticket.title, description: ticket.description };
+        },
         logger,
       })
     : undefined;
@@ -610,6 +616,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
           onRecorded: () => void wakeLead.current(),
           workingTicketOf: (projectId) => board.standingTicketOf(projectId),
           usageOf: createTurnUsage({ sessions: repos.sessions, queries }),
+          // A turn that is running when the owner switches the lead off ends at once, so its
+          // session stops and the project is no longer in use.
+          onSwitchedOff: (projectId) => {
+            leadWake?.interruptProject(projectId, 'lead-off');
+          },
           // The reserved slot appears or goes with the switch.
           onSwitch: () => {
             sessions.poke();

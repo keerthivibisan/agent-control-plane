@@ -241,6 +241,38 @@ describe('the standing lead’s recorder', () => {
     expect(woke.count).toBe(2);
   });
 
+  it('records the end of a run the owner stopped, but does not wake a turn for it', () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    const { standing, woke } = standingOver(s);
+    const run = { ...work.run, ticketId: work.ticket.id };
+    const at = (status: string) =>
+      ({
+        ...state([{ id: work.agent.id, kind: 'lead' }], { id: work.run.id, status }),
+        run: { ...run, status },
+      }) as unknown as RunState;
+    standing.observe(null, at('PLANNING'));
+    expect(woke.count).toBe(1);
+    // The owner's Stop: the end is recorded for the lead to read on its next wake, no turn starts.
+    standing.observe(at('PLANNING'), at('CANCELLING'));
+    standing.observe(at('CANCELLING'), at('CANCELLED'));
+    expect(s.lead.events.list(s.record.id).map((e) => e.sourceKey)).toEqual([
+      `run:${work.run.id}:started`,
+      `run:${work.run.id}:ended:CANCELLED`,
+    ]);
+    expect(woke.count).toBe(1);
+    // Any other end still wakes it: the lead has the result to look at.
+    const other = s.ticketRun('Other');
+    const otherRun = { ...other.run, ticketId: other.ticket.id };
+    const done = (status: string) =>
+      ({
+        ...state([{ id: other.agent.id, kind: 'lead' }], { id: other.run.id, status }),
+        run: { ...otherRun, status },
+      }) as unknown as RunState;
+    standing.observe(done('RUNNING'), done('COMPLETED'));
+    expect(woke.count).toBe(2);
+  });
+
   it('records nothing for a run with its own lead, for a lead that is off, or for a run without a ticket', () => {
     const s = engineSetup();
     const { standing } = standingOver(s);
