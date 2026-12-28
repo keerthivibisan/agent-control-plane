@@ -8,14 +8,22 @@ import { z } from 'zod';
 /** ADR-0046 §6: the longest `reason` a decision keeps. */
 export const DECISION_REASON_MAX = 300;
 
-const NO_CONTROL_CHARS = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
+/** True when `text` holds a control character other than a line break or a tab. */
+function hasControlChars(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 9 || code === 10 || code === 13) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
 /** Text the lead writes for the owner: 1 to 300 characters, no control characters (§6). */
 export const DecisionReasonSchema = z
   .string()
   .trim()
   .min(1)
   .max(DECISION_REASON_MAX)
-  .refine((v) => NO_CONTROL_CHARS.test(v.replace(/[\n\r\t]/g, ' ')), 'no control characters');
+  .refine((v) => !hasControlChars(v), 'no control characters');
 
 /** `strict` follows the playbook exactly; `guided` lets the lead choose, skip and repeat; `open` also builds the team. */
 export const LeadAutonomySchema = z.enum(['strict', 'guided', 'open']);

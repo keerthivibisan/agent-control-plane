@@ -18,6 +18,7 @@ import type {
   AllowRule,
   ChangeReviewerMode,
   CompileContext,
+  LeadAutonomy,
   ManagedAgentEvent,
   ManagedFailureCode,
   PermissionRequest,
@@ -25,6 +26,7 @@ import type {
   ProjectWorkflow,
   RunBudget,
   AnyWorkflowGraph,
+  WorkflowGraphV3,
   WorkflowProgram,
 } from '@acp/core';
 import { recordUsage, EMPTY_LEDGER } from './budget.js';
@@ -178,6 +180,19 @@ export interface CreateRunInput {
    * with `graph`.
    */
   graphContext?: CompileContext;
+  /**
+   * ADR-0046 §3: the lead autonomy mode of the project when the run starts (absent: `strict`). A
+   * run keeps it for good.
+   */
+  leadAutonomy?: LeadAutonomy;
+  /**
+   * ADR-0046 §7: open a playbook hold: no agent starts until the standing lead chooses, the owner
+   * starts the run, or a closing reason (`closeHold`). `floor` is the graph the run's own playbook
+   * gave, which the lead's choice may not be weaker than (§4.4). Needs a guided or open mode and a
+   * version 3 graph; the server asks for it only for a run made for the standing lead whose
+   * playbook the owner did not name.
+   */
+  hold?: { floor: WorkflowGraphV3 };
   registeredProjectIds: Iterable<string>;
 }
 
@@ -377,57 +392,110 @@ export function createRun(input: CreateRunInput, ctx: EngineContext): EngineResu
     initial.graph = graph;
     initial.graphContext = graphContext;
   }
+  // ADR-0046 §3, §7: the lead autonomy the run started under, and the hold that waits for the
+  // standing lead's choice of playbook. Only a graph version 3 run has either.
+  const autonomy = input.leadAutonomy;
+  if (autonomy !== undefined && autonomy !== 'strict') initial.leadAutonomy = autonomy;
+  const holdInput = input.hold;
+  if (holdInput !== undefined) {
+    const holdRefusal = checkHoldInput(input, graph);
+    if (holdRefusal !== null) return { ok: false, refusal: holdRefusal };
+  }
   const started = applyCommand(initial, ctx, (d) => {
     d.setRunStatus('PLANNING');
-    const draftLead = d.lead();
-    if (draftLead === undefined) return refusal('unknown-agent', 'The run has no lead agent.');
-    if (program.researchers.length > 0 && ticket.researcherPrompt !== undefined) {
-      d.researchBrief = ticket.researcherPrompt;
+    if (holdInput !== undefined) {
+      // No agent starts: the lead (QUEUED) and the briefs wait for `chooseRunPlaybook`, the
+      // owner's start, or a closing reason (`closeHold`).
+      d.hold = {
+        openedAt: d.now,
+        floor: holdInput.floor,
+        ticket: {
+          ticketId: ticket.ticketId,
+          leadPrompt: ticket.leadPrompt,
+          ...(ticket.plannerPrompt !== undefined && { plannerPrompt: ticket.plannerPrompt }),
+          ...(ticket.researcherPrompt !== undefined && {
+            researcherPrompt: ticket.researcherPrompt,
+          }),
+        },
+      };
+      return done;
     }
-    const briefs: Record<string, string> = {};
-    if (program.planners.length > 0) {
-      // ADR-0019: the planner plans; the lead waits (QUEUED) for the approved plan. ADR-0037: each
-      // planner waits (QUEUED) for its researchers, then starts (`advancePrePlan`).
-      const several = program.planners.length > 1;
-      const base = withHelperNodes(ticket.plannerPrompt ?? '', program, 'planner');
-      for (const plannerNode of program.planners) {
-        const planner: EngineAgent = {
-          ...draftLead,
-          id: d.freshId(),
-          kind: 'planner',
-          role: several ? plannerNode.label.slice(0, 60) : 'Planner',
-          stage: plannerNode.id,
-          provider: nodeProvider(program, plannerNode.id),
-        };
-        d.agents.push(planner);
-        // ADR-0037 §2 (amended 2026-11-14): with the owner's notes on its plan and flow arrows.
-        briefs[planner.id] = withOwnerNotes(
-          several ? `${base}\n\n${multiPlannerLine(program.planners.length)}` : base,
-          plannerNoteBlocks(program, plannerNode.id),
-        );
-      }
-      d.leadBrief = withWorkflowSection(
-        withOwnerNotes(ticket.leadPrompt, leadNoteBlocks(program)),
-        d,
-      );
-    } else {
-      const researchers = researcherBriefLines(program);
-      const brief = withHelperNodes(ticket.leadPrompt, program, 'lead-plans');
-      // ADR-0038 §5: with the workflow in words, once, at the lead's start.
-      briefs[draftLead.id] = withWorkflowSection(
-        withOwnerNotes(
-          researchers.length === 0 ? brief : `${brief}\n\n${researchers.join('\n')}`,
-          leadNoteBlocks(program),
-        ),
-        d,
-      );
-    }
-    d.pendingBriefs = briefs;
-    advancePrePlan(d);
-    return done;
+    return beginTicketRun(d, program, ticket);
   });
   if (!started.ok) return started;
   return { ...started, value: started.state };
+}
+
+/** The hold's inputs: a standing run's choice needs a version 3 graph and a guided or open mode. */
+function checkHoldInput(
+  input: CreateRunInput,
+  graph: AnyWorkflowGraph | undefined,
+): Refusal | null {
+  if (input.ticket === undefined || graph?.version !== 3) {
+    return refusal('invalid-input', 'A playbook hold needs a ticket run with a version 3 graph.');
+  }
+  if (input.leadAutonomy !== 'guided' && input.leadAutonomy !== 'open') {
+    return refusal('invalid-input', 'A playbook hold needs a guided or open project.');
+  }
+  return null;
+}
+
+/**
+ * The first moves of a ticket run (ADR-0016): the planner (or the lead, when it plans) gets its
+ * brief and the run's researchers start. `createRun` calls it at once, or when a hold closes
+ * (ADR-0046 §7). The run is PLANNING and its lead exists.
+ */
+export function beginTicketRun(
+  d: Draft,
+  program: WorkflowProgram,
+  ticket: NonNullable<CreateRunInput['ticket']>,
+): Body<undefined> {
+  const draftLead = d.lead();
+  if (draftLead === undefined) return refusal('unknown-agent', 'The run has no lead agent.');
+  if (program.researchers.length > 0 && ticket.researcherPrompt !== undefined) {
+    d.researchBrief = ticket.researcherPrompt;
+  }
+  const briefs: Record<string, string> = {};
+  if (program.planners.length > 0) {
+    // ADR-0019: the planner plans; the lead waits (QUEUED) for the approved plan. ADR-0037: each
+    // planner waits (QUEUED) for its researchers, then starts (`advancePrePlan`).
+    const several = program.planners.length > 1;
+    const base = withHelperNodes(ticket.plannerPrompt ?? '', program, 'planner');
+    for (const plannerNode of program.planners) {
+      const planner: EngineAgent = {
+        ...draftLead,
+        id: d.freshId(),
+        kind: 'planner',
+        role: several ? plannerNode.label.slice(0, 60) : 'Planner',
+        stage: plannerNode.id,
+        provider: nodeProvider(program, plannerNode.id),
+      };
+      d.agents.push(planner);
+      // ADR-0037 §2 (amended 2026-11-14): with the owner's notes on its plan and flow arrows.
+      briefs[planner.id] = withOwnerNotes(
+        several ? `${base}\n\n${multiPlannerLine(program.planners.length)}` : base,
+        plannerNoteBlocks(program, plannerNode.id),
+      );
+    }
+    d.leadBrief = withWorkflowSection(
+      withOwnerNotes(ticket.leadPrompt, leadNoteBlocks(program)),
+      d,
+    );
+  } else {
+    const researchers = researcherBriefLines(program);
+    const brief = withHelperNodes(ticket.leadPrompt, program, 'lead-plans');
+    // ADR-0038 §5: with the workflow in words, once, at the lead's start.
+    briefs[draftLead.id] = withWorkflowSection(
+      withOwnerNotes(
+        researchers.length === 0 ? brief : `${brief}\n\n${researchers.join('\n')}`,
+        leadNoteBlocks(program),
+      ),
+      d,
+    );
+  }
+  d.pendingBriefs = briefs;
+  advancePrePlan(d);
+  return done;
 }
 
 /**
@@ -468,6 +536,13 @@ export function ownerChat(state: RunState, text: string, ctx: EngineContext): En
       return refusal(
         'invalid-input',
         'Several planners are planning. Comment on their plans when they are ready: ask for changes there.',
+      );
+    }
+    // ADR-0046 §7: nothing has started while the project lead chooses how to process the ticket.
+    if (d.hold !== undefined) {
+      return refusal(
+        'agent-not-live',
+        'The run waits for the project lead to choose how to process this ticket; write again once it started.',
       );
     }
     const target = planning ? d.planningAgent() : lead;
@@ -1166,6 +1241,12 @@ export function recoverAfterRestart(state: RunState, ctx: EngineContext): Engine
       d.stagesHeld = true;
     }
     d.settlePendingApprovals(null, 'expired', Draft.messages.deniedNoAnswer);
+    // ADR-0046 §7.5: no hold survives a restart. The run is recovered like any run that has not
+    // started its agents, and the decision records what closed the hold.
+    if (d.hold !== undefined) {
+      d.hold = undefined;
+      d.decide('hold-closed', 'app', { id: null, label: 'restart' }, '');
+    }
     // The processes are gone: no abort effects, and settled approvals have no callback to resolve.
     d.effects.length = 0;
     // An interrupted follow-up turn just ends (ADR-0020 §3); nothing resumes it.

@@ -17,7 +17,12 @@ import type {
   ChangeState,
   ChangeVerdict,
   FailedTest,
+  FailureContext,
   FailureEvent,
+  LeadAutonomy,
+  RunDecision,
+  RunPlaybook,
+  WorkflowGraphV3,
   OrchestrationRun,
   PermissionDecision,
   ProjectApprovals,
@@ -483,6 +488,60 @@ export interface RunState {
    * In memory with the live run.
    */
   failureRounds?: Readonly<Record<string, number>>;
+  /**
+   * ADR-0046 §3: the lead autonomy mode the run started under (`strict` is stored as absent, like
+   * every run before it). Fixed for the run; only `guided` and `open` give the lead choices.
+   */
+  leadAutonomy?: LeadAutonomy;
+  /**
+   * ADR-0046 §7: the open playbook hold of a run made for the standing lead in a guided or open
+   * project. While it is set no agent has started and the run is PLANNING. In memory with the live
+   * run, apart from `openedAt` (stored with the run snapshot); after a restart no hold survives.
+   */
+  hold?: RunHold;
+  /**
+   * ADR-0046 §9: the run's decisions, oldest first; the engine numbers them. The server stores
+   * each new one in the transaction that stores the state. Never replayed.
+   */
+  decisions?: readonly RunDecision[];
+  /**
+   * ADR-0046 §6: the playbook the run follows now, when a decision replaced the one recorded at
+   * Start (the server stores it in the same transaction). Absent: the recorded one stands.
+   */
+  playbook?: RunPlaybook;
+  /**
+   * ADR-0046 §6.3: the last failure routed along each When arrow, by arrow id, for `repeat_loop`.
+   * In memory with the live run: after a restart there is none, so a When arrow cannot be
+   * repeated until it routes a failure again.
+   */
+  lastFailures?: Readonly<Record<string, RecordedFailure>>;
+}
+
+/** What `repeat_loop` needs of one routed failure (ADR-0046 §6.3). */
+export interface RecordedFailure {
+  context: FailureContext;
+  sourceNodeId: WorkflowNodeId | null;
+  /** The agent whose change failed, when the failure was about one. */
+  changeAgentId: string | null;
+  lineage: string;
+  headline: string;
+  decideLine: string;
+}
+
+/**
+ * ADR-0046 §7: why the run has not started its agents. `ticket` is what `createRun` was given
+ * (the briefs), kept to start the run when the hold closes; `floor` is the graph the run's own
+ * playbook gave, which a chosen playbook may not be weaker than (§4.4).
+ */
+export interface RunHold {
+  openedAt: string;
+  floor: WorkflowGraphV3;
+  ticket: {
+    ticketId: string;
+    leadPrompt: string;
+    plannerPrompt?: string;
+    researcherPrompt?: string;
+  };
 }
 
 /** `RunState.ownerWait`: the run's waits for the owner so far. */
