@@ -139,6 +139,20 @@ describe('the floor (ADR-0046 §4.4)', () => {
     expect(floorIssues(todays(), floor, 'auto-edits')).toEqual([]);
   });
 
+  it('holds each role to its own strictest mode, not to the strictest of all editing roles', () => {
+    // A helper that asks for manual approval and a tester that asks for auto-edits: the same flow
+    // chosen again is within its own floor.
+    const bdd = workflowTemplateV3('bdd');
+    const keys = agentRoleKeys(bdd);
+    const mixed = patch(bdd, (n) => {
+      if (n.type !== 'agent') return n;
+      const key = keys.get(n.id);
+      if (key === 'worker') return { ...n, approvalMode: 'manual' };
+      return key === 'tester' ? { ...n, approvalMode: 'auto-edits' } : n;
+    });
+    expect(floorIssues(mixed, mixed, 'auto-edits')).toEqual([]);
+  });
+
   it("holds a role the floor lacks to the floor's strictest editing block", () => {
     const floor = withAgent(todays(), 'helpers', { approvalMode: 'manual' });
     const bdd = workflowTemplateV3('bdd');
