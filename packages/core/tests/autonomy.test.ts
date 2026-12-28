@@ -114,6 +114,15 @@ describe('the floor (ADR-0046 §4.4)', () => {
       'checks',
     );
     expect(floorIssues(route('owner'), route('owner'), 'auto-edits')).toEqual([]);
+    // Only the route differs: the message says so and names the floor's route, not "lacks".
+    const [issue] = floorIssues(route('owner'), route('lead'), 'auto-edits');
+    expect(issue?.message).toContain('failures going to the owner');
+    expect(issue?.message).not.toContain('lacks');
+    // A block with other checks, or elsewhere, still reads as lacking.
+    const other = patch(todays(), (n) =>
+      n.type === 'checks' ? { ...n, select: { kind: 'labels', labels: ['lint'] } } : n,
+    );
+    expect(floorIssues(route('owner'), other, 'auto-edits')[0]?.message).toContain('lacks');
   });
 
   it('names a plan gate that approves by itself where the floor asks the owner', () => {

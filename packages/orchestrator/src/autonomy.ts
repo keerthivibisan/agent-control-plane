@@ -26,6 +26,7 @@ import { isFinalChangeState, leadRoundsUsed } from './loop.js';
 import { checkRunActive } from './policy.js';
 import { programOf } from './program.js';
 import { hasReviewableChange, stageOf } from './stages.js';
+import { isTerminalRunStatus } from './transitions.js';
 import type { EngineAgent, EngineContext, EngineResult, RunHold, RunState } from './state.js';
 
 /**
@@ -58,6 +59,10 @@ function checkMayDecide(state: RunState, o: { planning?: boolean } = {}): Refusa
 }
 
 // ------------------------------------------------------------------------ the hold (§7)
+
+/** A run that is being stopped or has ended has no choice left to make. */
+const isStopped = (status: RunState['run']['status']): boolean =>
+  status === 'CANCELLING' || isTerminalRunStatus(status);
 
 /** What the server resolved for one playbook choice: the graph and what compiles with it. */
 export interface PlaybookChoice {
@@ -111,7 +116,7 @@ export function chooseRunPlaybook(
 ): EngineResult {
   return applyCommand(state, ctx, (d) => {
     const hold = d.hold;
-    if (hold === undefined || hold.recovered === true) {
+    if (hold === undefined || hold.recovered === true || isStopped(d.run.status)) {
       return refusal(
         'invalid-input',
         'The playbook can only be chosen while the run waits for the choice; that time is over.',
@@ -164,12 +169,12 @@ export function chooseRunPlaybook(
  */
 export function closeHold(
   state: RunState,
-  closer: Exclude<HoldCloser, 'restart'>,
+  closer: Exclude<HoldCloser, 'restart' | 'stopped'>,
   ctx: EngineContext,
 ): EngineResult {
   return applyCommand(state, ctx, (d) => {
     const hold = d.hold;
-    if (hold === undefined || hold.recovered === true) {
+    if (hold === undefined || hold.recovered === true || isStopped(d.run.status)) {
       return refusal('invalid-input', 'The run does not wait for a playbook choice.');
     }
     d.decide('hold-closed', closer === 'owner' ? 'owner' : 'app', { id: null, label: closer }, '');

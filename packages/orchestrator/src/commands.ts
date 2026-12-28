@@ -451,6 +451,10 @@ function continueRecoveredHold(d: Draft): Body<undefined> {
   if (hold === undefined || hold.recovered !== true) {
     return refusal('run-not-active', 'Nothing is waiting to continue.');
   }
+  // A hold stored without its briefs (a run kept by an older version) cannot start a lead.
+  if (hold.ticket.leadPrompt.trim() === '') {
+    return refusal('invalid-input', 'The run has no brief for its lead to start from.');
+  }
   return startFromHold(d, hold);
 }
 
@@ -1139,6 +1143,13 @@ function stopEverything(
     if (isTerminalRunStatus(d.run.status)) {
       return refusal('run-not-active', 'The run has already ended.');
     }
+    // ADR-0046 §7: a run that is stopped no longer waits for a playbook choice (or for the owner's
+    // Continue after a restart). The hold goes, the stop is recorded, and no choice, close or
+    // Continue can start agents on a stopped run.
+    if (d.hold !== undefined) {
+      d.hold = undefined;
+      d.decide('hold-closed', 'app', { id: null, label: 'stopped' }, '');
+    }
     d.setRunStatus('CANCELLING');
     // An ended lead's follow-up turn (ADR-0020) ends with the run's agents.
     abortFollowUpTurn(d);
@@ -1268,13 +1279,18 @@ export function recoverAfterRestart(state: RunState, ctx: EngineContext): Engine
     // starts by itself after the restart either: the hold stays, marked as recovered, and the
     // owner's Continue starts the playbook in the snapshot (`continueStages`). Stopping a run
     // that was being cancelled is the one thing that goes on below.
+    // A hold stored without its lead's brief (a run kept by an older version) cannot be continued:
+    // it is dropped below like any interrupted run, with the same record.
+    const continuable = d.hold !== undefined && d.hold.ticket.leadPrompt.trim() !== '';
     if (d.hold !== undefined && !cancelling) {
       if (d.hold.recovered !== true) {
-        d.hold = { ...d.hold, recovered: true };
         d.decide('hold-closed', 'app', { id: null, label: 'restart' }, '');
+        if (continuable) d.hold = { ...d.hold, recovered: true };
       }
-      d.effects.length = 0;
-      return done;
+      if (continuable) {
+        d.effects.length = 0;
+        return done;
+      }
     }
     // ADR-0019: after a restart no stage starts by itself; the owner continues (`continueStages`).
     if (!cancelling && (runInterrupted || stageInterrupted) && hasFinalStages(d)) {

@@ -277,6 +277,61 @@ describe('how a hold closes without the lead (ADR-0046 §7.4)', () => {
   });
 });
 
+describe('Stop on a run that waits for the playbook (ADR-0046 §7)', () => {
+  it('Stop in the hold leaves no hold; the sweep and a late choice then do nothing', async () => {
+    const { s } = await guidedBoard();
+    const { runId } = await s.start();
+    expect((await s.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
+    await s.settle();
+    const run = await detailOf(s, runId);
+    expect(run.hold ?? null).toBeNull();
+    expect(['CANCELLING', 'CANCELLED']).toContain(run.status);
+    expect(await decisionsOf(s, runId)).toMatchObject([{ kind: 'hold-closed', by: 'app' }]);
+    expect(((await decisionsOf(s, runId))[0] as { subject?: unknown }).subject).toMatchObject({
+      label: 'stopped',
+    });
+    // Past the hold limit, with the lead switched off: nothing more is recorded.
+    s.clock.now = new Date(s.clock.now.getTime() + PLAYBOOK_HOLD_MS + 1000);
+    s.lead.leads.setEnabled(s.project.id, false);
+    s.control.sweep();
+    await s.settle();
+    expect(await decisionsOf(s, runId)).toHaveLength(1);
+    // "Start with" and the lead's choice are refused on the stopped run.
+    expect(
+      (await s.post(`/api/runs/${runId}/playbook`, { playbookId: 'x' })).status,
+    ).toBeGreaterThanOrEqual(400);
+    expect(s.fake.agents.filter((a) => a.spec.kind !== 'lead')).toHaveLength(0);
+  });
+
+  it('Stop on a recovered hold leaves no hold either, and Continue is refused', async () => {
+    const { s } = await guidedBoard();
+    const { runId } = await s.start();
+    const again = await setupBoard({
+      reopen: { dbPath: s.dbPath, repo: s.repo, dataDir: s.dataDir },
+    });
+    expect(
+      RunDetailDtoSchema.parse((await again.get(`/api/runs/${runId}`)).body).hold,
+    ).toMatchObject({ recovered: true });
+    expect((await again.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
+    await again.settle();
+    const run = RunDetailDtoSchema.parse((await again.get(`/api/runs/${runId}`)).body);
+    expect(run.hold ?? null).toBeNull();
+    const kept = (await again.get(`/api/runs/${runId}/decisions`)).body as {
+      decisions: { kind: string; subject: { label: string } }[];
+    };
+    expect(kept.decisions.map((d) => d.subject.label)).toEqual(['restart', 'stopped']);
+    expect((await again.post(`/api/runs/${runId}/continue`, {})).status).toBeGreaterThanOrEqual(
+      400,
+    );
+    again.control.sweep();
+    await again.settle();
+    expect(
+      ((await again.get(`/api/runs/${runId}/decisions`)).body as { decisions: unknown[] })
+        .decisions,
+    ).toHaveLength(2);
+  });
+});
+
 describe('a restart (ADR-0046 §7.5)', () => {
   it('keeps the hold, recovered, with the decision; Continue then starts the run with its own playbook', async () => {
     const { s } = await guidedBoard();
@@ -317,6 +372,26 @@ describe('a restart (ADR-0046 §7.5)', () => {
       decisions: { kind: string }[];
     };
     expect(kept.decisions.map((d) => d.kind)).toEqual(['hold-closed']);
+  });
+
+  it('a hold stored without its briefs is dropped like an interrupted run, with the restart record', async () => {
+    const { s } = await guidedBoard();
+    const { runId } = await s.start();
+    const audit = createRedesignRepositories(s.db).runAudit;
+    const stored = audit.getRunSnapshot(runId);
+    if (stored?.hold === undefined) throw new Error('the run stored no hold');
+    audit.setRunSnapshot(runId, { ...stored, hold: { openedAt: stored.hold.openedAt } });
+    const again = await setupBoard({
+      reopen: { dbPath: s.dbPath, repo: s.repo, dataDir: s.dataDir },
+    });
+    const run = RunDetailDtoSchema.parse((await again.get(`/api/runs/${runId}`)).body);
+    expect(run.hold ?? null).toBeNull();
+    expect(run.status).toBe('NEEDS_REVIEW');
+    const kept = (await again.get(`/api/runs/${runId}/decisions`)).body as {
+      decisions: { kind: string; subject: { label: string } }[];
+    };
+    expect(kept.decisions).toMatchObject([{ kind: 'hold-closed', subject: { label: 'restart' } }]);
+    expect(again.fake.agents).toHaveLength(0);
   });
 
   it('keeps a choice the lead already made, in the stored snapshot and the playbook', async () => {
