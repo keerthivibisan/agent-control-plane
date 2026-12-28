@@ -88,6 +88,7 @@ function loopOver(
     launcher: LeadTurnLauncher;
     sessions?: SessionScheduler;
     timers?: ReturnType<typeof fakeTimers>['timers'];
+    workflowOf?: (runId: string) => string | undefined;
   },
 ) {
   const log = collectingLogger();
@@ -100,6 +101,7 @@ function loopOver(
     dispatch: () => options.dispatch ?? true,
     logger: log.logger,
     ...(options.timers !== undefined && { timers: options.timers }),
+    ...(options.workflowOf !== undefined && { workflowOf: options.workflowOf }),
   });
   return { loop, sessions, log };
 }
@@ -524,6 +526,51 @@ describe('the turn brief and the yield', () => {
     expect(prompt).toContain(`noteId ${note.id}`);
     for (const event of events) expect(prompt).toContain(`eventId ${event.id}`);
     expect(prompt).toContain('yield_lead');
+    await endAndClose(session, loop);
+  });
+
+  it('shows the run’s workflow under the events when the loop can read it (ADR-0046 §12)', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const asked: string[] = [];
+    const { loop } = loopOver(s, {
+      launcher: fake.launcher,
+      workflowOf: (runId) => {
+        asked.push(runId);
+        return '1. A researcher reads the code.\n2. The lead plans.';
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(asked).toEqual([work.run.id]);
+    expect(session.input.prompt).toContain("This run's workflow, step by step");
+    expect(session.input.prompt).toContain('1. A researcher reads the code.');
+    expect(session.input.prompt).toContain('view_workflow');
+    // The key legend explains the event keys the richer flows add (plan:, failure:, fix:).
+    for (const prefix of ['plan:', 'failure:', 'fix:', 'agent-run:']) {
+      expect(session.input.prompt).toContain(prefix);
+    }
+    await endAndClose(session, loop);
+  });
+
+  it('goes without the workflow when it cannot be read, and logs the run id only', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const { loop, log } = loopOver(s, {
+      launcher: fake.launcher,
+      workflowOf: () => {
+        throw new Error('no program for this run');
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.prompt).not.toContain("This run's workflow");
+    expect(session.input.prompt).toContain(`runId ${work.run.id}`);
+    expect(log.lines.some((l) => l.message === 'lead turn workflow unreadable')).toBe(true);
     await endAndClose(session, loop);
   });
 

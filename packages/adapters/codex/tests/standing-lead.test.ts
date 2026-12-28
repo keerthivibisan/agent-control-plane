@@ -24,7 +24,16 @@ describe('the standing lead’s dynamic tools', () => {
     expect(props('yield_lead')).toEqual(['runId', 'handledEventIds', 'noteUpdates']);
     expect(props('ask_owner')).toEqual(['runId', 'question']);
     for (const tool of tools) expect(tool.inputSchema['additionalProperties']).toBe(false);
-    expect(tools.map((t) => t.name)).not.toContain('submit_plan');
+    // ADR-0046 §12: the same standing set as Claude's, with the plan and the re-route run-scoped.
+    expect(props('submit_plan')).toContain('runId');
+    expect(props('reroute_fix')).toEqual(['fixId', 'changeId', 'to', 'note', 'runId']);
+    for (const name of ['post_review', 'submit_review', 'report_work', 'ask_lead']) {
+      expect(tools.map((t) => t.name)).not.toContain(name);
+    }
+    expect(tools.find((t) => t.name === 'submit_plan')?.description).toContain(
+      'no separate planner',
+    );
+    expect(tools.find((t) => t.name === 'reroute_fix')?.description).toContain('changeId');
     expect(tools.find((t) => t.name === 'yield_lead')?.description).toContain('End this turn');
     expect(tools.find((t) => t.name === 'list_agents')?.description).toContain('Pass runId');
   });
@@ -60,7 +69,7 @@ describe('the standing lead’s dynamic tools', () => {
       handledEventIds: [],
       noteUpdates: [],
     });
-    for (const tool of ['submit_plan', 'reroute_fix', 'report_work']) {
+    for (const tool of ['report_work', 'post_review', 'submit_review']) {
       const refused = await callLeadTool(spec, { tool, namespace: null, arguments: {} });
       expect(refused.success).toBe(false);
       expect(refused.contentItems[0]?.text).toBe(NOT_OFFERED);

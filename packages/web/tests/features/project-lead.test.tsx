@@ -115,7 +115,7 @@ describe('the opt-in', () => {
     });
     renderPage(s);
     const blocked = await screen.findByTestId('lead-blocked');
-    expect(blocked.textContent).toContain('The lead does not support this project’s workflow yet:');
+    expect(blocked.textContent).toContain('The lead cannot serve this project’s workflow:');
     expect(
       within(blocked)
         .getAllByRole('listitem')
@@ -124,6 +124,58 @@ describe('the opt-in', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Switch on' }).disabled).toBe(
       true,
     );
+  });
+
+  describe('the lead-ready template', () => {
+    const issue = 'The workflow has no lead block; the standing lead needs one.';
+
+    it('asks first, says it replaces the workflow, then applies it with the owner token', async () => {
+      const world: World = { lead: lead({ flowIssues: [issue] }) };
+      const s = server(world, {
+        [`POST ${LEAD}/template`]: () => {
+          world.lead = lead();
+          return jsonResponse(200, world.lead);
+        },
+      });
+      renderPage(s);
+      fireEvent.click(await screen.findByRole('button', { name: 'Use a lead-ready template' }));
+      // Nothing is sent before the owner confirms.
+      expect(mutations(s)).toEqual([]);
+      expect(screen.getByText(/replaces the project’s whole workflow/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Replace the workflow' }));
+      await waitFor(() => expect(screen.queryByTestId('lead-blocked')).toBeNull());
+      expect(mutations(s)).toEqual([{ method: 'POST', path: `${LEAD}/template`, body: {} }]);
+      expect(s.csrf).toEqual([CSRF]);
+    });
+
+    it('sends nothing when the owner keeps the workflow', async () => {
+      const s = server({ lead: lead({ flowIssues: [issue] }) });
+      renderPage(s);
+      fireEvent.click(await screen.findByRole('button', { name: 'Use a lead-ready template' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Keep my workflow' }));
+      expect(mutations(s)).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Use a lead-ready template' })).toBeTruthy();
+    });
+
+    it('says in plain words that a run is still open when the server refuses', async () => {
+      const s = server(
+        { lead: lead({ flowIssues: [issue] }) },
+        { [`POST ${LEAD}/template`]: refusal(409, 'project_busy', 'Server words, not shown.') },
+      );
+      renderPage(s);
+      fireEvent.click(await screen.findByRole('button', { name: 'Use a lead-ready template' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Replace the workflow' }));
+      const alert = within(await screen.findByTestId('lead-error')).getAllByRole('alert')[0];
+      if (alert === undefined) throw new Error('no alert');
+      expect(alert.textContent).toContain('run that has not ended');
+      expect(alert.textContent).not.toContain('Server words');
+    });
+
+    it('is not offered when the workflow has no issue', async () => {
+      renderPage(server({ lead: lead() }));
+      await screen.findByRole('button', { name: 'Switch on' });
+      expect(screen.queryByRole('button', { name: 'Use a lead-ready template' })).toBeNull();
+    });
   });
 
   it('says a lead that is on but lost its VM is not working, and still lets the owner switch it off', async () => {

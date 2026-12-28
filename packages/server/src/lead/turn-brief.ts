@@ -18,14 +18,24 @@ export interface LeadTurnBriefInput {
   answers?: readonly ProjectLeadQuestion[];
   /** The lead's own open questions, so it does not ask them again. */
   openQuestions?: readonly ProjectLeadQuestion[];
+  /**
+   * ADR-0046 §12: the run's workflow in words (the lead's playbook text of ADR-0040: the stages in
+   * run order, each failure under its stage, then the agents), so the lead knows which blocks the
+   * run has. Omitted when the run has none to show.
+   */
+  workflow?: string;
 }
+
+/** Said once under the events, so a key reads as a fact (ADR-0046 §12.2). */
+const KEY_LEGEND =
+  'An event key names the fact: agent-run: a specialist (a researcher, planner, helper, tester or reviewer) ended its turn; review:, checks: and block-checks: a change was reviewed or checked; plan: the owner decided a plan; failure: the workflow sent a failure to you to decide; fix: the workflow started or moved a fix (reroute_fix can move a running one); run: the run started or ended.';
 
 const KIND_LINE: Record<ProjectLeadEventRecord['kind'], string> = {
   run_started: 'the run started',
-  plan_decided: 'a plan was decided',
+  plan_decided: 'a plan was decided (approved, or sent back for changes)',
   specialist_question: 'a specialist asked a question',
   specialist_finished: 'a specialist finished its turn',
-  checks_failed: 'checks failed',
+  checks_failed: 'checks or tests failed',
   review_failed: 'a review sent a change back',
   owner_reply: 'the owner replied',
   handover_milestone: 'the run reached a milestone',
@@ -45,6 +55,14 @@ export function leadTurnBrief(input: LeadTurnBriefInput): string {
   lines.push('', 'What happened (oldest first; eventId, then what):');
   for (const event of input.events) {
     lines.push(`- eventId ${event.id}: ${KIND_LINE[event.kind]} (${event.sourceKey})`);
+  }
+  lines.push(KEY_LEGEND);
+  if (input.workflow !== undefined && input.workflow.trim() !== '') {
+    lines.push(
+      '',
+      "This run's workflow, step by step (who does what, when, and where failures go; view_workflow shows it again):",
+      input.workflow,
+    );
   }
   const answers = input.answers ?? [];
   if (answers.length > 0) {

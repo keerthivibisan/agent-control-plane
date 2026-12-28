@@ -4,6 +4,7 @@ import {
   isActiveAgentStatus,
   isTerminalRunStatus,
   TERMINAL_AGENT_STATUSES,
+  type EngineEffect,
   type RunState,
 } from '@acp/orchestrator';
 import { errorFields, type Logger } from '../logger.js';
@@ -28,11 +29,19 @@ export interface LeadMilestone {
 const plain = (text: string): string => text.replace(/[^A-Za-z0-9:._\-/]/g, '_');
 
 /**
- * The milestones one engine transition made, from the two states alone (pure). `prev` is null for
- * a run that was just created. Helper finished, review result, check result, a question answered
- * and the run's end; the owner's own messages come from the chat call (`ownerMessage`).
+ * The milestones one engine transition made, from the two states and its effects (pure). `prev` is
+ * null for a run that was just created. Helper finished (any agent: a researcher, a planner, a
+ * tester or a final reviewer too), review result, check result, a question answered and the run's
+ * end; and, from the effects, a plan the owner decided and a failure the workflow routed (a fix
+ * started or moved, or one that waits for the lead). The owner's own messages come from the chat
+ * call (`ownerMessage`). ADR-0046 §12: none of these is new as a kind; each keeps a source key of
+ * ids only.
  */
-export function milestonesOf(prev: RunState | null, next: RunState): LeadMilestone[] {
+export function milestonesOf(
+  prev: RunState | null,
+  next: RunState,
+  effects: readonly EngineEffect[] = [],
+): LeadMilestone[] {
   const out: LeadMilestone[] = [];
   const runId = next.run.id;
   if (prev === null) {
@@ -75,6 +84,17 @@ export function milestonesOf(prev: RunState | null, next: RunState): LeadMilesto
         sourceKey: `block-checks:${agent.id}:${round}:${block}:${agent.change?.headCommit ?? 'unsealed'}`,
       });
     }
+    // A specialist (a helper, a researcher, a tester, a reviewer) asked its parent, the lead, a
+    // question: its count of open questions rose. The text reaches the lead's next brief from the
+    // engine's own notice; the event wakes it. The count and the time tell two questions apart.
+    if ((agent.openQuestions ?? 0) > (was.openQuestions ?? 0)) {
+      out.push({
+        kind: 'specialist_question',
+        sourceKey: plain(
+          `question:${agent.id}:asked:${agent.openQuestions ?? 0}:${next.run.updatedAt}`,
+        ),
+      });
+    }
     // A question the agent asked was answered: its count of open questions fell to none. The
     // transition's own time tells two answers apart.
     if ((was.openQuestions ?? 0) > 0 && (agent.openQuestions ?? 0) === 0) {
@@ -82,6 +102,36 @@ export function milestonesOf(prev: RunState | null, next: RunState): LeadMilesto
         kind: 'owner_reply',
         sourceKey: plain(`question:${agent.id}:answered:${next.run.updatedAt}`),
       });
+    }
+  }
+  for (const effect of effects) {
+    // A plan the owner approved or sent back (or Full auto approved): a lead that writes the plan
+    // itself, or starts helpers once it is approved, has no other word of it (its engine notice
+    // goes to a lead that has no session of its own).
+    if (effect.type === 'plan-decided') {
+      out.push({
+        kind: 'plan_decided',
+        sourceKey: `plan:${effect.planId}:decided:${effect.status}`,
+      });
+    }
+    if (effect.type === 'failure-routed') {
+      if (effect.kind === 'to-lead') {
+        // The workflow sends this failure to the lead, who decides: nobody works on it until then.
+        out.push({
+          kind: effect.event === 'review-rework' ? 'review_failed' : 'checks_failed',
+          sourceKey: plain(
+            `failure:${runId}:to-lead:${effect.event}:${effect.sourceNodeId ?? 'ticket'}:${effect.reason ?? 'none'}:${effect.round ?? 0}:${next.run.updatedAt}`,
+          ),
+        });
+      } else {
+        // A fix the workflow started or moved: the lead may still move it (`reroute_fix`).
+        out.push({
+          kind: 'handover_milestone',
+          sourceKey: plain(
+            `fix:${effect.fixId ?? 'none'}:${effect.kind}:${effect.fixerAgentRunId ?? 'lead'}`,
+          ),
+        });
+      }
     }
   }
   if (isTerminalRunStatus(next.run.status) && !isTerminalRunStatus(prev.run.status)) {
@@ -123,7 +173,7 @@ export interface StandingLead {
   /** Whether the run was created in standing mode (a stored fact, read without the flag). */
   isStanding(runId: string): boolean;
   /** Records the milestones of one engine transition. Never throws. */
-  observe(prev: RunState | null, next: RunState): void;
+  observe(prev: RunState | null, next: RunState, effects?: readonly EngineEffect[]): void;
   /** The owner wrote to the run. `messageId` is the stored message's id, never its text. */
   ownerMessage(run: { id: string; projectId: string; ticketId: string | null }, id: string): void;
 }
@@ -171,10 +221,10 @@ export function createStandingLead(deps: StandingLeadDeps): StandingLead {
     isStanding(runId) {
       return deps.modeOf(runId) === 'standing';
     },
-    observe(prev, next) {
+    observe(prev, next, effects) {
       if (!deps.dispatch()) return;
       try {
-        recordAll(next.run, milestonesOf(prev, next));
+        recordAll(next.run, milestonesOf(prev, next, effects));
       } catch (error) {
         deps.logger.log('error', 'lead events not recorded', {
           runId: next.run.id,

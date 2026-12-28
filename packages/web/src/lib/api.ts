@@ -1835,7 +1835,8 @@ export function putProjectPolicy(
 //
 // GET /api/projects/:id/lead → ProjectLeadDto. Every change is the owner's, with the CSRF header,
 // and answers the lead again: PUT …/lead/settings (the opt-in), PUT and DELETE …/lead/notes/:id,
-// DELETE …/lead/questions/:id, POST …/lead/questions/:id/answer and POST …/lead/continue. A server
+// DELETE …/lead/questions/:id, POST …/lead/questions/:id/answer, POST …/lead/continue and
+// POST …/lead/template. A server
 // without the lead routes (demo mode, or before 0.6.0) answers 404 to the read (`isLeadUnavailable`).
 
 export const projectLeadPaths = {
@@ -1848,6 +1849,7 @@ export const projectLeadPaths = {
   answer: (projectId: string, questionId: string) =>
     `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}/answer`,
   continue: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/continue`,
+  template: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/template`,
 } as const;
 
 export const projectLeadSchemas = { lead: ProjectLeadDtoSchema } as const;
@@ -1928,6 +1930,14 @@ export function answerProjectLeadQuestion(
     checked(PostProjectLeadAnswerRequestSchema, { answer }, path),
     projectLeadSchemas.lead,
   );
+}
+
+/**
+ * ADR-0046 step B: the owner's "Use a lead-ready template". The server replaces the project's
+ * workflow with a supported template, and refuses (409 `project_busy`) while a run is open.
+ */
+export function applyLeadTemplate(client: ApiClient, projectId: string) {
+  return controlPost(client, projectLeadPaths.template(projectId), {}, projectLeadSchemas.lead);
 }
 
 /** The owner's Continue after a restart, or for events that were blocked after three tries. */

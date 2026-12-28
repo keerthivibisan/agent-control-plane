@@ -5352,8 +5352,17 @@ export const LEAD_COPY = {
       'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
     needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',
     settings: 'the project’s Settings',
-    workflow: 'The lead does not support this project’s workflow yet:',
+    workflow: 'The lead cannot serve this project’s workflow:',
     failed: 'The setting was not saved.',
+    template: {
+      button: 'Use a lead-ready template',
+      question:
+        'This replaces the project’s whole workflow with Today’s setup and a separate planner. Your current workflow is not kept. Replace it?',
+      confirm: 'Replace the workflow',
+      keep: 'Keep my workflow',
+      working: 'Replacing…',
+      failed: 'The workflow was not replaced.',
+    },
   },
   state: {
     label: 'Right now',
@@ -5467,6 +5476,10 @@ export const LEAD_COPY = {
     lead_needs_vm:
       'The project lead works inside the project’s VM. Create the VM first, in Settings.',
     lead_off: 'The lead is off. Switch it on first.',
+    project_busy:
+      'This project has a run that has not ended. Wait for it, or stop it, before changing the workflow.',
+    lead_workflow_supported:
+      'The workflow already works with the project lead. Nothing was changed.',
     question_closed: 'This question was already answered or dismissed.',
     lead_notes_full: 'The notes would be over their size limit. Shorten them first.',
   } as Record<string, string>,
