@@ -305,10 +305,16 @@ export const RunDetailDtoSchema = RunSummaryDtoSchema.extend({
   decisions: z.array(RunDecisionSchema).optional(),
   /**
    * ADR-0046 §7: the playbook hold, while it is open: the run waits for the lead's choice (or the
-   * owner's "Start with"), and no agent has started. Absent or null once it is closed.
+   * owner's "Start with"), and no agent has started. After a restart it stays, `recovered`, until
+   * the owner's Continue. Absent or null once it is closed.
    */
   hold: z
-    .object({ openedAt: IsoTimestampSchema, expiresAt: IsoTimestampSchema })
+    .object({
+      openedAt: IsoTimestampSchema,
+      expiresAt: IsoTimestampSchema,
+      /** A restart ended the wait: the run starts with its own playbook at the owner's Continue. */
+      recovered: z.literal(true).optional(),
+    })
     .nullable()
     .optional(),
 });

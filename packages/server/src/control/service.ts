@@ -4317,6 +4317,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       dto.hold = {
         openedAt: hold.openedAt,
         expiresAt: new Date(Date.parse(hold.openedAt) + PLAYBOOK_HOLD_MS).toISOString(),
+        ...(hold.recovered === true && { recovered: true as const }),
       };
     }
     const integration = live.state.integration;
@@ -4511,7 +4512,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         }
         const run = live.state.run;
         // ADR-0046 §7.4: a hold ends when the lead is off or no longer serves, or at its limit.
-        if (live.state.hold !== undefined) {
+        if (live.state.hold !== undefined && live.state.hold.recovered !== true) {
           const closer =
             deps.standingLead?.serves(run.projectId) !== true
               ? 'lead-off'

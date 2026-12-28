@@ -5164,6 +5164,14 @@ export const LEAD_AUTONOMY_COPY = {
     holdFallback: (name: string) => `If it does not choose, the run starts with “${name}”.`,
     holdFallbackNone: 'If it does not choose, the run starts with the project’s workflow.',
     holdUntil: (when: string) => `The wait ends at ${when}.`,
+    holdRecoveredTitle: 'The app restarted while the run waited for the project lead',
+    holdRecoveredText: (name: string) =>
+      `Nothing has started. Continue starts the run with “${name}”.`,
+    holdRecoveredTextNone:
+      'Nothing has started. Continue starts the run with the project’s workflow.',
+    holdRecoveredAction: 'Continue',
+    holdRecoveredPending: 'Starting…',
+    holdRecoveredFailed: 'The run could not be continued.',
     startWith: (name: string) => `Start with ${name}`,
     startWithLabel: 'Start now with',
     startWithFailed: 'The run could not be started with that playbook.',

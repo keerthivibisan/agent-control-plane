@@ -18,15 +18,14 @@ import type {
   WorkflowNodeId,
 } from '@acp/core';
 import { recordChangeDecision } from './change-commands.js';
-import { applyCommand, beginTicketRun } from './commands.js';
-import type { Draft } from './draft.js';
+import { applyCommand, startFromHold } from './commands.js';
 import { refusal } from './errors.js';
 import type { Refusal } from './errors.js';
 import { lineageOf, roundsKeyOf, routeFailure, whenRouteFor } from './failure-router.js';
 import { isFinalChangeState, leadRoundsUsed } from './loop.js';
 import { checkRunActive } from './policy.js';
 import { programOf } from './program.js';
-import { hasReviewableChange, nodeProvider, stageOf } from './stages.js';
+import { hasReviewableChange, stageOf } from './stages.js';
 import type { EngineAgent, EngineContext, EngineResult, RunHold, RunState } from './state.js';
 
 /**
@@ -47,14 +46,13 @@ export function v3GraphOf(view: { graph?: RunState['graph'] }): WorkflowGraphV3 
 }
 
 /** What a lead tool needs before it may decide anything: the mode, a ticket run, a v3 graph. */
-function checkMayDecide(state: RunState): Refusal | null {
+function checkMayDecide(state: RunState, o: { planning?: boolean } = {}): Refusal | null {
   if (!leadMayDecide(state.leadAutonomy)) return refusal('not-lead', STRICT_REFUSAL);
   if (state.run.ticketId === null || v3GraphOf(state) === undefined) {
     return refusal('invalid-input', "This run's workflow cannot be changed by a decision.");
   }
-  // The hold's PLANNING is not an active status, but a lead may skip a block in the turn that
-  // chooses the playbook (§7.3).
-  return state.hold !== undefined && state.run.status === 'PLANNING'
+  // A skip may come in the turn that chose the playbook, while the run still plans (§7.3).
+  return o.planning === true && state.run.status === 'PLANNING'
     ? null
     : checkRunActive(state.run.status);
 }
@@ -100,21 +98,6 @@ function compileRefusal(state: RunState, choice: PlaybookChoice): Refusal | null
 }
 
 /**
- * The run starts from its hold: the graph the run holds now compiles, the lead takes its node's
- * settings, and the first agents start as `createRun` would have started them (§7.4).
- */
-function startFromHold(d: Draft, hold: RunHold): { value: undefined } | Refusal {
-  d.hold = undefined;
-  const program = d.program();
-  const lead = d.lead();
-  if (lead !== undefined) {
-    lead.stage = program.lead.id;
-    lead.provider = nodeProvider(program, program.lead.id);
-  }
-  return beginTicketRun(d, program, hold.ticket);
-}
-
-/**
  * The lead's or the owner's choice of playbook while the hold is open (§6.1, §7.4, §8). The
  * lead's choice must keep the floor (§4.4) and, in `open`, add at most 4 blocks; the owner's
  * "Start with" may name any playbook (the owner's own settings are not a floor for the owner).
@@ -128,7 +111,7 @@ export function chooseRunPlaybook(
 ): EngineResult {
   return applyCommand(state, ctx, (d) => {
     const hold = d.hold;
-    if (hold === undefined) {
+    if (hold === undefined || hold.recovered === true) {
       return refusal(
         'invalid-input',
         'The playbook can only be chosen while the run waits for the choice; that time is over.',
@@ -186,7 +169,7 @@ export function closeHold(
 ): EngineResult {
   return applyCommand(state, ctx, (d) => {
     const hold = d.hold;
-    if (hold === undefined) {
+    if (hold === undefined || hold.recovered === true) {
       return refusal('invalid-input', 'The run does not wait for a playbook choice.');
     }
     d.decide('hold-closed', closer === 'owner' ? 'owner' : 'app', { id: null, label: closer }, '');
@@ -197,7 +180,11 @@ export function closeHold(
 /** True when the hold's limit has passed (§7.4); the sweep closes it as `timeout`. */
 export function isHoldOverdue(state: RunState, now: Date, holdMs: number): boolean {
   const hold = state.hold;
-  return hold !== undefined && now.getTime() - Date.parse(hold.openedAt) >= holdMs;
+  return (
+    hold !== undefined &&
+    hold.recovered !== true &&
+    now.getTime() - Date.parse(hold.openedAt) >= holdMs
+  );
 }
 
 // ------------------------------------------------------------------------ skip_block (§6.2)
@@ -310,7 +297,17 @@ export function skipBlock(
   input: { block: WorkflowNodeId; reason: string },
   ctx: EngineContext,
 ): EngineResult<string> {
-  const mayDecide = checkMayDecide(state);
+  // §7.3: a choice of playbook replaces the run's graph, so a skip made before it would be undone.
+  if (state.hold !== undefined) {
+    return {
+      ok: false,
+      refusal: refusal(
+        'run-not-active',
+        'Choose the playbook first; skip blocks after the wait for your choice has ended.',
+      ),
+    };
+  }
+  const mayDecide = checkMayDecide(state, { planning: true });
   if (mayDecide !== null) return { ok: false, refusal: mayDecide };
   const graph = v3GraphOf(state);
   if (graph === undefined) return { ok: false, refusal: refusal('invalid-input', 'No workflow.') };

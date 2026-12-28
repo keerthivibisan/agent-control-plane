@@ -117,9 +117,12 @@ stay rules of the engine whatever the lead decides.
    (§6.4) never changes it. The chosen playbook is no weaker when it keeps:
    - every **required role** of the floor playbook, as a required block (derived roles, not ids);
    - every **Checks block** of the floor playbook: the same command set at the same placement
-     level (change, final);
+     level (change, final) **and the same failure route** (a failure sent to the lead where the
+     floor sends it to the owner takes the owner's decision away);
    - the **Author block**, if the floor playbook has one;
-   - every **gate** (Plan approval, ticket merge, owner merge, Done) the floor playbook has;
+   - every **gate** (Plan approval, ticket merge, owner merge, Done) the floor playbook has, and a
+     Plan approval that asks the owner stays one that asks (the chosen one is not automatic where
+     the floor's is not);
    - **approval modes no looser**, compared role by role (ADR-0021, ADR-0022 order: ask-first
      stricter than approve-edits stricter than Full auto). A role can have several blocks
      (§12.1), so the rule is: **every** block of the chosen playbook is as strict as, or stricter
@@ -215,7 +218,11 @@ names and schemas from that definition, so a Codex lead has them exactly as a Cl
    lead does not choose.
 3. The standing lead's first turn (woken by `run_started`, ADR-0044 §3) reads the ticket, the
    playbooks (with their descriptions and required blocks) and the run, and calls
-   `choose_playbook`. It may also call `skip_block` in the same turn.
+   `choose_playbook`. **While the hold is open the engine accepts no other tool of the run than
+   `choose_playbook` and `view_workflow`** (no `submit_plan`, no `skip_block`, no agent tool), and
+   the owner cannot decide a plan: a plan or a skip made now would refer to a graph the choice
+   replaces. `skip_block` works once the hold has closed ("choose the playbook first; skip blocks
+   after").
 4. The hold closes, and the agents start, on the first of: the lead's `choose_playbook`; the
    owner's "Start with <playbook>" button (`POST /api/runs/:id/playbook`, CSRF, may name another
    playbook); the lead being switched off or no longer serving; or the **hold limit**
@@ -225,9 +232,12 @@ names and schemas from that definition, so a Codex lead has them exactly as a Cl
 5. A turn that is interrupted leaves the hold open; its events return to the queue as in
    ADR-0044 §3, and the hold limit bounds the wait. **A choice the lead already made is in the
    run's snapshot (§2.3) and stands after a restart.** After a restart no hold is open: a held
-   run is recovered as any run that has not started agents is (it needs the owner's Continue, which
-   starts the playbook in the snapshot, the lead's choice if it was accepted, else the one the run
-   was created with).
+   run keeps its hold, marked **recovered**, and waits for the owner's Continue
+   (`POST /api/runs/:id/continue`), which starts the playbook in the snapshot (the lead's choice if
+   it was accepted, else the one the run was created with). The hold's briefs are stored with the
+   snapshot (made from the ticket's own text, which the app already stores) so Continue can start
+   the run. A recovered hold takes no choice from the lead, no limit runs, and nothing starts by
+   itself; a `hold-closed` decision with the label `restart` is recorded once.
 6. **The hold's time does not count toward `runTimeoutMs`**: the run's clock starts when the hold
    closes.
 7. A project in `strict`, a per-ticket lead, a project whose lead is off, and a run whose
@@ -388,9 +398,10 @@ the owner has moved flows to playbooks.
    gate, and it cannot loosen an approval mode. Required blocks are never skipped. Checks blocks
    are never skipped, and a skip whose cascade would remove one is refused. The merge and publish
    rules (§5.2) do not depend on the playbook. Every choice is a recorded decision the owner sees.
-   What the standing lead decides in the hold is shown in the plan approval before the plan is
-   approved (in Full auto, after); a per-ticket lead's skips are shown on the run page after the
-   approval (§9.3). The owner's own choice at Start is never overridden (§2.1). An owner who wants
+   The standing lead's choice of playbook (made in the hold) and the skips it makes once the hold
+   has closed, while the run still plans, are shown in the plan approval before the plan is
+   approved (in Full auto, after); a skip made later, and a per-ticket lead's skips, are shown on
+   the run page after the approval (§9.3). The owner's own choice at Start is never overridden (§2.1). An owner who wants
    no choice sets `strict`, or leaves `selectableByLead` off.
 2. **Prompt injection in a ticket.** A ticket's title and description reach the lead quoted as
    data (ADR-0044 step 6). Whatever they say, the lead can only call the tools of ADR-0044 §5 and
@@ -533,9 +544,10 @@ these points the text above leaves open or where the build differs:
   disagree. The server builds the playbook choice (`createHoldPlanner`) and persists the snapshot,
   hold and decisions in the same transaction as the command (`orchestration_runs.limits` JSON and
   `run_decisions`; migration 0027).
-- **Restart during the hold.** The hold is not resumed. The run is recovered like any run that has
-  not started (NEEDS_REVIEW) and a `hold-closed` decision with the label `restart` is recorded.
-  A restart after an accepted choice reads the stored snapshot (tested).
+- **Restart during the hold.** The run keeps its hold, marked recovered, with its briefs stored in
+  the snapshot; the run page shows "Continue", which starts the playbook in the snapshot (tested).
+  A `hold-closed` decision with the label `restart` is recorded once. A restart after an accepted
+  choice reads the stored snapshot (tested).
 - **`repeat_loop`.** On a rework arrow it shares `request_rework`'s round count and cap; on a When
   arrow it needs a failure recorded for that arrow in this process (in memory, lost on a restart).
 - **Skipped blocks on the run page** are listed in the decisions panel as struck-through names, not

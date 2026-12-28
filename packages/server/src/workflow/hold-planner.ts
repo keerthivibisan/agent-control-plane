@@ -1,6 +1,7 @@
 import {
   composeOpenTeam,
   deriveRoles,
+  isRequiredBlock,
   playbookNameKey,
   roleKeyOf,
   type AgentNode,
@@ -103,7 +104,7 @@ export function infoOf(playbook: Playbook): HoldPlaybookInfo {
         id: n.id,
         label: n.label,
         role: derived?.ok === true ? roleLabel(derived.role) : 'unclear',
-        required: n.requirement === 'required',
+        required: isRequiredBlock(playbook.graph, n.id),
       },
     ];
   });

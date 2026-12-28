@@ -535,6 +535,11 @@ export interface RecordedFailure {
  */
 export interface RunHold {
   openedAt: string;
+  /**
+   * A restart ended the wait (§7.5): the lead's choice is no longer possible and no limit runs.
+   * The run keeps its playbook and waits for the owner's Continue, which starts it (`continueStages`).
+   */
+  recovered?: true;
   floor: WorkflowGraphV3;
   ticket: {
     ticketId: string;

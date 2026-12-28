@@ -11,6 +11,7 @@ import type {
 import {
   chooseRunPlaybook,
   closeHold,
+  continueStages,
   createRun,
   isHoldOverdue,
   ownerChat,
@@ -259,6 +260,20 @@ describe('the floor (ADR-0046 §4.4), refusal by part', () => {
     expect(refusedFor(strict, loose)).toContain('asks for less approval');
   });
 
+  it('a plan gate that approves by itself, where the floor asks the owner', () => {
+    const auto = swap(todays(), (n) => (n.type === 'plan-approval' ? { ...n, auto: true } : n));
+    const asks = swap(todays(), (n) => (n.type === 'plan-approval' ? { ...n, auto: false } : n));
+    expect(refusedFor(asks, auto)).toContain('approves plans by itself');
+    // The other way round (the floor is automatic) is no weaker.
+    expect(ok(choose(held(auto, { floor: auto }), asks)).state.hold).toBeUndefined();
+  });
+
+  it('a Checks block whose failures go to the lead, where the floor sends them to the owner', () => {
+    const route = (r: 'owner' | 'lead') =>
+      swap(todays(), (n) => (n.type === 'checks' ? { ...n, onFailure: r } : n));
+    expect(refusedFor(route('owner'), route('lead'))).toContain('lacks the Checks block');
+  });
+
   it("the owner's own start is not held to the floor", () => {
     const s = held(todays(), { floor: todays() });
     const r = ok(choose(s, leadOnly(), 'owner'));
@@ -369,13 +384,43 @@ describe('the hold closes without a choice (ADR-0046 §7.4)', () => {
     ).toBe(false);
   });
 
-  it('a restart during the hold leaves none open, records it and relaunches nothing', () => {
+  it('a restart during the hold keeps it, marked recovered, and starts nothing', () => {
     const r = ok(recoverAfterRestart(held(), makeCtx(3000)));
-    expect(r.state.hold).toBeUndefined();
-    expect(r.state.run.status).toBe('NEEDS_REVIEW');
+    expect(r.state.hold).toMatchObject({ recovered: true, ticket: TICKET_BRIEF });
+    expect(r.state.run.status).toBe('PLANNING');
     expect(r.effects).toEqual([]);
+    expect(r.state.agents.map((a) => [a.kind, a.status])).toEqual([['lead', 'QUEUED']]);
     expect(r.state.decisions?.map((d) => [d.kind, d.subject.label])).toEqual([
       ['hold-closed', 'restart'],
     ]);
+  });
+
+  it('a recovered hold takes no choice from the lead and no limit or closer from the app', () => {
+    const r = ok(recoverAfterRestart(held(), makeCtx(3000)));
+    expect(message(choose(r.state, leadOnly()))).toContain('that time is over');
+    expect(refused(closeHold(r.state, 'timeout', makeCtx(4000)))).toBe('invalid-input');
+    expect(isHoldOverdue(r.state, new Date(T0 + 9e9), 600_000)).toBe(false);
+  });
+
+  it("the owner's Continue starts the playbook in the snapshot after a restart", () => {
+    const recovered = ok(recoverAfterRestart(held(), makeCtx(3000))).state;
+    // A second restart records nothing more and keeps the hold.
+    const again = ok(recoverAfterRestart(recovered, makeCtx(3500))).state;
+    expect(again.decisions).toHaveLength(1);
+    const r = ok(continueStages(again, makeCtx(4000)));
+    expect(r.state.hold).toBeUndefined();
+    expect(r.state.run.status).toBe('PLANNING');
+    expect(r.state.graph).toEqual(held().graph);
+    expect(r.effects.some((e) => e.type === 'start-agent')).toBe(true);
+    // It is the same start a run without a hold makes.
+    const plain = ok(create(todays(), { hold: false }));
+    expect(r.effects.map((e) => e.type).sort()).toEqual(plain.effects.map((e) => e.type).sort());
+    expect(r.state.agents.map((a) => a.kind).sort()).toEqual(
+      plain.state.agents.map((a) => a.kind).sort(),
+    );
+  });
+
+  it('Continue refuses a hold that is still open (nothing was recovered)', () => {
+    expect(refused(continueStages(held(), makeCtx(4000)))).toBe('run-not-active');
   });
 });

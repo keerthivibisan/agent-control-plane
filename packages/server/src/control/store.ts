@@ -171,10 +171,23 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       snapshot.graph = state.graph;
       snapshot.graphContext = state.graphContext;
     }
-    // ADR-0046 §3, §7: the autonomy the run started under, and an open hold's start time (the
-    // briefs stay in memory: no hold survives a restart).
+    // ADR-0046 §3, §7: the autonomy the run started under, and an open hold with the briefs the
+    // run starts with, so a restart cannot lose them (the owner's Continue starts the run).
     if (state.leadAutonomy !== undefined) snapshot.leadAutonomy = state.leadAutonomy;
-    if (state.hold !== undefined) snapshot.hold = { openedAt: state.hold.openedAt };
+    if (state.hold !== undefined) {
+      const { ticket } = state.hold;
+      snapshot.hold = {
+        openedAt: state.hold.openedAt,
+        ...(state.hold.recovered === true && { recovered: true as const }),
+        ticket: {
+          leadPrompt: ticket.leadPrompt,
+          ...(ticket.plannerPrompt !== undefined && { plannerPrompt: ticket.plannerPrompt }),
+          ...(ticket.researcherPrompt !== undefined && {
+            researcherPrompt: ticket.researcherPrompt,
+          }),
+        },
+      };
+    }
     return snapshot;
   }
 
@@ -792,13 +805,22 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           state.graphContext = snapshot.graphContext;
         }
         if (snapshot.leadAutonomy !== undefined) state.leadAutonomy = snapshot.leadAutonomy;
-        // The hold's briefs are not stored: a loaded hold only lets recovery close it and record
-        // that (§7.5). Nothing starts from it.
+        // ADR-0046 §7.5: the hold with its briefs. Recovery marks it recovered; the owner's
+        // Continue starts the playbook of the snapshot's graph with these briefs.
         if (snapshot.hold !== undefined && snapshot.graph?.version === 3) {
+          const briefs = snapshot.hold.ticket;
           state.hold = {
             openedAt: snapshot.hold.openedAt,
+            ...(snapshot.hold.recovered === true && { recovered: true as const }),
             floor: snapshot.graph,
-            ticket: { ticketId: run.ticketId ?? '', leadPrompt: '' },
+            ticket: {
+              ticketId: run.ticketId ?? '',
+              leadPrompt: briefs?.leadPrompt ?? '',
+              ...(briefs?.plannerPrompt !== undefined && { plannerPrompt: briefs.plannerPrompt }),
+              ...(briefs?.researcherPrompt !== undefined && {
+                researcherPrompt: briefs.researcherPrompt,
+              }),
+            },
           };
         }
       }
