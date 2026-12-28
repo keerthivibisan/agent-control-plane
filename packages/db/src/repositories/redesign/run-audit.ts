@@ -1,5 +1,7 @@
 import {
   ApprovalModeSchema,
+  IsoTimestampSchema,
+  LeadAutonomySchema,
   ChangeReviewerModeSchema,
   ManagedProviderIdSchema,
   ProjectAgentSetupSchema,
@@ -15,6 +17,8 @@ import {
   type ApprovalMode,
   type ChangeReviewerMode,
   type CompileContext,
+  type IsoTimestamp,
+  type LeadAutonomy,
   type ProjectApprovals,
   type ProjectWorkflow,
   type WorkflowNodeId,
@@ -79,6 +83,17 @@ export interface StoredRunSnapshot extends StoredRunLimits {
    */
   graph?: AnyWorkflowGraph;
   graphContext?: CompileContext;
+  /**
+   * ADR-0046 §3: the lead autonomy mode the run started under. Absent for `strict` and for runs
+   * before it (the engine's `RunState.leadAutonomy`).
+   */
+  leadAutonomy?: LeadAutonomy;
+  /**
+   * ADR-0046 §7: an open playbook hold (the engine's `RunState.hold`), when it opened. Present only
+   * while the hold is open; after a restart no hold survives (the run is recovered like any
+   * interrupted run).
+   */
+  hold?: { openedAt: IsoTimestamp };
 }
 
 /** The review loop settings the run snapshotted, plus whether the lead has handed over. */
@@ -186,6 +201,8 @@ export const StoredRunSnapshotParser: Parser<StoredRunSnapshot> = {
       autoApprovedPlanId,
       graph,
       graphContext,
+      leadAutonomy,
+      hold,
       ...rest
     } = value as Record<string, unknown>;
     const limits = StoredRunLimitsSchema.safeParse(rest);
@@ -235,6 +252,22 @@ export const StoredRunSnapshotParser: Parser<StoredRunSnapshot> = {
       }
       snapshot.graph = parsedGraph.data;
       snapshot.graphContext = context;
+    }
+    if (leadAutonomy !== undefined) {
+      const parsed = LeadAutonomySchema.safeParse(leadAutonomy);
+      if (!parsed.success) return fail('invalid leadAutonomy');
+      snapshot.leadAutonomy = parsed.data;
+    }
+    if (hold !== undefined) {
+      if (typeof hold !== 'object' || hold === null || Array.isArray(hold)) {
+        return fail('invalid hold');
+      }
+      const keys = Object.keys(hold);
+      const opened = IsoTimestampSchema.safeParse((hold as { openedAt?: unknown }).openedAt);
+      if (keys.length !== 1 || keys[0] !== 'openedAt' || !opened.success) {
+        return fail('invalid hold');
+      }
+      snapshot.hold = { openedAt: opened.data };
     }
     return { success: true as const, data: snapshot };
   },
