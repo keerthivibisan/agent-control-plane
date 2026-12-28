@@ -7,6 +7,7 @@ import {
   LeadAutonomySchema,
   MAX_OPEN_ADDED_BLOCKS,
   PLAYBOOK_HOLD_MS,
+  ADDED_BLOCK_REASON,
   type LeadAutonomy,
 } from './lead-autonomy.js';
 import type { ApprovalMode } from './workspace.js';
@@ -28,6 +29,7 @@ import {
  */
 
 export {
+  ADDED_BLOCK_REASON,
   DECISION_REASON_MAX,
   DEFAULT_LEAD_AUTONOMY,
   DecisionReasonSchema,

@@ -33,5 +33,7 @@ export const DEFAULT_LEAD_AUTONOMY: LeadAutonomy = 'strict';
 
 /** ADR-0046 §7.4: how long a hold waits for the lead before the run starts with its own playbook. */
 export const PLAYBOOK_HOLD_MS = 10 * 60 * 1000;
+/** The reason the app records for each block Open mode added (the lead's own is on the playbook decision). */
+export const ADDED_BLOCK_REASON = 'Added block.';
 /** ADR-0046 §8: the most blocks Open mode adds to a run. */
 export const MAX_OPEN_ADDED_BLOCKS = 4;

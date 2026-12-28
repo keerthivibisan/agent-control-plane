@@ -1,4 +1,5 @@
 import {
+  ADDED_BLOCK_REASON,
   MAX_OPEN_ADDED_BLOCKS,
   WorkflowGraphInvalidError,
   WorkflowGraphV3Schema,
@@ -167,7 +168,7 @@ export function chooseRunPlaybook(
       input.reason,
     );
     for (const block of choice.added ?? []) {
-      d.decide('playbook', input.by, { id: block.id, label: block.label }, 'Added block.');
+      d.decide('playbook', input.by, { id: block.id, label: block.label }, ADDED_BLOCK_REASON);
     }
     return startFromHold(d, d.hold);
   });

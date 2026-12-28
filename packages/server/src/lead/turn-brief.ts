@@ -47,6 +47,11 @@ export interface LeadTurnBriefInput {
    * run has. Omitted when the run has none to show.
    */
   workflow?: string;
+  /**
+   * ADR-0046 §7, §9, §12: the lead's autonomy for this run, the playbook choice while the run
+   * waits for it and the decisions so far (`autonomyBrief`). Omitted in a strict project.
+   */
+  autonomy?: string;
 }
 
 /** Said once under the events, so a key reads as a fact (ADR-0046 §12.2). */
@@ -100,6 +105,9 @@ export function leadTurnBrief(input: LeadTurnBriefInput): string {
       "This run's workflow, step by step (who does what, when, and where failures go; view_workflow shows it again):",
       input.workflow,
     );
+  }
+  if (input.autonomy !== undefined && input.autonomy.trim() !== '') {
+    lines.push('', input.autonomy);
   }
   const answers = input.answers ?? [];
   if (answers.length > 0) {

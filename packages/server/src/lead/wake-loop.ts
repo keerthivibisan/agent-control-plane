@@ -72,6 +72,11 @@ export interface LeadWakeLoopDeps {
    * there or has none. It may throw: a turn then goes without it.
    */
   workflowOf?: (runId: string) => string | undefined;
+  /**
+   * ADR-0046 §7, §9: the run's lead autonomy, the playbook choice it waits for and its decisions
+   * in words for the brief (`autonomyBrief`); undefined for a strict run. May throw.
+   */
+  autonomyOf?: (runId: string) => string | undefined;
   /** Injected for tests. */
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 }
@@ -288,9 +293,16 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     } catch (error) {
       deps.logger.log('warn', 'lead turn workflow unreadable', { runId, ...errorFields(error) });
     }
+    let autonomy: string | undefined;
+    try {
+      autonomy = deps.autonomyOf?.(runId);
+    } catch (error) {
+      deps.logger.log('warn', 'lead turn autonomy unreadable', { runId, ...errorFields(error) });
+    }
     const ticket = ticketId === undefined ? undefined : readTicket(ticketId);
     const prompt = leadTurnBrief({
       ...(workflow !== undefined && { workflow }),
+      ...(autonomy !== undefined && { autonomy }),
       runId,
       ticketId: ticketId ?? '',
       ticket,

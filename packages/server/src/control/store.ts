@@ -146,7 +146,9 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       state.integration === undefined &&
       state.approvalPolicy === undefined &&
       autoApprovedPlanOf(state) === undefined &&
-      state.graph === undefined
+      state.graph === undefined &&
+      state.leadAutonomy === undefined &&
+      state.hold === undefined
     ) {
       return null;
     }
@@ -169,6 +171,10 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       snapshot.graph = state.graph;
       snapshot.graphContext = state.graphContext;
     }
+    // ADR-0046 §3, §7: the autonomy the run started under, and an open hold's start time (the
+    // briefs stay in memory: no hold survives a restart).
+    if (state.leadAutonomy !== undefined) snapshot.leadAutonomy = state.leadAutonomy;
+    if (state.hold !== undefined) snapshot.hold = { openedAt: state.hold.openedAt };
     return snapshot;
   }
 
@@ -177,6 +183,27 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
     const before = prev === null ? null : snapshotOf(prev);
     if (JSON.stringify(after) === JSON.stringify(before)) return;
     redesignRepos.runAudit.setRunSnapshot(next.run.id, after);
+  }
+
+  /**
+   * ADR-0046 §6, §9: the decisions the engine numbered since the last commit, and the playbook a
+   * choice replaced, in the transaction that stores the state. A decision is stored once.
+   */
+  function syncDecisions(prev: RunState | null, next: RunState): void {
+    const runId = next.run.id;
+    const decisions = next.decisions ?? [];
+    if (decisions.length > 0) {
+      const last = redesignRepos.runDecisions.lastSeq(runId);
+      for (const decision of decisions) {
+        if (decision.seq > last) redesignRepos.runDecisions.append(runId, decision);
+      }
+    }
+    if (
+      next.playbook !== undefined &&
+      JSON.stringify(next.playbook) !== JSON.stringify(prev?.playbook)
+    ) {
+      repos.runs.replacePlaybook(runId, next.playbook);
+    }
   }
 
   /** The agent's primary session id with its provider (ADR-0031), or `fallback` without one. */
@@ -683,6 +710,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       withTransaction(deps.db, () => {
         syncRun(prev?.run ?? null, next.run);
         syncSnapshot(prev, next);
+        syncDecisions(prev, next);
         const prevAgents = new Map(prev?.agents.map((a) => [a.id, a]));
         for (const agent of next.agents) syncAgent(prevAgents.get(agent.id), agent);
         const prevApprovals = new Map(prev?.approvals.map((a) => [a.id, a]));
@@ -763,7 +791,19 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           state.graph = snapshot.graph;
           state.graphContext = snapshot.graphContext;
         }
+        if (snapshot.leadAutonomy !== undefined) state.leadAutonomy = snapshot.leadAutonomy;
+        // The hold's briefs are not stored: a loaded hold only lets recovery close it and record
+        // that (§7.5). Nothing starts from it.
+        if (snapshot.hold !== undefined && snapshot.graph?.version === 3) {
+          state.hold = {
+            openedAt: snapshot.hold.openedAt,
+            floor: snapshot.graph,
+            ticket: { ticketId: run.ticketId ?? '', leadPrompt: '' },
+          };
+        }
       }
+      const decisions = redesignRepos.runDecisions.list(runId);
+      if (decisions.length > 0) state.decisions = decisions;
       if (run.ticketId !== null) {
         state.plans = withPlanDeciders(workspaceRepos.plans.listForRun(runId), snapshot);
         const stepHelpers = stepHelpersOf(state.plans);
