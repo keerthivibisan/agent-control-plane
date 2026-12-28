@@ -3,6 +3,7 @@ import { Button } from '../../components/Button';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import {
+  type ApiError,
   boardPaths,
   boardSchemas,
   createHarnessTicket,
@@ -12,25 +13,43 @@ import {
   harnessSetupSchemas,
   isBoardPath,
   isProjectSetupPath,
+  isVmUnavailable,
   isSetupRunsUnavailable,
   projectSetupPaths,
   projectSetupSchemas,
+  projectVmPaths,
+  projectVmSchemas,
   workflowGraphPaths,
   workflowGraphSchemas,
 } from '../../lib/api';
 import { HARNESS_BLOCKS_COPY, HARNESS_PAGE_COPY } from '../../lib/copy';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { useSetupAction } from '../project-setup/actions';
+import { hasVm } from '../project-setup/vm-form';
 import { ChecksCard } from './ChecksCard';
 import { canRunChecks, hasSetup, offerBuild, pickHarnessTicket } from './logic';
 import { useMainCheckRuns } from './main-check-runs';
 import { RunsCard } from './RunsCard';
 import { SetupCard } from './SetupCard';
-import { StatusCard } from './StatusCard';
+import { StatusCard, type AgentsRunIn } from './StatusCard';
 import { UsageCard } from './UsageCard';
 
 const C = HARNESS_PAGE_COPY;
 const HB = HARNESS_BLOCKS_COPY.harness;
+
+/**
+ * Where the agents run, from the VM query. An error wins over cached data: a failed refetch says
+ * nothing (not the last answer as if it were current), except a 404, which means a server without
+ * VM routes, whose agents run on the host.
+ */
+export function agentsRunInOf(vm: {
+  data: Parameters<typeof hasVm>[0] | undefined;
+  error: ApiError | null;
+}): AgentsRunIn | undefined {
+  if (vm.error !== null) return isVmUnavailable(vm.error) ? 'host' : undefined;
+  if (vm.data === undefined) return undefined;
+  return hasVm(vm.data) ? 'vm' : 'host';
+}
 
 /**
  * `#/p/:projectId/harness` (docs/history/redesign/README.md §4.4): does the project have a harness,
@@ -51,6 +70,11 @@ export function HarnessPage({ projectId, now }: { projectId: string; now?: () =>
     harnessHistorySchemas.history,
   );
   const runs = useMainCheckRuns(projectId);
+  // Where the agents run: in the project's VM when it has one. A server without VM routes (404)
+  // runs them on the host. While the answer is not known, or the last read failed (even with an
+  // older answer cached), the card says nothing about agents.
+  const vm = useApiQuery(projectVmPaths.vm(projectId), projectVmSchemas.vm);
+  const agentsRunIn = agentsRunInOf(vm);
   const setup = useApiQuery(projectSetupPaths.setup(projectId), projectSetupSchemas.setup).data;
   const graph = useApiQuery(workflowGraphPaths.graph(projectId), workflowGraphSchemas.graph).data
     ?.graph;
@@ -109,6 +133,7 @@ export function HarnessPage({ projectId, now }: { projectId: string; now?: () =>
                 }}
                 refreshing={harness.fetching}
                 onRefresh={refresh}
+                agentsRunIn={agentsRunIn}
               />
               {canRun && h.setup !== undefined ? (
                 <SetupCard

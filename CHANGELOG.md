@@ -16,6 +16,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or an ordinary start. If the backup cannot be made (low disk space, folder not writable) the app
   does not migrate and does not start, and says which folder and how much space it needs. See
   [START.md](START.md) for how to restore.
+- **Where things run, on the Harness page.** The Status card now says where checks and setup steps
+  run (Host, or Docker with its image and why it is not ready) and where the project's agents run
+  (Host, or Project VM). Checks never run in the project VM. It uses what the API already gives
+  (`execution` of the harness status and the project VM); if the VM cannot be read, it says
+  nothing about agents instead of guessing.
 - **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
   record with short notes the lead keeps, open questions and their answers, a queue of events and
   turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is
@@ -132,6 +137,9 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 
 ### Fixed
 
+- **A flaky test of the VM agent scripts** (`TERM stops the group…`) that failed about 17 times in
+  20 under CPU load. The test's shell exited by itself when its only child died before its own
+  KILL arrived; the test shell now keeps starting children. Test only: the stop script was correct.
 - **The "Save folder" button in project Settings** now lines up with the folder input box, also
   when a hint or an error shows below it.
 

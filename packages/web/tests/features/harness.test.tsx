@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../../src/app/App';
-import { HarnessPage } from '../../src/features/harness/HarnessPage';
-import { createApiClient } from '../../src/lib/api';
+import { agentsRunInOf, HarnessPage } from '../../src/features/harness/HarnessPage';
+import { ApiError, createApiClient } from '../../src/lib/api';
 import { QueryStore } from '../../src/lib/query-store';
 import { board, card, CSRF, webProject } from '../fixtures/board';
 import type { CheckRunDto } from '@acp/core/api';
 import { checkRuns, harness, harnessTicket, PROJECT_ID } from '../fixtures/project-setup';
+import { noVm, vm } from '../fixtures/project-vm';
 import { fakeServer, jsonResponse, renderWithApi, type RouteTable } from '../helpers';
 
 /*
@@ -288,6 +289,72 @@ describe('Harness page', () => {
   });
 });
 
+describe('Harness page: where things run', () => {
+  const VM = `${BASE}/vm`;
+  const where = async () => {
+    const status = await screen.findByTestId('harness-status');
+    const text = (id: string) => within(status).queryByTestId(id)?.textContent ?? null;
+    return { checks: text('where-checks'), agents: text('where-agents') };
+  };
+
+  it('a host project with no VM: checks and agents run on the host', async () => {
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }), [VM]: noVm() });
+    await waitFor(async () => expect((await where()).agents).toBe('Host'));
+    expect((await where()).checks).toBe('Host');
+  });
+
+  it('a server without VM routes (404) runs agents on the host', async () => {
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }) });
+    await waitFor(async () => expect((await where()).agents).toBe('Host'));
+    expect((await where()).checks).toBe('Host');
+  });
+
+  it('says nothing about checks when the server sends no execution (it could not read it)', async () => {
+    renderPage({ [HARNESS]: harness('ready'), [VM]: vm() });
+    await waitFor(async () => expect((await where()).agents).toBe('Project VM'));
+    expect((await where()).checks).toBeNull();
+  });
+
+  it('a project with a VM: agents run in the Project VM, checks stay on the host', async () => {
+    renderPage({ [HARNESS]: harness('ready', { execution: { backend: 'host' } }), [VM]: vm() });
+    await waitFor(async () => expect((await where()).agents).toBe('Project VM'));
+    expect((await where()).checks).toBe('Host');
+    const tip = tipOf(await screen.findByTestId('where-agents'), 'Project VM');
+    expect(tip).toContain('Checks and setup steps still run outside it');
+  });
+
+  it('checks in Docker name the image, with the problem when Docker is not ready', async () => {
+    renderPage({
+      [HARNESS]: harness('ready', {
+        execution: {
+          backend: 'docker',
+          image: 'node:22',
+          ready: false,
+          problem: 'Docker is not running.',
+        },
+      }),
+      [VM]: vm(),
+    });
+    await waitFor(async () => expect((await where()).checks).toContain('Docker'));
+    const checks = (await where()).checks ?? '';
+    expect(checks).toContain('node:22');
+    expect(checks).toContain('Not ready: Docker is not running.');
+    await waitFor(async () => expect((await where()).agents).toBe('Project VM'));
+  });
+
+  it('says nothing about the agents when the VM cannot be read (not a guess of Host)', async () => {
+    const s = renderPage({
+      [HARNESS]: harness('ready', { execution: { backend: 'host' } }),
+      [VM]: () => jsonResponse(500, { error: { code: 'x', message: 'x', requestId: 'r' } }),
+    });
+    const status = await screen.findByTestId('harness-status');
+    expect(within(status).getByTestId('where-checks').textContent).toBe('Host');
+    await waitFor(() => expect(s.s.calls.some((c) => c.path === VM)).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(status).queryByTestId('where-agents')).toBeNull();
+  });
+});
+
 describe('⌘K "Run checks"', () => {
   it('starts the checks on main and opens the Harness page with the result', async () => {
     const s = fakeServer({
@@ -314,5 +381,27 @@ describe('⌘K "Run checks"', () => {
       s.calls.filter((c) => c.method === 'POST' && c.path === `${BASE}/harness/checks`),
     ).toHaveLength(1);
     expect(within(latest).getByTestId('run-summary').textContent).toBe('1 of 2 checks passed');
+  });
+});
+
+describe('agentsRunInOf', () => {
+  const err = (status: number) =>
+    new ApiError({ kind: 'http', path: '/api/projects/p/vm', message: 'x', status });
+  const withVm = { memoryMiB: 4096, createdAt: '2026-12-27T10:00:00.000Z' };
+  const noVmData = { memoryMiB: null, createdAt: null };
+
+  it('a failed refetch hides the cached answer instead of showing it as current', () => {
+    expect(agentsRunInOf({ data: withVm, error: err(500) })).toBeUndefined();
+    expect(agentsRunInOf({ data: noVmData, error: err(500) })).toBeUndefined();
+  });
+
+  it('a 404 means a server without VM routes, so Host, even with stale data', () => {
+    expect(agentsRunInOf({ data: withVm, error: err(404) })).toBe('host');
+  });
+
+  it('answers from data only when the last read succeeded', () => {
+    expect(agentsRunInOf({ data: withVm, error: null })).toBe('vm');
+    expect(agentsRunInOf({ data: noVmData, error: null })).toBe('host');
+    expect(agentsRunInOf({ data: undefined, error: null })).toBeUndefined();
   });
 });
