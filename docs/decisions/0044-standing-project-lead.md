@@ -2,6 +2,10 @@
 
 - **Status:** accepted (2026-12-24); steps 1 to 6 implemented (step 6 on 2026-12-27, with two
   differences from the text of §3 and §4: see "Step 6" below)
+- **Amended 2026-12-28 by [ADR-0046](0046-playbooks-and-lead-autonomy.md):** the standing lead
+  serves any playbook, so the list of supported graph shapes in §7 shrinks to true impossibilities
+  (§12 of ADR-0046). In Guided and Open autonomy it also decides the playbook in a hold before the
+  run starts (§7 of ADR-0046). Not implemented yet.
 - **Date:** 2026-12-24
 - **Deciders:** project owner (decisions in chat, 2026-12-24, who then asked the lead to proceed); implementing agent (draft)
 - **Relates to:** ADR-0043 §8 and §9 (project VMs, the standing lead), ADR-0009 (no conversation
