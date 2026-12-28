@@ -6,8 +6,8 @@
 - **Amends:** ADR-0017 §3 (the processes the app may start), ADR-0027 §1–2 (where setup steps
   run, and the network)
 - **Plan:** phases D0–D7 of the Docker sandbox plan; this ADR covers D0–D3 (checks and setup).
-  Agents in containers (D4), an egress proxy (D5) and a dependency cache (D7) need ADRs of their
-  own.
+  Agents in containers (D4) and an egress proxy (D5) need ADRs of their own. The dependency cache
+  (D7) is [ADR-0045](0045-dependency-cache-for-setup-steps.md).
 
 ## Context
 
@@ -124,7 +124,8 @@ limits, and the app can start it with an argument array like any other command.
   the container.
 - Docker becomes a fourth process kind (amendment to ADR-0017). When this ADR is accepted, the
   process list in AGENTS.md §3 rule 8 and `docs/security.md` need the same addition.
-- Follow-ups: a read-only root filesystem, the egress proxy (D5) and the dependency cache (D7).
+- Follow-ups: a read-only root filesystem, the egress proxy (D5) and the dependency cache (D7,
+  decided in [ADR-0045](0045-dependency-cache-for-setup-steps.md)).
 - Phases: D1 adds the setting, the storage and `dockerRunArgv()` (no Docker is started); D2 adds
   the server's docker module (detection, kill, sweep); D3 wires it into the runner. Each waits for
   this ADR to be accepted before it merges.

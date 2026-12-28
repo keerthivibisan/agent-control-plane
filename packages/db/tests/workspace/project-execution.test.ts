@@ -42,6 +42,27 @@ describe('project execution repository (ADR-0041 D1)', () => {
     expect(count(store.db, 'project_execution')).toBe(1);
   });
 
+  it('keeps the dependency cache switch (ADR-0045) in the same JSON, with no migration', () => {
+    const store = setupWorkspace();
+    store.ws.projectExecution.upsert(store.projectId, DOCKER);
+    // A setting stored before the switch has none: the cache is on for it.
+    expect(store.ws.projectExecution.get(store.projectId).settings).not.toHaveProperty('cacheDeps');
+    store.ws.projectExecution.upsert(store.projectId, { ...DOCKER, cacheDeps: false });
+    expect(store.ws.projectExecution.get(store.projectId).settings).toEqual({
+      ...DOCKER,
+      cacheDeps: false,
+    });
+    expect(store.ws.projectExecution.listDockerProjectIds()).toEqual([store.projectId]);
+    expect(
+      thrown(() =>
+        store.ws.projectExecution.upsert(store.projectId, {
+          ...DOCKER,
+          cacheDeps: 'yes',
+        } as unknown as ExecutionSettings),
+      ),
+    ).toMatchObject({ code: 'invalid_input' });
+  });
+
   it('refuses a setting core refuses, and an unknown project', () => {
     const store = setupWorkspace();
     for (const bad of [

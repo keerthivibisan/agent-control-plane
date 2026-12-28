@@ -35,6 +35,7 @@ import {
   CreateRepoProjectRequestSchema,
   CreateRepositoryRequestSchema,
   CreateTicketRequestSchema,
+  DependencyCacheRequestSchema,
   MoveTicketRequestSchema,
   PlanDecisionRequestSchema,
   StartTicketRequestSchema,
@@ -176,6 +177,11 @@ export interface BoardService {
   getSetup(projectId: string): Promise<ProjectAgentSetup>;
   putSetup(projectId: string, body: unknown): ProjectAgentSetup;
   harnessStatus(projectId: string): Promise<HarnessStatusDto>;
+  /**
+   * ADR-0045: switches the dependency cache of setup steps on or off. Only for a project on the
+   * docker backend (`not_docker`, 409, otherwise); the owner's action, never the manifest's.
+   */
+  setDependencyCache(projectId: string, body: unknown): Promise<HarnessStatusDto>;
   runMainChecks(projectId: string): Promise<CheckRun[]>;
   /** Past "Run checks now" results on the main branch, newest first (R-E's history). */
   mainCheckHistory(projectId: string, limit?: number): CheckRun[];
@@ -871,6 +877,21 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
 
     async harnessStatus(projectId) {
       return deps.harness.status(project(projectId), { fresh: true });
+    },
+
+    async setDependencyCache(projectId, body) {
+      const found = project(projectId);
+      const input = DependencyCacheRequestSchema.parse(body);
+      const current = ws.projectExecution.get(projectId).settings;
+      if (current.backend !== 'docker') {
+        throw new HttpError(
+          409,
+          'not_docker',
+          'The dependency cache is only for projects that run their setup steps in Docker',
+        );
+      }
+      ws.projectExecution.upsert(projectId, { ...current, cacheDeps: input.enabled });
+      return deps.harness.status(found, { fresh: true });
     },
 
     runMainChecks: (projectId) => deps.checks.runOnMain(projectId),

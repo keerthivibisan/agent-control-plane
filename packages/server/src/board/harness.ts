@@ -1,5 +1,6 @@
 import {
   DEFAULT_EXECUTION,
+  depCacheEnabled,
   type ExecutionSettings,
   type HarnessExecutionStatus,
   type HarnessStatus,
@@ -79,7 +80,13 @@ export function createProjectHarness(deps: ProjectHarnessDeps): ProjectHarness {
     const hit = executionCache.get(projectId);
     const at = deps.now().getTime();
     if (!fresh && hit !== undefined && at - hit.at < CACHE_MS) {
-      if (hit.status.backend === 'docker' && hit.status.image === settings.image) return hit.status;
+      if (
+        hit.status.backend === 'docker' &&
+        hit.status.image === settings.image &&
+        hit.status.cacheDeps === depCacheEnabled(settings)
+      ) {
+        return hit.status;
+      }
     }
     let problem: string | undefined;
     if (deps.docker === undefined) {
@@ -100,6 +107,7 @@ export function createProjectHarness(deps: ProjectHarnessDeps): ProjectHarness {
     const status: HarnessExecutionStatus = {
       backend: 'docker',
       image: settings.image,
+      cacheDeps: depCacheEnabled(settings),
       ready: problem === undefined,
       ...(problem !== undefined && { problem }),
     };

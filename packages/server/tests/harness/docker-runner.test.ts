@@ -3,12 +3,15 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   DEFAULT_EXECUTION_LIMITS,
+  DEP_CACHE_ENV,
   MAX_CHECK_OUTPUT_BYTES,
   type ExecutionSettings,
   type HarnessCheck,
   type HarnessSetupStep,
+  depVolumeName,
 } from '@acp/core';
 import { describe, expect, it } from 'vitest';
+import { depCacheKey } from '../../src/harness/dep-cache.js';
 import {
   BRANCH_CHECK_NOTE,
   ChecksShutdown,
@@ -20,6 +23,7 @@ import {
   setupFailureNote,
   type CheckSpawnFn,
   type CheckSpawnOptions,
+  type DepVolumeInput,
   type DockerClient,
 } from '../../src/harness/index.js';
 import { tempDir, write } from '../workspace/helpers.js';
@@ -60,12 +64,17 @@ interface Fakes {
   imageCalls: string[];
   killed: string[];
   removed: string[];
+  /** ADR-0045: each cache volume made ready, each sweep after a setup run. */
+  prepared: DepVolumeInput[];
+  swept: { projectId: string; keep: number | undefined; lastUsed: (v: string) => string | null }[];
 }
 
 function fakes(opts: {
   scriptDir: string;
   down?: string;
   image?: 'present' | 'missing' | 'unavailable';
+  /** What `prepareDepVolume` answers (default: ready). */
+  volumeReady?: boolean;
 }): Fakes {
   const script = join(opts.scriptDir, 'fake-run.mjs');
   write(opts.scriptDir, 'fake-run.mjs', FAKE_RUN);
@@ -75,6 +84,8 @@ function fakes(opts: {
     imageCalls: [],
     killed: [],
     removed: [],
+    prepared: [],
+    swept: [],
     spawn: (file, args, options) => {
       f.calls.push({ file, args: [...args], options });
       // Only `docker run` is faked; a host command runs as itself.
@@ -103,6 +114,15 @@ function fakes(opts: {
         return Promise.resolve(true);
       },
       sweep: () => Promise.resolve({ removed: 0 }),
+      prepareDepVolume: (input) => {
+        f.prepared.push(input);
+        return Promise.resolve(opts.volumeReady ?? true);
+      },
+      sweepDepVolumes: (projectId, lastUsed, keep) => {
+        f.swept.push({ projectId, keep, lastUsed });
+        return Promise.resolve({ removed: [] });
+      },
+      removeDepVolumes: () => Promise.resolve({ removed: [] }),
     },
   };
   return f;
@@ -600,5 +620,190 @@ describe('createCheckRunner with the Docker backend', { timeout: 30_000 }, () =>
       "Setup step 'Step install' was not run: its container could not be prepared.",
     );
     expect(f.calls).toHaveLength(0);
+  });
+});
+
+/* ADR-0045: the dependency cache is for setup steps on the docker backend, and nothing else. */
+
+describe('the dependency cache of setup steps (ADR-0045)', { timeout: 30_000 }, () => {
+  const withCache = (cacheDeps?: boolean) => (): ExecutionSettings => ({
+    backend: 'docker',
+    image: IMAGE,
+    limits: DEFAULT_EXECUTION_LIMITS,
+    network: 'bridge',
+    ...(cacheDeps !== undefined && { cacheDeps }),
+  });
+  const lockedCheckout = () => {
+    const made = setup();
+    write(made.root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
+    return made;
+  };
+  const setupInput = (root: string, steps: HarnessSetupStep[]) => ({
+    ...base,
+    root,
+    commit: null,
+    networkAllowed: true,
+    steps,
+  });
+  const cacheMounts = (args: string[]): string[] => args.filter((a) => a.startsWith('type=volume'));
+
+  it('mounts the volume and sets the cache variables for a setup step', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    const key = await depCacheKey(root);
+    const volume = depVolumeName('p1', key ?? '');
+    const [result] = await runnerFor(f).runSetup(setupInput(root, [step('s', ['pnpm', 'pass'])]));
+    expect(result?.status).toBe('passed');
+    expect(f.prepared).toEqual([
+      expect.objectContaining({
+        projectId: 'p1',
+        volume,
+        image: IMAGE,
+        user: { uid: 501, gid: 20 },
+      }),
+    ]);
+    const args = f.calls[0]?.args ?? [];
+    expect(cacheMounts(args)).toEqual([`type=volume,source=${volume},target=/acp-cache`]);
+    const env = args.filter((_, i) => args[i - 1] === '--env');
+    expect(env).toEqual(['HOME=/tmp', ...DEP_CACHE_ENV.map(([n, v]) => `${n}=${v}`)]);
+    // Yarn Berry's own cacheFolder (zero-installs) stays as the project set it.
+    expect(args.some((a) => a.startsWith('YARN_CACHE_FOLDER'))).toBe(false);
+    // Every one of those is its own argument, before the image; the step's argv is last.
+    expect(args.slice(args.indexOf(IMAGE))).toEqual([IMAGE, 'pnpm', 'pass']);
+  });
+
+  it('prepares the volume once for all steps of a call, and keeps the newest two after it', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    await runnerFor(f).runSetup(
+      setupInput(root, [step('a', ['pnpm', 'pass']), step('b', ['pnpm', 'pass'])]),
+    );
+    expect(f.prepared).toHaveLength(1);
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls.map((c) => cacheMounts(c.args))).toEqual([
+      cacheMounts(f.calls[0]?.args ?? []),
+      cacheMounts(f.calls[0]?.args ?? []),
+    ]);
+    expect(f.swept).toEqual([
+      { projectId: 'p1', keep: 2, lastUsed: expect.any(Function) as (v: string) => string | null },
+    ]);
+  });
+
+  it('still sweeps after a step that fails', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    const [result] = await runnerFor(f).runSetup(setupInput(root, [step('a', ['pnpm', 'fail'])]));
+    expect(result?.status).toBe('failed');
+    expect(f.swept).toHaveLength(1);
+  });
+
+  it('never gives a check the cache, even right after a setup step of the same project', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    const runner = runnerFor(f);
+    await runner.runSetup(setupInput(root, [step('s', ['pnpm', 'pass'])]));
+    const [check1] = await runner.run({ ...base, root, checks: [check('c', ['pnpm', 'pass'])] });
+    expect(check1?.status).toBe('passed');
+    const [setupCall, checkCall] = f.calls;
+    expect(cacheMounts(setupCall?.args ?? [])).toHaveLength(1);
+    expect(cacheMounts(checkCall?.args ?? [])).toEqual([]);
+    expect((checkCall?.args ?? []).join(' ')).not.toContain('acp-cache');
+    for (const [name] of DEP_CACHE_ENV) {
+      expect((checkCall?.args ?? []).some((a) => a.startsWith(`${name}=`))).toBe(false);
+    }
+    // The check did not prepare a volume or sweep either.
+    expect(f.prepared).toHaveLength(1);
+    expect(f.swept).toHaveLength(1);
+  });
+
+  it('is on when the setting has no cacheDeps, and off when it is false', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const on = fakes({ scriptDir });
+    await runnerFor(on, { execution: withCache() }).runSetup(
+      setupInput(root, [step('s', ['pnpm', 'pass'])]),
+    );
+    expect(cacheMounts(on.calls[0]?.args ?? [])).toHaveLength(1);
+
+    const off = fakes({ scriptDir });
+    const [result] = await runnerFor(off, { execution: withCache(false) }).runSetup(
+      setupInput(root, [step('s', ['pnpm', 'pass'])]),
+    );
+    expect(result?.status).toBe('passed');
+    expect(off.prepared).toEqual([]);
+    expect(off.swept).toEqual([]);
+    expect(cacheMounts(off.calls[0]?.args ?? [])).toEqual([]);
+    expect((off.calls[0]?.args ?? []).join(' ')).not.toContain('acp-cache');
+  });
+
+  it('has no cache without a lockfile', async () => {
+    const { root, scriptDir } = setup();
+    const f = fakes({ scriptDir });
+    await runnerFor(f).runSetup(setupInput(root, [step('s', ['pnpm', 'pass'])]));
+    expect(f.prepared).toEqual([]);
+    expect(f.swept).toEqual([]);
+    expect(cacheMounts(f.calls[0]?.args ?? [])).toEqual([]);
+  });
+
+  it('runs the step without the cache when the volume cannot be made ready, never on the host', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir, volumeReady: false });
+    const [result] = await runnerFor(f).runSetup(setupInput(root, [step('s', ['pnpm', 'pass'])]));
+    expect(result?.status).toBe('passed');
+    expect(f.calls[0]?.file).toBe('docker');
+    expect(cacheMounts(f.calls[0]?.args ?? [])).toEqual([]);
+    expect(f.swept).toEqual([]);
+  });
+
+  it('does not use the cache for a step that is refused, or when the host is the backend', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const refused = fakes({ scriptDir });
+    await runnerFor(refused).runSetup({
+      ...setupInput(root, [step('s', ['pnpm', 'pass'], { network: true })]),
+      networkAllowed: false,
+    });
+    expect(refused.prepared).toEqual([]);
+
+    const host = fakes({ scriptDir });
+    await runnerFor(host, { execution: () => ({ backend: 'host' }) }).runSetup(
+      setupInput(root, [step('s', ['pwd'])]),
+    );
+    expect(host.prepared).toEqual([]);
+    expect(host.swept).toEqual([]);
+    expect(host.calls.every((c) => c.file !== 'docker')).toBe(true);
+  });
+
+  it('does not prepare a cache volume when the platform gives no user id', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    await runnerFor(f, { user: () => null }).runSetup(
+      setupInput(root, [step('s', ['pnpm', 'pass'])]),
+    );
+    expect(f.prepared).toEqual([]);
+  });
+
+  it('hands the sweep the recorded use, so the newest volumes are the ones kept', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    const volume = depVolumeName('p1', (await depCacheKey(root)) ?? '');
+    await runnerFor(f, { now: () => new Date('2026-12-09T08:00:00.000Z') }).runSetup(
+      setupInput(root, [step('s', ['pnpm', 'pass'])]),
+    );
+    expect(f.swept[0]?.lastUsed(volume)).toBe('2026-12-09T08:00:00.000Z');
+    expect(f.swept[0]?.lastUsed('acp-deps-p1-0000000000000001')).toBeNull();
+  });
+
+  it('records the use of the volume for the sweep', async () => {
+    const { root, scriptDir } = lockedCheckout();
+    const f = fakes({ scriptDir });
+    const used: string[] = [];
+    await runnerFor(f, {
+      depCacheUse: {
+        touch: (v) => void used.push(v),
+        lastUsed: () => null,
+        forget: () => undefined,
+        hasProject: () => false,
+      },
+    }).runSetup(setupInput(root, [step('s', ['pnpm', 'pass'])]));
+    expect(used).toEqual([depVolumeName('p1', (await depCacheKey(root)) ?? '')]);
   });
 });

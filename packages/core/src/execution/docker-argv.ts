@@ -1,5 +1,7 @@
 import { isPathInside, normalizePosixPath } from '../paths/containment.js';
 import { CheckArgvSchema } from '../workspace/workspace.js';
+import { DockerArgvError, type DockerArgvErrorCode } from './docker-argv-error.js';
+import { DEP_CACHE_ENV, DEP_CACHE_MOUNT, isDepVolumeOf } from './dep-cache.js';
 import {
   ContainerNetworkSchema,
   DockerImageRefSchema,
@@ -15,24 +17,7 @@ import {
  * instead of being quoted or escaped.
  */
 
-export type DockerArgvErrorCode =
-  | 'invalid-image'
-  | 'invalid-name'
-  | 'invalid-label'
-  | 'invalid-path'
-  | 'invalid-user'
-  | 'invalid-limits'
-  | 'invalid-network'
-  | 'invalid-argv';
-
-export class DockerArgvError extends Error {
-  override readonly name = 'DockerArgvError';
-  readonly code: DockerArgvErrorCode;
-  constructor(code: DockerArgvErrorCode, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
+export { DockerArgvError, type DockerArgvErrorCode };
 
 export interface DockerRunInput {
   image: string;
@@ -51,6 +36,11 @@ export interface DockerRunInput {
   workdir: string;
   /** The step's or check's argv (ADR-0017: a bare command name first). */
   argv: readonly string[];
+  /**
+   * ADR-0045: a setup step's dependency cache, one of this project's own volumes. Never given to a
+   * check: a check cannot read state a setup step or an earlier run left behind.
+   */
+  depCache?: { volume: string };
 }
 
 const CONTAINER_NAME = /^acp-check-[a-z0-9-]{1,64}$/;
@@ -105,6 +95,10 @@ export function dockerRunArgv(input: DockerRunInput): string[] {
     throw new DockerArgvError('invalid-argv', 'The command is not valid.');
   }
 
+  if (input.depCache !== undefined && !isDepVolumeOf(input.projectId, input.depCache.volume)) {
+    throw new DockerArgvError('invalid-cache', "The volume is not one of the project's caches.");
+  }
+
   const { pids, memoryMiB, cpus } = limits.data;
   return [
     'run',
@@ -137,11 +131,17 @@ export function dockerRunArgv(input: DockerRunInput): string[] {
     String(cpus),
     '--mount',
     `type=bind,source=${root},target=${root}`,
+    ...(input.depCache === undefined
+      ? []
+      : ['--mount', `type=volume,source=${input.depCache.volume},target=${DEP_CACHE_MOUNT}`]),
     '-w',
     workdir,
     // No host variables reach the container (ADR-0041 §4); only a writable home.
     '--env',
     'HOME=/tmp',
+    ...(input.depCache === undefined
+      ? []
+      : DEP_CACHE_ENV.flatMap(([name, value]) => ['--env', `${name}=${value}`])),
     // The image is the first word that is not an option, so argv after it is never read by docker.
     input.image,
     ...input.argv,

@@ -377,6 +377,9 @@ describe('createCheckRunner', { timeout: 30_000 }, () => {
           order.push(`sweep ${[...projectIds].join(',')}`);
           return Promise.resolve({ removed: 2 });
         },
+        prepareDepVolume: () => Promise.resolve(false),
+        sweepDepVolumes: () => Promise.resolve({ removed: [] }),
+        removeDepVolumes: () => Promise.resolve({ removed: [] }),
       },
     });
     const call = (tag: string) =>

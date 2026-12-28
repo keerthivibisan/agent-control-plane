@@ -24,7 +24,7 @@ import {
   type ControlServiceDeps,
   type ControlWorkspaceHooks,
 } from '../../src/control/service.js';
-import { createCheckRunner, createMainChecks } from '../../src/harness/index.js';
+import { createCheckRunner, createMainChecks, type DockerClient } from '../../src/harness/index.js';
 import type { CodeHostService } from '../../src/code-host/index.js';
 import type { Logger } from '../../src/logger.js';
 import {
@@ -105,7 +105,9 @@ export interface BoardSetupOptions {
   /** Extra control service deps (CM-2: the code map source and its wait window). */
   control?: Partial<ControlServiceDeps>;
   /** ADR-0036: the assistant and code map the project removal service stops first. */
-  removal?: Pick<ProjectRemovalDeps, 'assistant' | 'codeMap'>;
+  removal?: Pick<ProjectRemovalDeps, 'assistant' | 'codeMap' | 'depCache'>;
+  /** ADR-0041/0045: the Docker client the harness status asks for a project on the docker backend. */
+  harnessDocker?: DockerClient;
   /**
    * ADR-0043: a fake VM runtime. The control service and its workspace manager then see the
    * projects the test gives a VM (`enableVm`); the fake Claude adapter can run in a VM unless
@@ -197,7 +199,15 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     ...options.control,
   });
   const workspace = createWorkspaceRepositories(db, { now });
-  const harness = createProjectHarness({ repos, workspace, now, logger });
+  const harness = createProjectHarness({
+    repos,
+    workspace,
+    now,
+    logger,
+    // The stored setting, as the app reads it: the host for every project that has none.
+    execution: (projectId) => workspace.projectExecution.get(projectId).settings,
+    ...(options.harnessDocker !== undefined && { docker: options.harnessDocker }),
+  });
   const runner = createCheckRunner({ now });
   const mainChecks = createMainChecks({ dataDir, runner, git, now });
   const checks = createCheckService({
