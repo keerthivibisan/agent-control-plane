@@ -51,6 +51,7 @@ import {
 } from './setup-form';
 import { SourceDone, SourceStep, useSourceStep, type SourceMode } from './SourceStep';
 import { useLeadStep } from './wizard/LeadStep';
+import { NEW_PROJECT_LEAD_MODES, useLeadModes } from './wizard/lead-modes';
 import { usePlaybooksStep } from './wizard/PlaybooksStep';
 import { TeamRoles } from './wizard/TeamRoles';
 import { emptyTeam, type RoleChoice, type Team, type TeamRole } from './wizard/team';
@@ -178,14 +179,33 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
   const [mode, setMode] = useState<ApprovalMode | null>(null);
   const [provider, setProvider] = useState<ManagedProviderId | null>(null);
   const [team, setTeam] = useState<Team>(emptyTeam);
+  /**
+   * What the owner saved with Next (ADR-0046 §13: a skipped step keeps today's defaults). The
+   * workflows are made from these and never from a pick that was only typed or chosen.
+   */
+  const [savedMode, setSavedMode] = useState<ApprovalMode | null>(null);
+  const [savedTeam, setSavedTeam] = useState<Team>(emptyTeam);
+  /** A new project's lead modes were saved at creation; else the Lead step saves them. */
+  const [leadDefaultsSaved, setLeadDefaultsSaved] = useState(false);
   const [errors, setErrors] = useState<SetupErrors>({});
   /** ADR-0025: the owner's branching strategy, if they open that section; saved with the team. */
   const [branchingEdit, setBranchingEdit] = useState<BranchingDraft | null>(null);
 
+  const leadModes = useLeadModes();
   const source = useSourceStep((p) => {
     setCreated(p);
     setCreatedFresh(source.draft.mode === 'new');
     setStep(1);
+    // ADR-0046 §13: a project the wizard makes gets the guided defaults when it is made, not when
+    // the owner reaches the Lead step, so skipping that step (or leaving) keeps them. A refusal
+    // leaves `leadDefaultsSaved` false, and the Lead step saves them on its Next and shows why
+    // when that fails too.
+    if (leadModes.available) {
+      leadModes
+        .save(p.id, NEW_PROJECT_LEAD_MODES)
+        .then(() => setLeadDefaultsSaved(true))
+        .catch(() => undefined);
+    }
   });
 
   const id = projectId ?? created?.id ?? null;
@@ -219,15 +239,24 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
     setTeam((t) => ({ ...t, [role]: next }));
   };
 
-  const approvalMode = mode ?? setup.data?.approvals?.mode ?? DEFAULT_APPROVAL_MODE;
+  const savedApprovalMode = setup.data?.approvals?.mode ?? DEFAULT_APPROVAL_MODE;
+  const approvalMode = mode ?? savedApprovalMode;
   const savedProvider = effectiveProvider(undefined, setup.data?.provider);
   const defaultProvider = provider ?? savedProvider;
   const savedBranching = draftFromStrategy(setup.data?.branching);
   const branching = branchingEdit ?? savedBranching;
   const branchErrors = validateBranching(branching);
 
-  const playbooks = usePlaybooksStep({ projectId: id, projectMode: approvalMode, team });
-  const lead = useLeadStep({ projectId: id, isNew: !reopen });
+  const playbooks = usePlaybooksStep({
+    projectId: id,
+    projectMode: savedMode ?? savedApprovalMode,
+    team: savedTeam,
+  });
+  const lead = useLeadStep({
+    projectId: id,
+    isNew: !reopen,
+    needsDefaults: !reopen && !leadDefaultsSaved,
+  });
 
   const key = keys[step] ?? 'source';
   const last = step === keys.length - 1;
@@ -265,6 +294,35 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
     if (last) finish();
     else setStep(step + 1);
   };
+  /** Skip: nothing is saved, and what was typed on this step is dropped (back to what is saved). */
+  const skipStep = () => {
+    switch (key) {
+      case 'agents':
+        setTeam(savedTeam);
+        setProvider(null);
+        setBranchingEdit(null);
+        setEdits((e) => {
+          const rest: Partial<SetupDraft> = { ...e };
+          for (const f of AGENT_FIELDS) delete rest[f];
+          return rest;
+        });
+        setErrors({});
+        break;
+      case 'allowlist':
+        setMode(savedMode);
+        break;
+      case 'context':
+        setEdits((e) => {
+          const { contextFiles: _dropped, ...rest } = e;
+          return rest;
+        });
+        setErrors({});
+        break;
+      default:
+        break;
+    }
+    advance();
+  };
 
   const next = async () => {
     if (key === 'source') {
@@ -291,7 +349,10 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
           provider !== null && provider !== savedProvider
             ? { provider: provider === 'claude-code' ? null : provider }
             : {};
-        if (await saveStep(AGENT_FIELDS, { ...branchingChange, ...providerChange })) advance();
+        if (await saveStep(AGENT_FIELDS, { ...branchingChange, ...providerChange })) {
+          setSavedTeam(team);
+          advance();
+        }
         return;
       }
       case 'allowlist':
@@ -302,8 +363,10 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
               commands: [...(setup.data?.approvals?.commands ?? [])],
             },
           })
-        )
+        ) {
+          setSavedMode(approvalMode);
           advance();
+        }
         return;
       case 'context':
         if (await saveStep(['contextFiles'], {})) advance();
@@ -440,7 +503,7 @@ export function SetupWizard({ projectId }: { projectId: string | null }) {
               {key !== 'source' ? (
                 <span className="ml-auto flex items-center gap-3">
                   <span className="hidden text-caption text-dim sm:inline">{skipNote}</span>
-                  <Button variant="quiet" onClick={advance} disabled={pending}>
+                  <Button variant="quiet" onClick={skipStep} disabled={pending}>
                     {V.skip}
                   </Button>
                 </span>

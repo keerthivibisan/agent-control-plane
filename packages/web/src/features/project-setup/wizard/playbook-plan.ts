@@ -45,19 +45,43 @@ export interface PlaybookPlanItem {
   name: string;
 }
 
+/** The names a playbook may not take: the server compares them without case or edge spaces. */
+function nameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
+ * `base`, or the first of "base 2", "base 3", … that is free. A name a person already gave one of
+ * their own playbooks must not make the step fail on every press (the server answers 409
+ * `playbook_name_taken`). Kept within the 40 characters a name may have.
+ */
+export function freeName(base: string, taken: ReadonlySet<string>): string {
+  let name = base;
+  for (let n = 2; taken.has(nameKey(name)); n++) {
+    const suffix = ` ${n}`;
+    name = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+  }
+  return name;
+}
+
 /**
  * What the wizard will make: one item per type that has a template and is not served by a playbook
- * already (a reopened wizard never replaces what the project has).
+ * already (a reopened wizard never replaces what the project has). `takenNames` are the project's
+ * playbook names; a planned name that is taken gets a free one beside it.
  */
 export function planPlaybooks(
   choices: PlaybookChoices,
   alreadyMapped: ReadonlySet<TicketType>,
+  takenNames: Iterable<string> = [],
 ): PlaybookPlanItem[] {
+  const taken = new Set([...takenNames].map(nameKey));
   const items: PlaybookPlanItem[] = [];
   for (const type of WIZARD_TICKET_TYPES) {
     const template = choices[type];
     if (template === 'default' || alreadyMapped.has(type)) continue;
-    items.push({ type, template, name: playbookNameFor(type) });
+    const name = freeName(playbookNameFor(type), taken);
+    taken.add(nameKey(name));
+    items.push({ type, template, name });
   }
   return items;
 }

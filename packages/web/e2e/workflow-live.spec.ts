@@ -9,7 +9,7 @@ import { STEP, nextTo, toTeam } from './setup-wizard.js';
  * so the server refuses it with its own issues.
  *
  * Covered: a default project, a version 1 project and a version 2 project load; a graph saves and
- * is stored as version 3 (the version 1 route then reads the playbook's earlier-version view); a 422 lists the server's issues;
+ * is stored as version 3 (the version 1 route then answers 409); a 422 lists the server's issues;
  * the setup wizard makes a workflow per ticket type; WG-F: the run options read a saved graph's
  * defaults. With ACP_SCREENSHOT_DIR set, it saves light and dark screenshots at 1440 and 1024
  * pixels wide.
@@ -121,10 +121,11 @@ test('a default project: the migrated workflow loads; a saved graph is stored as
     label: 'Frontend helper',
   });
   expect(after.graph.legacyV1).toBeDefined();
-  // The version 1 route (kept one release, ADR-0046 §11.3) now reads the default playbook's
-  // earlier-version view instead of refusing.
+  // The version 1 route can no longer read or overwrite it: once a playbook exists it answers 409
+  // (ADR-0046 §11.3, ADR-0023 §9).
   const v1 = await request.get(`/api/projects/${projectId}/workflow`);
-  expect(v1.status()).toBe(200);
+  expect(v1.status()).toBe(409);
+  expect(((await v1.json()) as { error: { code: string } }).error.code).toBe('workflow_is_graph');
 
   // A reload reads the stored graph back: nothing unsaved.
   await page.reload();
@@ -324,7 +325,7 @@ test('run options read the defaults of a graph saved in the editor', async ({ pa
   expect(saved.graph.edges).toContainEqual(
     expect.objectContaining({ type: 'rework', from: 'orchestrate', to: 'helpers', maxRounds: 4 }),
   );
-  expect((await request.get(`/api/projects/${projectId}/workflow`)).status()).toBe(200);
+  expect((await request.get(`/api/projects/${projectId}/workflow`)).status()).toBe(409);
 
   // ---- New ticket: "Project default" names the graph's values.
   await page.goto(`/#/p/${projectId}/board`);
@@ -378,7 +379,7 @@ test('run options read the defaults of a graph saved in the editor', async ({ pa
     'Project default (4 rework rounds)',
   );
 
-  // Nothing asked the version 1 route, which only reads the playbook's earlier-version view; nothing started.
+  // Nothing asked the version 1 route (it answers 409 now); nothing started.
   expect(v1Requests).toEqual([]);
   const ticketId = /tickets\/([^/]+)$/.exec(page.url())?.[1] ?? '';
   const detail = (await (await request.get(`/api/tickets/${ticketId}`)).json()) as {

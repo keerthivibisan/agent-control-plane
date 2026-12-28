@@ -10,6 +10,7 @@ import {
   DEFAULT_TEMPLATE_BY_TYPE,
   WIZARD_TICKET_TYPES,
   defaultChoices,
+  freeName,
   planPlaybooks,
   playbookGraph,
   playbookNameFor,
@@ -101,6 +102,17 @@ describe('the playbooks the wizard makes', () => {
     expect(
       planPlaybooks({ feature: 'default', bug: 'default', chore: 'default' }, new Set()),
     ).toEqual([]);
+  });
+
+  it('picks a free name when a planned one is taken, ignoring case and edge spaces', () => {
+    const plan = planPlaybooks(defaultChoices(), new Set(), [' bug FLOW ', 'Bug flow 2', 'Mine']);
+    expect(plan.map((p) => p.name)).toEqual(['Feature flow', 'Bug flow 3', 'Chore flow']);
+    expect(freeName('Bug flow', new Set())).toBe('Bug flow');
+    // Within the 40 characters a name may have.
+    const long = 'x'.repeat(40);
+    const free = freeName(long, new Set([long]));
+    expect(free).toBe(`${'x'.repeat(38)} 2`);
+    expect(free.length).toBeLessThanOrEqual(40);
   });
 
   it('makes valid graphs for every template, in every project mode, with the change reviewer required', () => {

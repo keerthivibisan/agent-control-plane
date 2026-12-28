@@ -17,8 +17,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helper, change reviewer, tester, and a When arrow from a test failure back to the helper) and
   Chores the lead alone. The change reviewer is marked required. Lead switches the lead on or off
   with the existing rules; its autonomy and required-block choices say "Coming with the lead
-  modes" until those exist. Re-open the wizard any time from **Settings → Setup guide**. No new
-  server routes or migrations; the wizard's progress is not stored.
+  modes" until those exist; a project the wizard makes gets `guided` with the change reviewer
+  required when it is made. The workflows follow only what was saved with Next (the approval mode
+  and the team), never a choice that was skipped, and a planned name that is taken gets a free one
+  ("Bug flow 2"). Re-open the wizard any time from **Settings → Setup guide**. No new server routes
+  or migrations; the wizard's progress is not stored.
 - **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
   the project's playbooks: create one from a template, rename it, map ticket types to it, make it
   the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at

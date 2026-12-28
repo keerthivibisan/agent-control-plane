@@ -80,10 +80,13 @@ nothing; a saving step sends only its own fields, and a refused save keeps what 
 Team applies nothing about roles by itself: the per-role provider, model and effort (`wizard/team.ts`)
 are written into the workflows the Workflows step makes (`wizard/playbook-plan.ts`: Feature flow
 from BDD, Bug flow from Bug fix, Chore flow lead-only; change reviewers marked required; a ticket
-type that already has a playbook is never replaced) and are not stored as a setting. The Lead step
+type that already has a playbook is never replaced; a taken name gets a free one, "Bug flow 2") and
+are not stored as a setting. The workflows use only what Next saved: Skip drops the step's typed
+choices, so a skipped Approvals or Team step never reaches them. The Lead step
 uses the existing lead API; autonomy and required blocks go through the `LeadModesClient`
 interface (`wizard/lead-modes.tsx`) and show "Coming with the lead modes" until a server provides
-one. The wizard's progress is not stored.
+one; a project the wizard makes is saved as `guided` with the change reviewer required right after
+it is made (the step's edits overwrite that). The wizard's progress is not stored.
 
 **Where this project runs** (`features/project-setup/ProjectVmCard.tsx`, ADR-0043, proposed). A card
 on Settings: agents run on this computer, or in the project's VM. Create VM (memory 512 to 32,768

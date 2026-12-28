@@ -294,6 +294,175 @@ describe('setup wizard: skipping', () => {
   });
 });
 
+type MadeBody = {
+  name: string;
+  ticketTypes: string[];
+  graph: { nodes: { id: string; type: string; provider?: string; auto?: boolean }[] };
+};
+const madePlaybooks = (s: ReturnType<typeof server>) =>
+  s.calls
+    .filter((c) => c.method === 'POST' && c.path === `${P}/playbooks`)
+    .map((c) => c.body as MadeBody);
+
+describe('setup wizard: a skipped step does not reach the workflows it makes', () => {
+  it('Full auto picked, then Skip: the made workflows still ask the owner to approve plans', async () => {
+    const s = server();
+    renderWithApi(<NewProjectWizard />, s);
+    await addFolder();
+    for (const key of ['harness', 'agents', 'allowlist']) {
+      skip();
+      await step(key);
+    }
+    fireEvent.click(within(screen.getByTestId('wizard-approvals')).getByLabelText(/^Full auto/));
+    skip();
+    await step('context');
+    skip();
+    await step('playbooks');
+    next();
+    await step('lead');
+    const bodies = madePlaybooks(s);
+    expect(bodies).toHaveLength(3);
+    for (const body of bodies) {
+      const gate = body.graph.nodes.find((n) => n.type === 'plan-approval');
+      expect(gate?.auto).toBe(false);
+    }
+    // The project itself was never changed.
+    expect(s.calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('Full auto picked and saved with Next: the made workflows follow it', async () => {
+    const s = server();
+    renderWithApi(<NewProjectWizard />, s);
+    await addFolder();
+    for (const key of ['harness', 'agents', 'allowlist']) {
+      skip();
+      await step(key);
+    }
+    fireEvent.click(within(screen.getByTestId('wizard-approvals')).getByLabelText(/^Full auto/));
+    next();
+    await step('context');
+    skip();
+    await step('playbooks');
+    next();
+    await step('lead');
+    for (const body of madePlaybooks(s)) {
+      expect(body.graph.nodes.find((n) => n.type === 'plan-approval')?.auto).toBe(true);
+    }
+  });
+
+  it('a team edited and then skipped is not written into the made workflows', async () => {
+    const s = server();
+    renderWithApi(<NewProjectWizard />, s);
+    await addFolder();
+    for (const key of ['harness', 'agents']) {
+      skip();
+      await step(key);
+    }
+    const helper = await screen.findByTestId('team-role-helper');
+    fireEvent.change(within(helper).getByLabelText('Helper provider'), {
+      target: { value: 'codex' },
+    });
+    skip();
+    await step('allowlist');
+    skip();
+    await step('context');
+    skip();
+    await step('playbooks');
+    next();
+    await step('lead');
+    const bodies = madePlaybooks(s);
+    expect(bodies).toHaveLength(3);
+    expect(bodies.flatMap((b) => b.graph.nodes).some((n) => n.provider === 'codex')).toBe(false);
+  });
+});
+
+describe('setup wizard: a new project gets the guided lead modes when it is made', () => {
+  const guided = { autonomy: 'guided', required: ['change-reviewer'] };
+
+  it('saves them right after the project is made, and skipping every step keeps them', async () => {
+    const s = server();
+    const modes = fakeModes();
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <NewProjectWizard />
+      </LeadModesProvider>,
+      s,
+    );
+    await addFolder();
+    await waitFor(() => expect(modes.saved).toHaveLength(1));
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    skip();
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
+    expect(modes.saved).toEqual([{ projectId: PROJECT_ID, settings: guided }]);
+  });
+
+  it('the Lead step’s edits overwrite them', async () => {
+    const s = server();
+    const modes = fakeModes();
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <NewProjectWizard />
+      </LeadModesProvider>,
+      s,
+    );
+    await addFolder();
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    const leadStep = await step('lead');
+    fireEvent.click(await within(leadStep).findByLabelText(/^Open/));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish and open the board' }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
+    expect(modes.saved.map((m) => m.settings.autonomy)).toEqual(['guided', 'open']);
+  });
+
+  it('saves them on the Lead step when the save at creation was refused', async () => {
+    const s = server();
+    const modes = fakeModes();
+    const refused = vi.spyOn(modes.client, 'save').mockRejectedValueOnce(new Error('refused'));
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <NewProjectWizard />
+      </LeadModesProvider>,
+      s,
+    );
+    await addFolder();
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(1));
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    await step('lead');
+    fireEvent.click(screen.getByRole('button', { name: 'Finish and open the board' }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
+    expect(refused).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reopened wizard saves nothing for the lead modes unless they are edited', async () => {
+    const s = server();
+    const modes = fakeModes({ autonomy: 'strict', required: [] });
+    renderWithApi(
+      <LeadModesProvider client={modes.client}>
+        <SetupWizard projectId={PROJECT_ID} />
+      </LeadModesProvider>,
+      s,
+    );
+    await step('runs');
+    for (const key of ['harness', 'agents', 'allowlist', 'context', 'playbooks', 'lead']) {
+      skip();
+      await step(key);
+    }
+    await step('lead');
+    fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/settings`));
+    expect(modes.saved).toEqual([]);
+  });
+});
+
 describe('setup wizard: errors keep what was typed', () => {
   it('keeps the choices when a workflow is refused, and does not make the made ones twice', async () => {
     // A list that does not show the made flow yet (a stale cache): the step remembers it itself.
@@ -431,6 +600,30 @@ describe('setup wizard: reopened from Settings', () => {
     expect(names).toEqual(['Feature flow', 'Chore flow']);
     fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
     await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/settings`));
+  });
+
+  it('picks a free name when a planned one is taken by a playbook that serves no type', async () => {
+    const s = server({
+      playbooks: [
+        summary({ id: 'pb-1', name: 'Standard', isDefault: true }),
+        summary({ id: 'pb-2', name: 'Bug flow' }),
+      ],
+    });
+    renderWithApi(<SetupWizard projectId={PROJECT_ID} />, s);
+    await step('runs');
+    for (const key of ['harness', 'agents', 'allowlist', 'context']) {
+      skip();
+      await step(key);
+    }
+    skip();
+    await step('playbooks');
+    next();
+    await step('lead');
+    expect(madePlaybooks(s).map((b) => [b.name, b.ticketTypes])).toEqual([
+      ['Feature flow', ['feature']],
+      ['Bug flow 2', ['bug']],
+      ['Chore flow', ['chore']],
+    ]);
   });
 
   it('loads the lead modes the project has', async () => {

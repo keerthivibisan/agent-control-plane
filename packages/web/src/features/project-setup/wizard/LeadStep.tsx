@@ -39,10 +39,21 @@ function toApiError(e: unknown): ApiError {
  * The lead step (ADR-0046 §13). The switch calls the lead's own settings route, with the same
  * refusals (no VM, a workflow it cannot follow); the autonomy and required blocks go through the
  * `LeadModesClient`, which says "coming with the lead modes" until step D provides one. A new
- * project starts at `guided` with the change reviewer required; a reopened wizard loads what the
- * project has.
+ * project is saved at `guided` with the change reviewer required when it is made (the wizard does
+ * that, so skipping this step keeps it); this step's edits overwrite that, and it saves the
+ * defaults itself only when the save at creation failed. A reopened wizard loads what the project
+ * has.
  */
-export function useLeadStep({ projectId, isNew }: { projectId: string | null; isNew: boolean }): {
+export function useLeadStep({
+  projectId,
+  isNew,
+  needsDefaults,
+}: {
+  projectId: string | null;
+  isNew: boolean;
+  /** A new project whose lead modes were not saved at creation: this step saves them. */
+  needsDefaults: boolean;
+}): {
   view: ReactNode;
   run: () => Promise<boolean>;
   pending: boolean;
@@ -94,7 +105,7 @@ export function useLeadStep({ projectId, isNew }: { projectId: string | null; is
           return false;
         }
       }
-      if (modes.available && (touched || isNew)) {
+      if (modes.available && (touched || needsDefaults)) {
         try {
           await modes.save(projectId, settings);
         } catch (e) {
@@ -107,7 +118,7 @@ export function useLeadStep({ projectId, isNew }: { projectId: string | null; is
       setPending(false);
       store.invalidate(isProjectLeadPath(projectId));
     }
-  }, [projectId, wantOn, enabled, store, modes, touched, isNew, settings]);
+  }, [projectId, wantOn, enabled, store, modes, touched, needsDefaults, settings]);
 
   const toggleRole = (role: RequirableRole, checked: boolean) => {
     setTouched(true);

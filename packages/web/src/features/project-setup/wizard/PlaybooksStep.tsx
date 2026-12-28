@@ -68,7 +68,12 @@ export function usePlaybooksStep({
     return map;
   }, [list.data, made]);
   const mapped = useMemo(() => new Set(served.keys()), [served]);
-  const plan = planPlaybooks(choices, mapped);
+  // Names in use: the project's playbooks and the ones this step made (the list may be stale).
+  const taken = useMemo(
+    () => [...(list.data?.playbooks ?? []).map((p) => p.name), ...made.map((m) => m.name)],
+    [list.data, made],
+  );
+  const plan = planPlaybooks(choices, mapped, taken);
 
   const run = useCallback(async (): Promise<boolean> => {
     if (projectId === null) return false;
