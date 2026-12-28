@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Lead autonomy, required blocks and the playbook hold** (ADR-0046 step D). New per-project
+  setting **Lead autonomy** in Settings (shown on the Lead page): _Follow the playbook_ (strict, the
+  default for every project), _Choose, skip and repeat_ (guided) and _Also build the team_ (open).
+  A block can be marked **required** or **optional** in the block panel (a change reviewer is
+  required unless you switch it off). In a guided or open project the project lead may choose among
+  the playbooks you marked as allowed (only one that keeps your required blocks, Checks, Author
+  block, gates and approval modes), skip an optional block that has not started, and send a loop
+  round once more; in open it may add up to four helper, tester or final-review blocks from your
+  other playbooks. A standing run waits up to 10 minutes for the lead's choice and the run page
+  offers **Start with** to end the wait. The run page and the plan approval show the playbook, who
+  chose it and every decision and skipped block. Tools `choose_playbook`, `skip_block` and
+  `repeat_loop` on Claude and Codex. Migration 0027 is additive (`project_setup.lead_autonomy`,
+  `orchestration_runs.lead_autonomy` and `run_decisions`). New projects stay strict until the
+  setup wizard (step E); tested with fake agents only.
 - **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
   the project's playbooks: create one from a template, rename it, map ticket types to it, make it
   the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at

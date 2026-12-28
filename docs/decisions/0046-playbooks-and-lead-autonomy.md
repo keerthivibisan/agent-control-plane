@@ -522,6 +522,31 @@ Amendment notes on ADR-0037, ADR-0039 and ADR-0044, and the index.
   one turn (bounded by 10 minutes). Open raises the surface: it is off unless the owner picks it,
   and bounded by §8.
 
+**Implementation note (step D, built on `feature/factory/lead-autonomy`).** Built as written, with
+these points the text above leaves open or where the build differs:
+
+- **Three tools, not four.** `classify_ticket` stays for step F, as the contracts line says.
+- **Where the rules live.** The floor (`floorIssues`), `skipBlocks`, `composeOpenTeam`, the tool
+  sets by mode (`standingLeadToolsFor`, `managedToolNames`) are pure functions in `@acp/core`; the
+  hold, `choose_playbook`, `skip_block` and `repeat_loop` are engine commands in
+  `@acp/orchestrator`; both adapters take their tool lists from core, so Claude and Codex cannot
+  disagree. The server builds the playbook choice (`createHoldPlanner`) and persists the snapshot,
+  hold and decisions in the same transaction as the command (`orchestration_runs.limits` JSON and
+  `run_decisions`; migration 0027).
+- **Restart during the hold.** The hold is not resumed. The run is recovered like any run that has
+  not started (NEEDS_REVIEW) and a `hold-closed` decision with the label `restart` is recorded.
+  A restart after an accepted choice reads the stored snapshot (tested).
+- **`repeat_loop`.** On a rework arrow it shares `request_rework`'s round count and cap; on a When
+  arrow it needs a failure recorded for that arrow in this process (in memory, lost on a restart).
+- **Skipped blocks on the run page** are listed in the decisions panel as struck-through names, not
+  greyed nodes on the canvas: the run's graph is the shrunk graph, so the skipped block is no
+  longer a node of it.
+- **Detecting a lead that no longer serves the run** (switched off, or a provider without lead
+  tools) happens in the sweep, so the hold may outlast the switch by one sweep.
+- **New projects stay `strict`** (every creation path writes it) until step E's wizard.
+- **Mutation check.** The floor (each part), the skip rules and the hold's guards were each
+  mutated and killed by a test; three survivors found a missing test each and were closed.
+
 ### E. The setup wizard (§13)
 
 - **Contracts.** `ProjectAgentSetup.setupProgress` (the steps done); no other contract. Template

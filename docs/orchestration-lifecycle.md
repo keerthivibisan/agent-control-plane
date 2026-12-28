@@ -263,6 +263,32 @@ supported workflow. Switching the lead off stops the project's running turns at 
 A run the owner stopped records its end for the lead but does not wake a turn by itself. With
 the flag off, or the project's lead off, none of this runs and a run starts exactly as in §0.5.
 
+## 0.7 Lead autonomy and the playbook hold (ADR-0046 step D) [implemented]
+
+A run copies its project's lead autonomy at Start (`strict`, `guided` or `open`). `strict` changes
+nothing in §0.1 to §0.6. In a `guided` or `open` run:
+
+- **The hold.** A standing run whose playbook the owner did not name at Start starts in PLANNING
+  with no agent. The lead's first turn lists the project's playbooks and the fallback (the one
+  the run resolved at Start). The hold closes on: the lead's `choose_playbook`; the owner's
+  **Start with**; the lead being switched off or not serving the run; 10 minutes; a restart. It
+  then starts the run's agents as a run starts without a hold. The wait does not count toward the
+  run's time limit (`trackOwnerWait`). After a restart the run is recovered like any run that had
+  not started (NEEDS_REVIEW) and records a `hold-closed` decision with the label `restart`; the
+  ADR text "Continue starts the playbook" is not built: Continue is the generic recovery.
+- **`choose_playbook`** (standing lead only). One call per hold; only a playbook the owner marked
+  `selectableByLead` that passes the floor; in `open`, with at most 4 blocks added from the
+  owner's other playbooks.
+- **`skip_block`** (guided and open, any lead). One optional Agent block that has not started,
+  not the planner, whose removal leaves a valid, compiling graph and takes away no required
+  block, Checks block or started block and no arrow of a gate.
+- **`repeat_loop`** (guided and open, any lead). On a rework arrow it sends the change back as
+  `request_rework` does and uses the same round count and cap. On a When arrow it needs a recorded
+  failure of that arrow in this process; the record is in memory only.
+- **Decisions.** Every accepted choice, skip, repeat and hold closing is one row of
+  `run_decisions` (numbered per run, by `lead`, `owner` or `app`), written in the transaction that
+  changes the run; the app also writes one `app` comment per decision on the ticket.
+
 ## 1. Principles
 
 - The LLM plans and recommends. **The engine enforces** concurrency, budgets, permissions, workspace
