@@ -1,11 +1,14 @@
 import type { AcpDatabase } from '../../database.js';
 import { createContext, type RepositoryOptions } from '../../internal/context.js';
 import { createRunAuditRepository, type RunAuditRepository } from './run-audit.js';
+import { createPlaybookRepository, type PlaybookRepository } from './playbooks.js';
 import { createProjectWorkflowRepository, type ProjectWorkflowRepository } from './workflow.js';
 
 /** Project workspace redesign persistence (migration 0004). */
 export interface RedesignRepositories {
   workflow: ProjectWorkflowRepository;
+  /** Named workflows per project (ADR-0046, migration 0026). */
+  playbooks: PlaybookRepository;
   runAudit: RunAuditRepository;
 }
 
@@ -16,11 +19,19 @@ export function createRedesignRepositories(
   const ctx = createContext(db, options);
   return {
     workflow: createProjectWorkflowRepository(ctx),
+    playbooks: createPlaybookRepository(ctx),
     runAudit: createRunAuditRepository(ctx),
   };
 }
 
 export { WorkflowStoredAsGraphError } from './workflow.js';
+export { PlaybookConflictError } from './playbooks.js';
+export type {
+  PlaybookConflictReason,
+  PlaybookCreateInput,
+  PlaybookPatch,
+  PlaybookRepository,
+} from './playbooks.js';
 export type {
   ProjectWorkflowInput,
   ProjectWorkflowRepository,

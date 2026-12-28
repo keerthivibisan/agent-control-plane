@@ -78,6 +78,9 @@ const PROJECT_LEAD_TABLES = [
   'project_leads',
 ];
 
+/** Added by 0026 (ADR-0046: a project's playbooks and the ticket types they serve). */
+const PLAYBOOK_TABLES = ['project_playbook_types', 'project_playbooks'];
+
 /** Added by 0019 (ADR-0043 §7: a project's saved policy). */
 const PROJECT_POLICY_TABLES = ['project_policy'];
 
@@ -183,6 +186,7 @@ describe('0001_observability schema (B3)', () => {
         ...PROJECT_LEAD_TABLES,
         ...PROJECT_POLICY_TABLES,
         ...POLICY_APPLY_TABLES,
+        ...PLAYBOOK_TABLES,
       ].sort(),
     );
   });

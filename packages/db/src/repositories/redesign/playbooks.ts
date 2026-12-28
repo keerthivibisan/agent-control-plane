@@ -1,0 +1,404 @@
+import {
+  DEFAULT_PLAYBOOK_NAME,
+  MAX_PLAYBOOKS,
+  PlaybookDescriptionSchema,
+  PlaybookNameSchema,
+  PlaybookSchema,
+  PlaybookTicketTypesSchema,
+  TicketTypeSchema,
+  WorkflowGraphSchema,
+  WorkflowGraphV3Schema,
+  migrateWorkflowV2,
+  playbookNameKey,
+  sortTicketTypes,
+  type AnyWorkflowGraph,
+  type Playbook,
+  type TicketType,
+  type WorkflowGraphV3,
+} from '@acp/core';
+import { DbError } from '../../errors.js';
+import type { RepositoryContext } from '../../internal/context.js';
+import { parseInput, parseStored, parseStoredJson } from '../../internal/validate.js';
+import { guardWrite } from '../orchestration/shared.js';
+
+/**
+ * Why a playbook write was refused (ADR-0046 §1), all with code `conflict`:
+ * - `name_taken`: another playbook of the project has this name, ignoring case;
+ * - `limit`: the project already has `MAX_PLAYBOOKS` playbooks;
+ * - `is_default`: the default playbook cannot be removed (make another the default first);
+ * - `type_mapped`: a ticket type already maps to another playbook, `otherPlaybookId`.
+ */
+export type PlaybookConflictReason = 'name_taken' | 'limit' | 'is_default' | 'type_mapped';
+
+export class PlaybookConflictError extends DbError {
+  readonly reason: PlaybookConflictReason;
+  readonly ticketType: TicketType | null;
+  readonly otherPlaybookId: string | null;
+
+  constructor(
+    reason: PlaybookConflictReason,
+    message: string,
+    detail: { ticketType?: TicketType; otherPlaybookId?: string } = {},
+  ) {
+    super('conflict', message);
+    this.name = 'PlaybookConflictError';
+    this.reason = reason;
+    this.ticketType = detail.ticketType ?? null;
+    this.otherPlaybookId = detail.otherPlaybookId ?? null;
+  }
+}
+
+export interface PlaybookCreateInput {
+  projectId: string;
+  name: string;
+  description?: string;
+  /** A version 3 graph, or a version 2 graph, which is migrated (`migrateWorkflowV2`, lossless). */
+  graph: AnyWorkflowGraph;
+  selectableByLead?: boolean;
+  /** Ticket types that map to the new playbook (each must be unmapped). */
+  ticketTypes?: readonly TicketType[];
+}
+
+export interface PlaybookPatch {
+  name?: string;
+  description?: string;
+  selectableByLead?: boolean;
+}
+
+/**
+ * A project's playbooks (ADR-0046, migration 0026). Only the shape of a graph is checked here;
+ * whether it may run is `validateWorkflowGraphV3`'s answer, which the server asks first. Every
+ * method that changes more than one row runs in one transaction.
+ */
+export interface PlaybookRepository {
+  /** The project's playbooks: the default first, then by name. */
+  list(projectId: string): Playbook[];
+  count(projectId: string): number;
+  get(projectId: string, playbookId: string): Playbook | undefined;
+  getDefault(projectId: string): Playbook | undefined;
+  /** The playbook a ticket type maps to, if any (the default is the caller's fallback). */
+  forType(projectId: string, type: TicketType): Playbook | undefined;
+  /**
+   * Makes a playbook. The project's first becomes its default. `not_found` for an unknown project;
+   * `PlaybookConflictError` for a taken name, the limit, or a ticket type mapped elsewhere.
+   */
+  create(input: PlaybookCreateInput): Playbook;
+  /** Renames, re-describes or marks a playbook. Undefined for an unknown playbook. */
+  update(projectId: string, playbookId: string, patch: PlaybookPatch): Playbook | undefined;
+  /** Replaces a playbook's graph. Undefined for an unknown playbook. */
+  putGraph(projectId: string, playbookId: string, graph: AnyWorkflowGraph): Playbook | undefined;
+  /**
+   * Sets the ticket types that map to a playbook, replacing its mappings. A type already mapped to
+   * another playbook is a `PlaybookConflictError('type_mapped')`; nothing is changed then.
+   * Undefined for an unknown playbook.
+   */
+  setTypes(
+    projectId: string,
+    playbookId: string,
+    types: readonly TicketType[],
+  ): Playbook | undefined;
+  /** Makes a playbook the project's default, in one step. Undefined for an unknown playbook. */
+  setDefault(projectId: string, playbookId: string): Playbook | undefined;
+  /**
+   * Removes a playbook and its mappings. False for an unknown playbook; `PlaybookConflictError
+   * ('is_default')` for the default one.
+   */
+  remove(projectId: string, playbookId: string): boolean;
+  /**
+   * Makes the project's default playbook from `graph`, only when the project has no playbook at
+   * all (so it is idempotent, and two callers racing leave one). Returns the project's default
+   * after the call, or undefined for an unknown project. `project_workflow` is not touched.
+   */
+  materialiseDefault(projectId: string, graph: AnyWorkflowGraph): Playbook | undefined;
+}
+
+interface PlaybookDbRow {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  graph: string;
+  selectable_by_lead: number;
+  is_default: number;
+  created_at: string;
+  updated_at: string;
+}
+
+const T = 'project_playbooks';
+const TT = 'project_playbook_types';
+const COLUMNS =
+  'id, project_id, name, description, graph, selectable_by_lead, is_default, created_at, updated_at';
+
+function toV3(graph: AnyWorkflowGraph): WorkflowGraphV3 {
+  return graph.version === 2
+    ? migrateWorkflowV2(parseInput(WorkflowGraphSchema, graph, 'playbook graph'))
+    : parseInput(WorkflowGraphV3Schema, graph, 'playbook graph');
+}
+
+export function createPlaybookRepository(ctx: RepositoryContext): PlaybookRepository {
+  const c = ctx.connection;
+  const rowsOf = c.prepare(
+    `SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
+  );
+  const rowOf = c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND id = ?`);
+  const defaultRow = c.prepare(
+    `SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND is_default = 1`,
+  );
+  const typesOf = c.prepare(
+    `SELECT ticket_type FROM ${TT} WHERE project_id = ? AND playbook_id = ?`,
+  );
+  const allTypes = c.prepare(`SELECT playbook_id, ticket_type FROM ${TT} WHERE project_id = ?`);
+  const mappedRow = c.prepare(
+    `SELECT p.id, p.project_id, p.name, p.description, p.graph, p.selectable_by_lead,
+            p.is_default, p.created_at, p.updated_at
+       FROM ${TT} m JOIN ${T} p ON p.project_id = m.project_id AND p.id = m.playbook_id
+      WHERE m.project_id = ? AND m.ticket_type = ?`,
+  );
+  const typeOwner = c
+    .prepare(`SELECT playbook_id FROM ${TT} WHERE project_id = ? AND ticket_type = ?`)
+    .pluck();
+  const projectExists = c.prepare('SELECT 1 FROM projects WHERE id = ?').pluck();
+  const insert = c.prepare(`INSERT INTO ${T} (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  // One statement: only for a project with no playbook, so racing callers cannot both insert.
+  const insertFirst = c.prepare(
+    `INSERT INTO ${T} (${COLUMNS})
+     SELECT ?, ?, ?, ?, ?, 0, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ${T} WHERE project_id = ?)`,
+  );
+  const names = c.prepare(`SELECT id, name FROM ${T} WHERE project_id = ?`);
+  const countOf = c.prepare(`SELECT COUNT(*) FROM ${T} WHERE project_id = ?`).pluck();
+  const updateMeta = c.prepare(
+    `UPDATE ${T} SET name = ?, description = ?, selectable_by_lead = ?, updated_at = ?
+      WHERE project_id = ? AND id = ?`,
+  );
+  const updateGraph = c.prepare(
+    `UPDATE ${T} SET graph = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
+  );
+  const clearDefault = c.prepare(
+    `UPDATE ${T} SET is_default = 0 WHERE project_id = ? AND is_default = 1`,
+  );
+  const markDefault = c.prepare(
+    `UPDATE ${T} SET is_default = 1, updated_at = ? WHERE project_id = ? AND id = ?`,
+  );
+  const clearTypes = c.prepare(`DELETE FROM ${TT} WHERE project_id = ? AND playbook_id = ?`);
+  const addType = c.prepare(
+    `INSERT INTO ${TT} (project_id, ticket_type, playbook_id) VALUES (?, ?, ?)`,
+  );
+  const remove = c.prepare(`DELETE FROM ${T} WHERE project_id = ? AND id = ?`);
+
+  function toPlaybook(row: PlaybookDbRow, types: readonly string[]): Playbook {
+    return parseStored(
+      PlaybookSchema,
+      {
+        id: row.id,
+        projectId: row.project_id,
+        name: row.name,
+        description: row.description,
+        graph: parseStoredJson(WorkflowGraphV3Schema, row.graph, T, 'graph'),
+        ticketTypes: sortTicketTypes(
+          parseStored(PlaybookTicketTypesSchema, types, TT, 'ticket_type'),
+        ),
+        isDefault: row.is_default === 1,
+        selectableByLead: row.selectable_by_lead === 1,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      },
+      T,
+      '*',
+    );
+  }
+
+  function load(projectId: string, playbookId: string): Playbook | undefined {
+    const row = rowOf.get(projectId, playbookId) as PlaybookDbRow | undefined;
+    if (row === undefined) return undefined;
+    const types = (typesOf.all(projectId, playbookId) as { ticket_type: string }[]).map(
+      (r) => r.ticket_type,
+    );
+    return toPlaybook(row, types);
+  }
+
+  function nameTakenBy(projectId: string, name: string, exceptId: string | null): boolean {
+    const key = playbookNameKey(name);
+    return (names.all(projectId) as { id: string; name: string }[]).some(
+      (r) => r.id !== exceptId && playbookNameKey(r.name) === key,
+    );
+  }
+
+  function checkTypes(projectId: string, playbookId: string, types: readonly TicketType[]): void {
+    for (const type of types) {
+      const owner = typeOwner.get(projectId, type) as string | undefined;
+      if (owner !== undefined && owner !== playbookId) {
+        throw new PlaybookConflictError(
+          'type_mapped',
+          `playbook: the ${type} ticket type already maps to another playbook`,
+          { ticketType: type, otherPlaybookId: owner },
+        );
+      }
+    }
+  }
+
+  function parseTypes(types: readonly TicketType[]): TicketType[] {
+    return sortTicketTypes(
+      parseInput(PlaybookTicketTypesSchema, [...types], 'playbook ticket types'),
+    );
+  }
+
+  return {
+    list(projectId) {
+      const rows = rowsOf.all(projectId) as PlaybookDbRow[];
+      const byPlaybook = new Map<string, string[]>();
+      for (const r of allTypes.all(projectId) as { playbook_id: string; ticket_type: string }[]) {
+        byPlaybook.set(r.playbook_id, [...(byPlaybook.get(r.playbook_id) ?? []), r.ticket_type]);
+      }
+      return rows.map((row) => toPlaybook(row, byPlaybook.get(row.id) ?? []));
+    },
+    count(projectId) {
+      return countOf.get(projectId) as number;
+    },
+    get: load,
+    getDefault(projectId) {
+      const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
+      return row === undefined ? undefined : load(projectId, row.id);
+    },
+    forType(projectId, type) {
+      parseInput(TicketTypeSchema, type, 'ticket type');
+      const row = mappedRow.get(projectId, type) as PlaybookDbRow | undefined;
+      return row === undefined ? undefined : load(projectId, row.id);
+    },
+    create(input) {
+      const name = parseInput(PlaybookNameSchema, input.name, 'playbook name');
+      const description = parseInput(
+        PlaybookDescriptionSchema,
+        input.description ?? '',
+        'playbook description',
+      );
+      const graph = toV3(input.graph);
+      const types = parseTypes(input.ticketTypes ?? []);
+      const id = ctx.newId();
+      const at = ctx.now().toISOString();
+      return c.transaction((): Playbook => {
+        if (projectExists.get(input.projectId) === undefined) {
+          throw new DbError('not_found', 'playbook: the project does not exist');
+        }
+        const count = countOf.get(input.projectId) as number;
+        if (count >= MAX_PLAYBOOKS) {
+          throw new PlaybookConflictError(
+            'limit',
+            `playbook: a project has at most ${MAX_PLAYBOOKS} playbooks`,
+          );
+        }
+        if (nameTakenBy(input.projectId, name, null)) {
+          throw new PlaybookConflictError('name_taken', 'playbook: this name is already used');
+        }
+        checkTypes(input.projectId, id, types);
+        guardWrite('playbook', () =>
+          insert.run(
+            id,
+            input.projectId,
+            name,
+            description,
+            JSON.stringify(graph),
+            input.selectableByLead === true ? 1 : 0,
+            count === 0 ? 1 : 0,
+            at,
+            at,
+          ),
+        );
+        for (const type of types) addType.run(input.projectId, type, id);
+        const made = load(input.projectId, id);
+        if (made === undefined)
+          throw new DbError('invalid_stored_value', 'playbook: not read back');
+        return made;
+      })();
+    },
+    update(projectId, playbookId, patch) {
+      return c.transaction((): Playbook | undefined => {
+        const current = load(projectId, playbookId);
+        if (current === undefined) return undefined;
+        const name = parseInput(PlaybookNameSchema, patch.name ?? current.name, 'playbook name');
+        const description = parseInput(
+          PlaybookDescriptionSchema,
+          patch.description ?? current.description,
+          'playbook description',
+        );
+        if (nameTakenBy(projectId, name, playbookId)) {
+          throw new PlaybookConflictError('name_taken', 'playbook: this name is already used');
+        }
+        const selectable = patch.selectableByLead ?? current.selectableByLead;
+        guardWrite('playbook', () =>
+          updateMeta.run(
+            name,
+            description,
+            selectable ? 1 : 0,
+            ctx.now().toISOString(),
+            projectId,
+            playbookId,
+          ),
+        );
+        return load(projectId, playbookId);
+      })();
+    },
+    putGraph(projectId, playbookId, graph) {
+      const valid = toV3(graph);
+      const changed = updateGraph.run(
+        JSON.stringify(valid),
+        ctx.now().toISOString(),
+        projectId,
+        playbookId,
+      ).changes;
+      return changed === 0 ? undefined : load(projectId, playbookId);
+    },
+    setTypes(projectId, playbookId, types) {
+      const wanted = parseTypes(types);
+      return c.transaction((): Playbook | undefined => {
+        if (load(projectId, playbookId) === undefined) return undefined;
+        checkTypes(projectId, playbookId, wanted);
+        clearTypes.run(projectId, playbookId);
+        for (const type of wanted) addType.run(projectId, type, playbookId);
+        return load(projectId, playbookId);
+      })();
+    },
+    setDefault(projectId, playbookId) {
+      return c.transaction((): Playbook | undefined => {
+        const current = load(projectId, playbookId);
+        if (current === undefined) return undefined;
+        if (current.isDefault) return current;
+        // The partial unique index allows one default, so the old one is cleared first.
+        clearDefault.run(projectId);
+        markDefault.run(ctx.now().toISOString(), projectId, playbookId);
+        return load(projectId, playbookId);
+      })();
+    },
+    remove(projectId, playbookId) {
+      return c.transaction((): boolean => {
+        const current = load(projectId, playbookId);
+        if (current === undefined) return false;
+        if (current.isDefault) {
+          throw new PlaybookConflictError(
+            'is_default',
+            'playbook: the default playbook cannot be removed',
+          );
+        }
+        return remove.run(projectId, playbookId).changes > 0;
+      })();
+    },
+    materialiseDefault(projectId, graph) {
+      const valid = toV3(graph);
+      const at = ctx.now().toISOString();
+      return c.transaction((): Playbook | undefined => {
+        if (projectExists.get(projectId) === undefined) return undefined;
+        insertFirst.run(
+          ctx.newId(),
+          projectId,
+          DEFAULT_PLAYBOOK_NAME,
+          '',
+          JSON.stringify(valid),
+          at,
+          at,
+          projectId,
+        );
+        const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
+        return row === undefined ? undefined : load(projectId, row.id);
+      })();
+    },
+  };
+}

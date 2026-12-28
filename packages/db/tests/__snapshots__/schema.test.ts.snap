@@ -372,6 +372,9 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "limits TEXT NULL",
       "policy_sha256 TEXT NULL",
       "lead_mode TEXT NULL",
+      "playbook_id TEXT NULL",
+      "playbook_name TEXT NULL",
+      "playbook_source TEXT NULL",
     ],
     "foreignKeys": [
       "project_id -> projects(id) ON DELETE RESTRICT",
@@ -570,6 +573,45 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "UNIQUE (u) (project_id)",
     ],
     "table": "project_leads",
+  },
+  {
+    "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "ticket_type TEXT NOT NULL PK2",
+      "playbook_id TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "playbook_id -> project_playbooks(id) ON DELETE CASCADE",
+      "project_id -> project_playbooks(project_id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id, ticket_type)",
+      "project_playbook_types_by_playbook (playbook_id)",
+    ],
+    "table": "project_playbook_types",
+  },
+  {
+    "columns": [
+      "id TEXT NOT NULL PK1",
+      "project_id TEXT NOT NULL",
+      "name TEXT NOT NULL",
+      "description TEXT NOT NULL DEFAULT ''",
+      "graph TEXT NOT NULL",
+      "selectable_by_lead INTEGER NOT NULL DEFAULT 0",
+      "is_default INTEGER NOT NULL DEFAULT 0",
+      "created_at TEXT NOT NULL",
+      "updated_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (id)",
+      "UNIQUE (u) (project_id, id)",
+      "UNIQUE (u) (project_id, name)",
+      "UNIQUE project_playbooks_one_default (project_id)",
+    ],
+    "table": "project_playbooks",
   },
   {
     "columns": [
