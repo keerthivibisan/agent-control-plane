@@ -31,6 +31,11 @@ import type { UsageLedger } from '@acp/orchestrator';
 import { vmProviderLine } from '../control/capabilities.js';
 import { codeMapToolReply, repoMapText, type RunCodeMapSource } from '../control/code-map.js';
 import {
+  createSessionScheduler,
+  type SessionScheduler,
+  type SessionSlot,
+} from '../control/session-scheduler.js';
+import {
   managedSessionEvents,
   managedUsageEvent,
   SELF_RECORDED_USAGE,
@@ -99,6 +104,11 @@ export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills
   denyRead: () => Promise<readonly string[]>;
   /** ADR-0043: chats of a project with a VM run inside it. */
   vm?: AssistantVm;
+  /**
+   * ADR-0044 §8 step 3: the machine's one session scheduler, shared with the control service. A
+   * chat holds a slot from its first message until it ends. Omitted: the service makes its own.
+   */
+  sessions?: SessionScheduler;
   /** ADR-0032 §5: usage of a provider ACP does not observe from files (Codex). */
   ingestManaged?: (events: readonly NormalizedEvent[]) => void;
   now: () => Date;
@@ -215,6 +225,12 @@ interface Session {
   vm?: AgentVmSpec | undefined;
   /** ADR-0043: set once the chat made its read checkout, which `finish` then removes. */
   checkedOut?: boolean | undefined;
+  /** ADR-0044 §8 step 3: the chat's session slot, from the first message until it has ended. */
+  slot?: SessionSlot | undefined;
+  /** The one launch of this chat while it is starting; later first messages join it. */
+  launching?: Promise<void> | undefined;
+  /** The chat's event pump: settles when its stream has really ended (`endSlot` waits for it). */
+  pumping?: Promise<void> | undefined;
 }
 
 interface Channel {
@@ -241,6 +257,9 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
    * (`vmInUse`) and its checkout, and is stopped again on every sweep until it is confirmed.
    */
   const unconfirmed = new Map<string, UnconfirmedStop>();
+  const scheduler = deps.sessions ?? createSessionScheduler({ logger });
+  /** Slots of chats that ended while their agent was not confirmed stopped, by chat id. */
+  const slotsAwaitingStop = new Map<string, SessionSlot>();
   const channels = new Map<string, Channel>();
   let seq = 0;
   let closed = false;
@@ -326,6 +345,10 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
     // ADR-0043: the chat's agent in the VM is stopped and its checkout removed, once.
     releaseVm(s);
+    // ADR-0044 §8 step 3: a chat still waiting for a slot never starts; one that has a slot gives
+    // it back once its stop is confirmed.
+    scheduler.cancel(s.id);
+    endSlot(s);
     s.failure = failure;
     setStatus(s, failure !== null ? 'failed' : 'ended');
     emit(s.project.id, { type: 'ended', reason, message: failure ?? END_MESSAGES[reason] });
@@ -388,6 +411,21 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     stopHold(s.id, hold);
   }
 
+  /**
+   * The chat's slot frees when its agent has really ended: its stream is over (asking it to stop
+   * is not enough) and, in a VM, its stop is confirmed (`stopHold`).
+   */
+  function endSlot(s: Session): void {
+    const slot = s.slot;
+    if (slot === undefined) return;
+    s.slot = undefined;
+    // `pump` never rejects: it ends when the stream does, or when it failed.
+    void (s.pumping ?? Promise.resolve()).then(() => {
+      if (unconfirmed.has(s.id)) slotsAwaitingStop.set(s.id, slot);
+      else slot.release();
+    });
+  }
+
   /** One attempt to stop a chat's agent and, once it is confirmed gone, drop its checkout. */
   function stopHold(chatId: string, hold: UnconfirmedStop): void {
     const vm = deps.vm;
@@ -414,6 +452,8 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       }
       // Files under an agent that may still run stay until it is confirmed gone.
       unconfirmed.delete(chatId);
+      slotsAwaitingStop.get(chatId)?.release();
+      slotsAwaitingStop.delete(chatId);
       if (hold.checkedOut) await vm.dropCheckout(hold.project);
     });
   }
@@ -759,6 +799,16 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       releaseVm(s);
       return;
     }
+    // ADR-0044 §8 step 3: the chat waits for a session slot, `starting`, behind older launches. Its
+    // end (`finish`) cancels the wait.
+    const ticket = scheduler.acquire({ class: 'root', key: s.id });
+    const slot = ticket.slot ?? (await ticket.granted);
+    if (slot === null || s.ending) {
+      slot?.release();
+      releaseVm(s);
+      return;
+    }
+    s.slot = slot;
     // ADR-0043: the placement was decided before several awaits. A VM that appeared or went
     // meanwhile must not leave the chat on the host: the start is refused instead.
     if (vmPlacementChanged(s.project.id, s.vm !== undefined)) {
@@ -775,7 +825,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       },
     });
     s.handle = handle;
-    void pump(s, handle);
+    s.pumping = pump(s, handle);
   }
 
   // ---------------------------------------------------------------- API
@@ -883,11 +933,13 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       const s = sessionOrThrow(projectId);
       const { text } = parse(AssistantMessageRequestSchema, body);
       touch(s);
-      if (s.handle === null) {
-        // The agent starts with the owner's first message, so an opened panel costs nothing.
+      if (s.handle === null && s.launching === undefined) {
+        // The agent starts with the owner's first message, so an opened panel costs nothing. One
+        // launch per chat: a message that arrives meanwhile joins it (below).
         setStatus(s, 'starting');
         try {
-          await launch(s, text);
+          s.launching = launch(s, text);
+          await s.launching;
         } catch (error) {
           logger.log('warn', 'assistant start failed', { projectId, ...errorFields(error) });
           if (error instanceof VmUnavailableError) {
@@ -897,8 +949,15 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
           }
           finish(s, 'failed', 'The assistant could not start.');
           throw new HttpError(409, 'assistant_failed', 'The assistant could not start');
+        } finally {
+          s.launching = undefined;
         }
       } else {
+        // Joins the launch under way: its own message is the first prompt, this one follows it.
+        if (s.launching !== undefined) await s.launching.catch(() => undefined);
+        if (s.ending || s.handle === null) {
+          throw new HttpError(409, 'assistant_ended', 'The assistant chat has ended');
+        }
         try {
           await s.handle.send(text);
         } catch (error) {

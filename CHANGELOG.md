@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
 - **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
   each setup step keeps its downloaded packages in a Docker volume named for the project and its
   lockfiles (`acp-deps-<project>-<key>`), so the next setup run does not download them again. Only
@@ -40,6 +41,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   simple planner, helper, review workflow), note edit and delete, and question delete.
   **Nothing starts a lead session yet**: switching it on only stores the setting, and every answer
   says dispatch is disabled. Adds database migration 0023; back up first.
+- **One scheduler for every managed session** (ADR-0044 §9, step 3 of the standing lead). A run's
+  lead, a follow-up turn and the project assistant's chat take a slot from one scheduler, and at
+  most three of them run at once on the machine; a running run's own agents (planner, helpers,
+  tester, reviewers) are never held back. A root with no free slot waits as `starting` and starts
+  when a slot frees; Stop, Stop all and closing the app end the wait, and a restart recovers it
+  like any other unfinished start. A slot frees only when the session has really ended: a chat
+  that was ended while its agent still streams, or a VM agent whose stop is not confirmed, keeps
+  its slot. While some project has its standing lead switched on, one of the three slots is held
+  back for the lead's own turns (which do not exist yet).
+- **`ACP_MAX_SESSIONS`** sets how many runs, chats and lead turns run at once: a whole number from
+  2 to 16, default 3. Any other value stops the app at start-up with a message naming the
+  variable.
 - **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
   the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
   the folder stays editable. A new folder waits while the project has runs that have not ended or
@@ -152,6 +165,14 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
 - **Lead and agent messaging** (ADR-0033): honest delivery states for `message_agent`, held
   messages for a blocked lead, `ask_lead` for helpers, reviewers and testers, finish notices,
   `get_review_findings`, a bounded merge wait, and a metadata-only message list on the ticket.
+
+### Changed
+
+- **At most three runs, chats and lead turns run at once** (ADR-0044 §9), for projects with or
+  without the lead. Before, nothing limited it. A fourth ticket running at the same time, or a
+  fourth chat or follow-up turn, waits for a free slot (it shows as starting). A run that has
+  started keeps all its agents going. Nothing is dropped, and the engine's own limits are
+  unchanged.
 
 ### Fixed
 

@@ -121,6 +121,19 @@ describe('the lead', () => {
     expect(count(store.db, 'project_leads')).toBe(1);
   });
 
+  it('says whether any project has its lead on (the session scheduler reads it)', () => {
+    const store = setupWorkspace();
+    const repos = leadRepos(store.db);
+    expect(repos.leads.anyEnabled()).toBe(false);
+    repos.leads.ensure(store.projectId);
+    expect(repos.leads.anyEnabled()).toBe(false);
+    const other = anotherProject(store);
+    repos.leads.setEnabled(other, true);
+    expect(repos.leads.anyEnabled()).toBe(true);
+    repos.leads.setEnabled(other, false);
+    expect(repos.leads.anyEnabled()).toBe(false);
+  });
+
   it('is refused for a project that does not exist', () => {
     const store = setupWorkspace();
     expect(code(() => leadRepos(store.db).leads.ensure('no-such-project'))).toBe('not_found');

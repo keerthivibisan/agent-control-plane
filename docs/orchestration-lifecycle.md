@@ -227,6 +227,20 @@ adversarial F-1 to F-6). One consented real run is still to come.
 - **In memory.** Fixes and rounds live with the live run; after a restart nothing relaunches, as
   for every other turn.
 
+## 0.5 Session slots (ADR-0044 §9) [implemented]
+
+The cap limits how many runs, chats and lead turns run at once; a running run's agents are never
+held back. At most three **roots** (a run's lead, a follow-up turn, an assistant chat, later a
+standing lead's turn) take a slot from one scheduler before they start (`MAX_MANAGED_SESSIONS`,
+`ACP_MAX_SESSIONS` from 2 to 16). A root with no free slot waits (the lead stays `starting`) and
+starts when a slot frees; Stop, Stop all and closing the app end the wait; a restart recovers it
+like a start that never finished. A planner, researcher, helper, tester or reviewer of a run is a
+child: it starts at once and is counted, but not limited (the count is not shown anywhere yet), so a tree of agents that wait for each
+other can never be stranded by the cap. A slot frees when the root has really ended: its stream is
+over and, in a VM, its stop is confirmed. While a project has its standing lead on, one slot is
+held back for the lead's own turns; no lead turn exists yet. The engine's own limits (three live
+helpers) are unchanged.
+
 ## 1. Principles
 
 - The LLM plans and recommends. **The engine enforces** concurrency, budgets, permissions, workspace

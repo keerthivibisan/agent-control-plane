@@ -105,6 +105,8 @@ export interface WorkspaceBootOptions {
   logs?: string[];
   /** ADR-0021: start ticket runs with the review loop, as production does (default: legacy). */
   reviewLoop?: boolean;
+  /** More environment for `loadConfig`, e.g. `ACP_MAX_SESSIONS`. */
+  env?: Record<string, string>;
 }
 
 export async function bootWorkspace(options: WorkspaceBootOptions = {}): Promise<WorkspaceServer> {
@@ -118,6 +120,7 @@ export async function bootWorkspace(options: WorkspaceBootOptions = {}): Promise
     ACP_PORT: '7741',
     ACP_CLAUDE_DIR: claudeDir,
     ACP_POLL_INTERVAL_MS: '1000',
+    ...options.env,
   });
   const fake = createFakeManagedAdapter();
   const server = await startServer({

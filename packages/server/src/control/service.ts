@@ -202,6 +202,11 @@ import {
   placeAgentCopies,
 } from '../attachments/agent-copies.js';
 import { agentName } from './session-names.js';
+import {
+  createSessionScheduler,
+  type SessionScheduler,
+  type SessionSlot,
+} from './session-scheduler.js';
 import { createRunStore, type RunStore } from './store.js';
 import { workspaceFromRow } from './workspaces.js';
 
@@ -423,6 +428,13 @@ export interface ControlServiceDeps {
    * (demo mode, no `sbx`): no project has a VM, so every agent runs on the host as before.
    */
   vmRuntime?: VmAgentRuntime;
+  /**
+   * ADR-0044 §8 step 3: the one place every managed session of the machine takes a slot (the
+   * assistant's chats too, so the composition root passes the same one to both). Omitted: this
+   * service makes its own, with the default cap, which is only right when nothing else starts
+   * sessions.
+   */
+  sessions?: SessionScheduler;
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
   /** Reads a stage's project agent file (ADR-0019 §6); injected so tests use a temp home. */
@@ -844,6 +856,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
    * every sweep asks again until the stop is confirmed.
    */
   const unconfirmed = new Map<string, string>();
+  const sessions = deps.sessions ?? createSessionScheduler({ logger });
+  /**
+   * ADR-0044 §8 step 3: the slots of sessions that ended but whose stop is not confirmed (a VM
+   * agent), by agent run id. Each stays counted until the stop is confirmed (`releaseAndConfirm`).
+   */
+  const slotsAwaitingStop = new Map<string, SessionSlot[]>();
   const newId = deps.newId ?? (() => randomUUID());
   const csrfToken = deps.csrfToken ?? createCsrfToken();
   const runTimeoutMs = deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -1219,6 +1237,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         }
         case 'abort-agent': {
           mailbox.discardQueued(live, effect.agentRunId);
+          // A launch still waiting for a session slot never starts (ADR-0044 §8 step 3).
+          sessions.cancel(effect.agentRunId);
           live.handles.get(effect.agentRunId)?.abort();
           break;
         }
@@ -1281,6 +1301,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           startFollowUp(live, effect);
           break;
         case 'abort-follow-up':
+          sessions.cancel(followUpKey(live));
           live.followUp?.abort();
           break;
         case 'create-review-checkout':
@@ -2134,6 +2155,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     return (live.state.followUp?.turn ?? null) !== null;
   }
 
+  /** The scheduler key of the run's follow-up turn, which waits for a slot like an agent. */
+  function followUpKey(live: LiveRun): string {
+    return `follow-up:${live.state.run.id}`;
+  }
+
   /** Ends the turn under way when it could not start at all: not a gone session. */
   function endFollowUp(live: LiveRun): void {
     const finished: ManagedAgentEvent = {
@@ -2281,36 +2307,61 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           refuseFollowUpVm(live, effect.agentRunId, VM_CHANGED_REASON);
           return;
         }
-        let handle: ManagedAgentHandle;
-        try {
-          handle = adapter.start(spec, {
-            requestPermission: () => {
-              countDiagnostic('follow-up-tool-denied');
-              logger.log('info', 'follow-up tool use denied', { runId });
-              return Promise.resolve({ allow: false, message: FOLLOW_UP_READ_ONLY_MESSAGE });
+        // ADR-0044 §8 step 3: the turn takes a session slot like any other launch. A turn that
+        // waits is not a task in flight (`idle` does not wait for it); a stop ends the wait.
+        const begin = (slot: SessionSlot | null): void => {
+          const waiting = live.state.followUp?.turn ?? null;
+          if (slot === null || closed || waiting === null || waiting.aborting) {
+            slot?.release();
+            releaseVm(effect.agentRunId);
+            if (!closed) endFollowUp(live);
+            return;
+          }
+          let handle: ManagedAgentHandle;
+          try {
+            handle = adapter.start(spec, {
+              requestPermission: () => {
+                countDiagnostic('follow-up-tool-denied');
+                logger.log('info', 'follow-up tool use denied', { runId });
+                return Promise.resolve({ allow: false, message: FOLLOW_UP_READ_ONLY_MESSAGE });
+              },
+            });
+          } catch (error) {
+            logger.log('warn', 'follow-up start failed', { runId, ...errorFields(error) });
+            releaseVm(effect.agentRunId);
+            endSession(slot, effect.agentRunId);
+            endFollowUp(live);
+            return;
+          }
+          live.followUp = handle;
+          logger.log('info', 'follow-up turn started', { runId, agentRunId: effect.agentRunId });
+          const usage = {
+            provider: effect.provider,
+            cwd: spec.cwd,
+            model: spec.model,
+            inVm: spec.vm !== undefined,
+          };
+          const pumping = pumpFollowUp(live, handle, usage, effect.agentRunId, slot).catch(
+            (error: unknown) => {
+              logger.log('error', 'follow-up pump failed', errorFields(error));
             },
-          });
-        } catch (error) {
-          logger.log('warn', 'follow-up start failed', { runId, ...errorFields(error) });
-          releaseVm(effect.agentRunId);
-          endFollowUp(live);
-          return;
-        }
-        live.followUp = handle;
-        logger.log('info', 'follow-up turn started', { runId, agentRunId: effect.agentRunId });
-        const usage = {
-          provider: effect.provider,
-          cwd: spec.cwd,
-          model: spec.model,
-          inVm: spec.vm !== undefined,
+          );
+          pumps.add(pumping);
+          void pumping.finally(() => pumps.delete(pumping));
         };
-        const pumping = pumpFollowUp(live, handle, usage, effect.agentRunId).catch(
-          (error: unknown) => {
-            logger.log('error', 'follow-up pump failed', errorFields(error));
-          },
-        );
-        pumps.add(pumping);
-        void pumping.finally(() => pumps.delete(pumping));
+        const ticket = sessions.acquire({
+          class: 'root',
+          key: followUpKey(live),
+          group: runId,
+        });
+        if (ticket.slot !== undefined) {
+          begin(ticket.slot);
+        } else {
+          countDiagnostic('session-slot-wait');
+          ticket.granted.then(begin).catch((error: unknown) => {
+            logger.log('error', 'follow-up start failed', { runId, ...errorFields(error) });
+          });
+        }
       })(),
     );
   }
@@ -2325,6 +2376,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     handle: ManagedAgentHandle,
     usage: UsageSource,
     agentRunId: string,
+    slot: SessionSlot,
   ): Promise<void> {
     const runId = live.state.run.id;
     const record = usageRecorder(runId, usage);
@@ -2345,6 +2397,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       // ADR-0043: the turn is over; its VM process group and read checkout go.
       releaseVm(agentRunId);
     }
+    endSession(slot, agentRunId);
     if (closed) return;
     if (hasFollowUpTurn(live)) {
       apply(live, (s, c) =>
@@ -2531,6 +2584,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       }
       if (stopped) {
         unconfirmed.delete(agentRunId);
+        // ADR-0044 §8 step 3: sessions of this agent whose stop was not confirmed count no more.
+        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) slot.release();
+        slotsAwaitingStop.delete(agentRunId);
       } else {
         countDiagnostic('vm-agent-not-stopped');
         logger.log('error', 'agent in its vm not confirmed stopped', { agentRunId });
@@ -3034,7 +3090,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // CX-3b: an adapter that denies reads for every agent waits for the deny list once.
     const waitsForDenyList = adapter.capabilities.denyRead && denyReadList === undefined;
     if (cached !== undefined && (!cached.ok || !waitsForDenyList)) {
-      if (cached.ok) launchOn(live, input, adapter);
+      if (cached.ok) admit(live, input, adapter);
       else refuse(cached.reason);
       return;
     }
@@ -3048,7 +3104,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           releaseVm(agentRunId);
           return;
         }
-        if (result.ok) launchOn(live, input, adapter);
+        if (result.ok) admit(live, input, adapter);
         else refuse(result.reason);
       })(),
     );
@@ -3086,7 +3142,84 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
   }
 
-  function launchOn(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
+  /**
+   * ADR-0044 §8 step 3 and §9: only a run's lead is a root that may wait for a slot, `starting`,
+   * behind older launches; every other agent of a run is a child and is admitted at once, so a
+   * running run is never held back by the cap. A stop, a cancelled run or a closing app ends a
+   * wait (`sessions.cancel`); a launch is never dropped otherwise. The VM and the folders were prepared before this, and stay held while it
+   * waits, so a waiting launch is also an agent in use of its VM.
+   */
+  function admit(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
+    const { agentRunId } = input;
+    const ticket = sessions.acquire({
+      class: input.kind === 'lead' ? 'root' : 'child',
+      key: agentRunId,
+      group: live.state.run.id,
+    });
+    if (ticket.slot !== undefined) {
+      startInSlot(live, input, adapter, ticket.slot);
+      return;
+    }
+    countDiagnostic('session-slot-wait');
+    live.starting.add(agentRunId);
+    // Not `track`ed: a launch that waits for a slot is not work in flight (`idle` and `close` do
+    // not wait for it); a stop or `close` ends the wait.
+    ticket.granted
+      .then((slot) => {
+        live.starting.delete(agentRunId);
+        // Also when cancelled: its queued messages go and a pending cancellation may finish.
+        const starting = stillStarting(live, agentRunId);
+        if (slot === null || !starting) {
+          slot?.release();
+          releaseVm(agentRunId);
+          return;
+        }
+        startInSlot(live, input, adapter, slot);
+      })
+      .catch((error: unknown) => {
+        logger.log('error', 'agent start failed', { agentRunId, ...errorFields(error) });
+      });
+  }
+
+  function startInSlot(
+    live: LiveRun,
+    input: LaunchInput,
+    adapter: ManagedExecutionAdapter,
+    slot: SessionSlot,
+  ): void {
+    // A launch that does not reach `adapter.start` ends here; a started one holds its slot until
+    // its stream ends (`pump`).
+    if (!launchOn(live, input, adapter, slot)) endSession(slot, input.agentRunId);
+  }
+
+  /**
+   * The session is over (or never started): its slot frees once its stop is confirmed (ADR-0043),
+   * never earlier, so a VM agent that may still run keeps counting. Call after `releaseVm`, which
+   * records the release this waits for.
+   */
+  function endSession(slot: SessionSlot, agentRunId: string): void {
+    const gone = releases.get(agentRunId);
+    if (gone === undefined) {
+      slot.release();
+      return;
+    }
+    void gone.then((stopped) => {
+      if (stopped || !unconfirmed.has(agentRunId)) {
+        slot.release();
+        return;
+      }
+      const held = slotsAwaitingStop.get(agentRunId) ?? [];
+      held.push(slot);
+      slotsAwaitingStop.set(agentRunId, held);
+    });
+  }
+
+  function launchOn(
+    live: LiveRun,
+    input: LaunchInput,
+    adapter: ManagedExecutionAdapter,
+    slot: SessionSlot,
+  ): boolean {
     const runId = live.state.run.id;
     const { agentRunId, kind, setup } = input;
     const canStartHelpers = input.canStartHelpers === true;
@@ -3164,7 +3297,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           'deny-read',
           DENY_READ_UNAVAILABLE_LINE,
         );
-        return;
+        return false;
       }
       spec.denyRead = [...denyReadList];
     }
@@ -3177,7 +3310,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     if (refusal !== null) {
       countDiagnostic(`capability-refused-${refusal.code}`);
       refuseStart(live, agentRunId, refusal.failure, refusal.code, refusal.line);
-      return;
+      return false;
     }
     if (dropsSkills(spec, adapter.capabilities)) {
       delete spec.skillPlugin;
@@ -3191,7 +3324,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // meanwhile must not leave it on the host: it is refused instead.
     if (vmPlacementChanged(live.state.run.projectId, input.vm !== undefined)) {
       refuseVm(live, agentRunId, VM_CHANGED_REASON);
-      return;
+      return false;
     }
     let handle: ManagedAgentHandle;
     try {
@@ -3202,17 +3335,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       logger.log('warn', 'agent start failed', { runId, agentRunId, ...errorFields(error) });
       releaseVm(agentRunId);
       endWithError(live, agentRunId);
-      return;
+      return false;
     }
     live.handles.set(agentRunId, handle);
     logger.log('info', 'agent started', { runId, agentRunId, kind });
     mailbox.started(live, agentRunId);
     const usage = { provider, cwd: spec.cwd, model: spec.model, inVm: spec.vm !== undefined };
-    const pumping = pump(live, agentRunId, handle, usage).catch((error: unknown) => {
+    const pumping = pump(live, agentRunId, handle, usage, slot).catch((error: unknown) => {
       logger.log('error', 'agent pump failed', errorFields(error));
     });
     pumps.add(pumping);
     void pumping.finally(() => pumps.delete(pumping));
+    return true;
   }
 
   /**
@@ -3272,6 +3406,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     agentRunId: string,
     handle: ManagedAgentHandle,
     usage: UsageSource,
+    slot: SessionSlot,
   ) {
     const runId = live.state.run.id;
     const record = usageRecorder(runId, usage);
@@ -3301,6 +3436,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       // prepares its own again.
       releaseVm(agentRunId);
     }
+    // ADR-0044 §8 step 3: this turn's slot, whichever turn holds the handle now.
+    endSession(slot, agentRunId);
     if (closed) return;
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     // ADR-0021: AWAITING_REVIEW is live but has no process: its turn already ended.
@@ -4005,6 +4142,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
     async close() {
       closed = true;
+      // A launch still waiting for a slot starts nothing (the next start recovers its agent). The
+      // scheduler may be shared with the assistant, so only this service's waits end.
+      for (const runId of runs.keys()) sessions.cancelGroup(runId);
       if (sweepTimer !== undefined) clearInterval(sweepTimer);
       for (const resolve of permissions.values()) {
         resolve({ allow: false, message: 'The control plane is shutting down.' });

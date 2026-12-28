@@ -37,6 +37,7 @@ import {
   type ProjectRemovalDeps,
 } from '../../src/projects/removal.js';
 import { createFakeManagedAdapter, type FakeAdapterOptions } from '../control/fake-adapter.js';
+import { roomySessions } from '../control/roomy-sessions.js';
 import type { FakeVmRuntime } from '../control/vm-helpers.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
@@ -188,6 +189,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     now,
     publish: base.publish,
     sweepIntervalMs: null,
+    // The machine's cap of three is tested in tests/control/session-slots.test.ts.
+    sessions: roomySessions(),
     skillsPlugins: createSkillsPlugins({ dataDir, skills: { homeDir } }),
     agentProfiles: createAgentProfiles({ homeDir }),
     // Full auto's deny-read list (ADR-0022) is built from this temp home, never the real one.
