@@ -310,6 +310,25 @@ describe('version 1 routes once a graph is stored (ADR-0023 §9, ADR-0046 §11.3
     expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
   });
 
+  it('a version 1 PUT that races a graph PUT never overwrites the graph (ADR-0023 §9)', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const s = await setupBoard();
+      const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
+      const body = { plannerMode: 'lead' as const, stages: base.stages };
+      const [v1, graphPut] = await Promise.all([
+        s.send('put', `/api/projects/${s.project.id}/workflow`, body),
+        s.send('put', path(s), { graph: workflowTemplate('reviewer-helper-loop') }),
+      ]);
+      expect(graphPut.status).toBe(200);
+      expect([200, 409]).toContain(v1.status);
+      // Whichever order the two writes took, the graph the graph PUT answered with is the one
+      // stored: the version 1 PUT either made the first playbook before it, or answered 409.
+      const answered = WorkflowGraphDtoSchema.parse(graphPut.body).graph;
+      expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body).graph).toEqual(answered);
+      expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
+    }
+  }, 30_000);
+
   it('keep working for a version 1 project until the first playbook; then answer 409', async () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
