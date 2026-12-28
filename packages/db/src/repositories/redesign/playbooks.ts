@@ -5,6 +5,7 @@ import {
   PlaybookNameSchema,
   PlaybookSchema,
   PlaybookTicketTypesSchema,
+  StoredWorkflowJsonSchema,
   TicketTypeSchema,
   WorkflowGraphSchema,
   WorkflowGraphV3Schema,
@@ -109,7 +110,19 @@ export interface PlaybookRepository {
    * all (so it is idempotent, and two callers racing leave one). Returns the project's default
    * after the call, or undefined for an unknown project. `project_workflow` is not touched.
    */
-  materialiseDefault(projectId: string, graph: AnyWorkflowGraph): Playbook | undefined;
+  materialiseDefault(
+    projectId: string,
+    graph: AnyWorkflowGraph,
+    options?: { at?: string },
+  ): Playbook | undefined;
+  /**
+   * ADR-0046 §11.2: makes the default playbook "Default workflow" for each project (or the one
+   * named) whose `project_workflow` row holds a version 2 or 3 graph and that has no playbook yet,
+   * dated at the row's own time. A version 1 row, or none, is left alone. One transaction for each
+   * project, idempotent. A row that cannot be read is counted in `failed` (its project id) and
+   * the others still go on. `project_workflow` is read, never written.
+   */
+  materialiseStored(projectId?: string): { made: string[]; failed: string[] };
 }
 
 interface PlaybookDbRow {
@@ -163,6 +176,13 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
   const insertFirst = c.prepare(
     `INSERT INTO ${T} (${COLUMNS})
      SELECT ?, ?, ?, ?, ?, 0, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ${T} WHERE project_id = ?)`,
+  );
+  // Rows of `project_workflow` that hold a graph (version 2 or 3) and whose project has no playbook.
+  const graphRows = c.prepare(
+    `SELECT w.project_id, w.workflow, w.updated_at FROM project_workflow w
+      WHERE json_type(w.workflow, '$.version') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM ${T} p WHERE p.project_id = w.project_id)
+      ORDER BY w.project_id`,
   );
   const names = c.prepare(`SELECT id, name FROM ${T} WHERE project_id = ?`);
   const countOf = c.prepare(`SELECT COUNT(*) FROM ${T} WHERE project_id = ?`).pluck();
@@ -240,6 +260,30 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
     return sortTicketTypes(
       parseInput(PlaybookTicketTypesSchema, [...types], 'playbook ticket types'),
     );
+  }
+
+  function materialiseDefault(
+    projectId: string,
+    graph: AnyWorkflowGraph,
+    options: { at?: string } = {},
+  ): Playbook | undefined {
+    const valid = toV3(graph);
+    const at = options.at ?? ctx.now().toISOString();
+    return c.transaction((): Playbook | undefined => {
+      if (projectExists.get(projectId) === undefined) return undefined;
+      insertFirst.run(
+        ctx.newId(),
+        projectId,
+        DEFAULT_PLAYBOOK_NAME,
+        '',
+        JSON.stringify(valid),
+        at,
+        at,
+        projectId,
+      );
+      const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
+      return row === undefined ? undefined : load(projectId, row.id);
+    })();
   }
 
   return {
@@ -381,24 +425,29 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
         return remove.run(projectId, playbookId).changes > 0;
       })();
     },
-    materialiseDefault(projectId, graph) {
-      const valid = toV3(graph);
-      const at = ctx.now().toISOString();
-      return c.transaction((): Playbook | undefined => {
-        if (projectExists.get(projectId) === undefined) return undefined;
-        insertFirst.run(
-          ctx.newId(),
-          projectId,
-          DEFAULT_PLAYBOOK_NAME,
-          '',
-          JSON.stringify(valid),
-          at,
-          at,
-          projectId,
-        );
-        const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
-        return row === undefined ? undefined : load(projectId, row.id);
-      })();
+    materialiseDefault,
+    materialiseStored(projectId) {
+      const made: string[] = [];
+      const failed: string[] = [];
+      const all = graphRows.all() as { project_id: string; workflow: string; updated_at: string }[];
+      const rows = projectId === undefined ? all : all.filter((r) => r.project_id === projectId);
+      for (const row of rows) {
+        try {
+          const json = parseStoredJson(
+            StoredWorkflowJsonSchema,
+            row.workflow,
+            'project_workflow',
+            'workflow',
+          );
+          if (!('version' in json)) continue;
+          const before = countOf.get(row.project_id) as number;
+          const playbook = materialiseDefault(row.project_id, json.graph, { at: row.updated_at });
+          if (playbook !== undefined && before === 0) made.push(row.project_id);
+        } catch {
+          failed.push(row.project_id);
+        }
+      }
+      return { made, failed };
     },
   };
 }

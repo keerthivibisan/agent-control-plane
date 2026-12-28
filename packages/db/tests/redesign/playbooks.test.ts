@@ -2,6 +2,7 @@
 import {
   DEFAULT_PLAYBOOK_NAME,
   MAX_PLAYBOOKS,
+  defaultProjectWorkflow,
   migrateWorkflowV2,
   workflowTemplate,
   workflowTemplateV3,
@@ -188,7 +189,7 @@ describe('playbooks repository (ADR-0046 §1)', () => {
     const a = pb.create({ projectId, name: 'A', graph: LOOP });
     const u = pb.update(projectId, a.id, { description: ' Owner text ', selectableByLead: true });
     expect(u).toMatchObject({ name: 'A', description: 'Owner text', selectableByLead: true });
-    expect(u?.updatedAt > a.updatedAt).toBe(true);
+    expect((u?.updatedAt ?? '') > a.updatedAt).toBe(true);
     expect(
       (thrown(() => pb.update(projectId, a.id, { description: 'x'.repeat(301) })) as DbError).code,
     ).toBe('invalid_input');
@@ -281,6 +282,82 @@ describe('materialising the default playbook (ADR-0046 §11)', () => {
     } finally {
       other.close();
     }
+  });
+});
+
+describe('materialising what project_workflow stores (ADR-0046 §11.2)', () => {
+  function workflowRow(db: ReturnType<typeof setup>['db'], projectId: string): unknown {
+    return db.connection
+      .prepare('SELECT * FROM project_workflow WHERE project_id = ?')
+      .get(projectId);
+  }
+
+  it('makes the default playbook from a stored version 3 graph, losslessly, leaving the row as it was', () => {
+    const { pb, redesign, db, projectId } = setup();
+    redesign.workflow.putGraph(projectId, LOOP);
+    const before = workflowRow(db, projectId);
+    const result = pb.materialiseStored();
+    expect(result).toEqual({ made: [projectId], failed: [] });
+    const made = pb.getDefault(projectId);
+    expect(made).toMatchObject({
+      name: DEFAULT_PLAYBOOK_NAME,
+      graph: LOOP,
+      ticketTypes: [],
+      selectableByLead: false,
+      createdAt: (before as { updated_at: string }).updated_at,
+    });
+    expect(workflowRow(db, projectId)).toEqual(before);
+  });
+
+  it('migrates a stored version 2 graph to version 3 in code', () => {
+    const { pb, db, projectId } = setup();
+    const v2 = workflowTemplate('reviewer-helper-loop');
+    db.connection
+      .prepare('INSERT INTO project_workflow (project_id, workflow, updated_at) VALUES (?, ?, ?)')
+      .run(projectId, JSON.stringify({ version: 2, graph: v2 }), '2026-12-01T00:00:00.000Z');
+    expect(pb.materialiseStored(projectId).made).toEqual([projectId]);
+    expect(pb.getDefault(projectId)?.graph).toEqual(migrateWorkflowV2(v2));
+  });
+
+  it('does not make one for a version 1 workflow or none, so each Start computes it again', () => {
+    const { pb, redesign, projectId, otherProject } = setup();
+    redesign.workflow.put({
+      projectId,
+      plannerMode: 'separate',
+      stages: defaultProjectWorkflow(projectId, '2026-12-01T00:00:00.000Z').stages,
+    });
+    expect(pb.materialiseStored()).toEqual({ made: [], failed: [] });
+    expect(pb.count(projectId)).toBe(0);
+    expect(pb.count(otherProject)).toBe(0);
+  });
+
+  it('is idempotent, and leaves a project with a playbook of its own alone', () => {
+    const { pb, redesign, projectId, otherProject } = setup();
+    redesign.workflow.putGraph(projectId, LOOP);
+    redesign.workflow.putGraph(otherProject, LOOP);
+    const own = pb.create({ projectId: otherProject, name: 'Mine', graph: LEAD_ONLY });
+    expect(pb.materialiseStored().made).toEqual([projectId]);
+    const first = pb.getDefault(projectId);
+    expect(pb.materialiseStored()).toEqual({ made: [], failed: [] });
+    expect(pb.getDefault(projectId)).toEqual(first);
+    expect(pb.list(otherProject).map((p) => p.id)).toEqual([own.id]);
+    // The owner edits the playbook; a later sweep never takes it back to the stored graph.
+    pb.putGraph(projectId, first?.id ?? '', LEAD_ONLY);
+    pb.materialiseStored();
+    expect(pb.getDefault(projectId)?.graph).toEqual(LEAD_ONLY);
+  });
+
+  it('counts a row it cannot read and goes on with the others', () => {
+    const { pb, redesign, db, projectId, otherProject } = setup();
+    redesign.workflow.putGraph(otherProject, LOOP);
+    db.connection
+      .prepare('INSERT INTO project_workflow (project_id, workflow, updated_at) VALUES (?, ?, ?)')
+      .run(
+        projectId,
+        JSON.stringify({ version: 3, graph: { nodes: [] } }),
+        '2026-12-01T00:00:00.000Z',
+      );
+    expect(pb.materialiseStored()).toEqual({ made: [otherProject], failed: [projectId] });
   });
 });
 
