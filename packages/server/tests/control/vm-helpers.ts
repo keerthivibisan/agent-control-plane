@@ -65,6 +65,8 @@ export function fakeVmRuntime(): FakeVmRuntime {
       return folder;
     },
     projectRootOf: (projectId) => folders.get(projectId),
+    // The emulated VM of the workspace tests is in generation 1; a test may replace this.
+    generationOf: () => 1,
     usesVm: (projectId) => runtime.usesVmOverride.get(projectId) ?? folders.has(projectId),
     stopUnconfirmed: (projectId) =>
       [...unconfirmed.values()].some((entry) => entry.projectId === projectId),

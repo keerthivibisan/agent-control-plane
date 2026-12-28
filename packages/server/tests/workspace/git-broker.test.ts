@@ -1435,3 +1435,28 @@ describe(
     });
   },
 );
+
+describe('git broker: a required generation', { timeout: GIT_TIMEOUT_MS }, () => {
+  it('refuses a tree read without a known generation, before any VM command, and reads commits', async () => {
+    const t = setup();
+    const { ws } = await vmTree(t);
+    write(ws.path, 'a.txt', 'a\n');
+    const since = sinceNow(t);
+    const access = t.access({ generationRequired: true });
+
+    expect(await codeOf(t.broker.status(access, { viewId: VIEW }))).toBe('generation_unknown');
+    expect(
+      await codeOf(t.broker.diff(access, { viewId: VIEW, comparison: 'workspace-vs-head' })),
+    ).toBe('generation_unknown');
+    expect(since.commands()).toEqual([]);
+    expect(since.starts()).toBe(0);
+    // Commits need none.
+    const log = await t.broker.log(access, { viewId: VIEW, anchor: 'workspace-head' });
+    expect(log.entries.length).toBeGreaterThan(0);
+    // With a generation (the emulated VM's is 1) the same request is answered.
+    const ok = await t.broker.status({ ...access, vmGeneration: 1 }, { viewId: VIEW });
+    expect(ok.files.map((f) => f.path)).toEqual(['a.txt']);
+    // Without the requirement the PR 1 behaviour holds.
+    expect((await t.broker.status(t.access(), { viewId: VIEW })).files).toHaveLength(1);
+  });
+});

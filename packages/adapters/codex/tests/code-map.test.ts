@@ -147,3 +147,32 @@ describe('tool-use categories (CM-2)', () => {
     expect(started({ type: 'reasoning' })).toEqual([]);
   });
 });
+
+describe('git broker dynamic tools (ADR-0043)', () => {
+  const vm = { vmName: 'acp-p-x', agentRunId: 'a-1', configDir: '/vm/claude/a-1' };
+  const git = ['git_status', 'git_diff', 'git_log', 'git_show'];
+
+  it('are offered to a helper in a VM, with no view id, and not on the host', () => {
+    const tools = dynamicToolsFor(makeSpec({ kind: 'worker', vm, leadTools }));
+    expect(tools.map((t) => t.name).slice(-4)).toEqual(git);
+    for (const name of git) {
+      const props = (toolInputSchema(name as 'git_status')['properties'] ?? {}) as Record<
+        string,
+        unknown
+      >;
+      expect(Object.keys(props)).not.toContain('viewId');
+    }
+    expect(dynamicToolsFor(makeSpec({ kind: 'worker', leadTools })).map((t) => t.name)).not.toEqual(
+      expect.arrayContaining(git),
+    );
+  });
+
+  it('tells the agent to use them, and that the host commits', () => {
+    const text = developerInstructionsFor(makeSpec({ kind: 'worker', vm, leadTools }));
+    expect(text).toContain('git_status');
+    expect(text).toContain('The host commits your work');
+    expect(developerInstructionsFor(makeSpec({ kind: 'worker', leadTools }))).not.toContain(
+      'git_status',
+    );
+  });
+});

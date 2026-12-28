@@ -56,8 +56,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `@acp/core` and a read-only service in the server answer status, diff, log and show for an
   agent's workspace and ticket from the host's own records, with bounded output, no change to the
   repository and no program a tree or the repository's configuration names (a tree that names any
-  filter is refused; no signature verifier or lazy fetch runs). It is not exposed to agents yet, so nothing changes for
-  a run today.
+  filter is refused; no signature verifier or lazy fetch runs).
+- **Git tools for agents in a project VM** (ADR-0043, proposed). The lead, a helper, the tester and a
+  change reviewer of a VM project get `git_status`, `git_diff`, `git_log` and `git_show`, answered by the
+  host from its own records. Each agent sees only its own view (a helper or the tester its own
+  workspace, a change reviewer the change under review, the lead its ticket branch and helpers), chosen by the host
+  from who is asking; answers are cut at 32 KiB, 50 log entries and 200 files, and one tree read
+  per workspace runs at a time. A tree read whose VM generation is not known is refused
+  (`generation_unknown`). The agents are told to use them instead of shell git and that the
+  host commits their work; they cannot commit, fetch or push. Agents on the host and every other
+  role are unchanged.
 - **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
   the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
   (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks

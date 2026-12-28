@@ -1311,6 +1311,30 @@ describe('the config folder is checked in the VM only (ADR-0043 §6)', () => {
   });
 });
 
+describe('the generation a turn was prepared in (ADR-0043, git broker)', () => {
+  it('is known after prepare, changes with the VM, and is unknown for a turn never prepared', async () => {
+    const r = rig();
+    const none = r.runtime.generationOf?.(r.vm);
+    expect(none).toBeUndefined();
+    const first = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    if (!first.ok) throw new Error('not prepared');
+    first.release();
+    const generation = r.runtime.generationOf?.(first.vm);
+    expect(typeof generation).toBe('number');
+    // A restart of the VM is another generation: the turn prepared before keeps its own number,
+    // which the exec gateway (and the broker's tree read) then refuse as stale.
+    expect(await r.h.service.forceStop(PROJECT)).toBe(true);
+    const again = await r.h.service.ensureRunning(PROJECT);
+    if (!again.ok) throw new Error('not running');
+    again.release();
+    const next = await r.runtime.prepare({ projectId: PROJECT, agentRunId: 'run-1' });
+    if (!next.ok) throw new Error('not prepared');
+    next.release();
+    expect(r.runtime.generationOf?.(next.vm)).not.toBe(generation);
+    expect(r.runtime.generationOf?.({ ...first.vm, agentRunId: 'other-turn' })).toBeUndefined();
+  });
+});
+
 describe('one exec gateway: no `sbx exec` can start a VM the app stopped (ADR-0043 §6)', () => {
   const sbxStarts = (r: Rig) => r.h.sbx.calls.filter((c) => c.startsWith('start '));
 

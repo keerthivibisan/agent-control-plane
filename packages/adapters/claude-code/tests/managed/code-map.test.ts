@@ -123,3 +123,22 @@ describe('tool-use categories (CM-2)', () => {
     expect(JSON.stringify(uses(first.events))).not.toMatch(/secret|token|Read|acp/);
   });
 });
+
+describe('git broker tools (ADR-0043)', () => {
+  const vm = { vmName: 'acp-p-x', agentRunId: 'a-1', configDir: '/vm/claude/a-1' };
+  const leadTools = () => Promise.resolve('ok');
+
+  it('are defined without a view id, and told to the agent only in a VM', () => {
+    const defs = leadToolDefinitions(leadTools, ['git_status', 'git_diff', 'git_log', 'git_show']);
+    expect(defs.map((d) => d.name)).toEqual(['git_status', 'git_diff', 'git_log', 'git_show']);
+    for (const d of defs)
+      expect(Object.keys(d.inputSchema as Record<string, unknown>)).not.toContain('viewId');
+    expect(appendOf(spec({ vm, leadTools }))).toContain('git_status');
+    expect(appendOf(spec({ vm, leadTools }))).toContain('The host commits your work');
+    // On the host, or without tools, the words are not there.
+    expect(appendOf(spec({ leadTools }))).not.toContain('git_status');
+    expect(appendOf(spec({ vm }))).not.toContain('git_status');
+    // A role with no view of its own does not hear of tools it lacks.
+    expect(appendOf(spec({ vm, leadTools, kind: 'planner' }))).not.toContain('git_status');
+  });
+});
