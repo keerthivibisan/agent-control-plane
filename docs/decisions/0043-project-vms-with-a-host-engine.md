@@ -55,7 +55,7 @@ measured `sbx` v0.56.0. It found the following:
      and an agent's check that its VM runs. An agent start holds a lease on its VM from that check
      until it is registered as running; a VM with a lease, a live agent or an open assistant chat
      is never stopped (`409 vm_in_use`). A VM is neither created nor removed while its project has
-     agents running or starting (`409 project_busy`), and its agents are refused, not run on the
+     agents running or starting (`409 project_busy`; a run waiting for the owner's review keeps its lead open, so the owner stops the run first, and the message says so), and its agents are refused, not run on the
      host, while it is being created. The control service reads the placement again right before
      it launches an agent and refuses the start if the VM appeared or went meanwhile.
 3. **Agents start from the host.**

@@ -4964,7 +4964,7 @@ export const PROJECT_VM_COPY = {
     vm_in_use:
       'Another project’s agents are using the VM that is running, and only one VM runs at a time. Wait until they finish, then try again.',
     project_busy:
-      'This project has agents running or starting. Wait until they finish, or stop its runs, then try again.',
+      'This project has agents running or starting, or a run still open for your review. Stop its runs first, then try again.',
     vm_busy: 'Another action on a VM is already running. Wait until it ends, then try again.',
   },
   allowlist: {
