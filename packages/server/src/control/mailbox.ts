@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { AgentMessageKind, AgentMessageState, ManagedAgentHandle } from '@acp/core';
 import { MAX_OUTBOX_ENTRIES } from '@acp/core/api';
 import type { AgentMessageMetaDto } from '@acp/core/api';
-import { isLiveAgentStatus } from '@acp/orchestrator';
+import { isLiveAgentStatus, SERVED_BY_PROJECT_LEAD_ACTIVITY } from '@acp/orchestrator';
 import type { EngineAgent, RunState } from '@acp/orchestrator';
 import type { Logger } from '../logger.js';
 
@@ -80,7 +80,7 @@ type Disposition =
   | { kind: 'deliver'; handle: Pick<ManagedAgentHandle, 'send'> }
   | { kind: 'queue' }
   | { kind: 'hold' }
-  | { kind: 'drop'; reason: string };
+  | { kind: 'drop'; reason: string; fault?: false };
 
 /** SHA-256 of the text's UTF-8 bytes, lowercase hex. */
 export function textHash(text: string): string {
@@ -121,6 +121,11 @@ export function createMailbox(deps: MailboxDeps) {
     const handle = live.handles.get(agentRunId);
     if (handle !== undefined) return { kind: 'deliver', handle };
     if (agent.status === 'STARTING') return { kind: 'queue' };
+    // ADR-0044: a standing run's lead has no process of its own; the project lead reads what
+    // happened as an event on its next turn (owner chat becomes `owner_reply`). Not a fault.
+    if (agent.kind === 'lead' && agent.latestActivity === SERVED_BY_PROJECT_LEAD_ACTIVITY) {
+      return { kind: 'drop', reason: 'the project lead reads it as an event', fault: false };
+    }
     return { kind: 'drop', reason: 'it has no running process' };
   }
 
@@ -130,11 +135,12 @@ export function createMailbox(deps: MailboxDeps) {
     if (outbox.length > MAX_OUTBOX_ENTRIES) outbox.splice(0, outbox.length - MAX_OUTBOX_ENTRIES);
   }
 
-  function dropped(live: MailboxLive, agentRunId: string, item: Pending): void {
+  function dropped(live: MailboxLive, agentRunId: string, item: Pending, fault = true): void {
     if (item.entry !== null) {
       item.entry.state = 'dropped';
       item.entry.deliveredAt = null;
     }
+    if (!fault) return;
     deps.countDiagnostic('message-dropped');
     logger.log('warn', 'agent message not delivered', {
       runId: live.state.run.id,
@@ -193,7 +199,7 @@ export function createMailbox(deps: MailboxDeps) {
         hold(live, agentRunId, item);
         return;
       case 'drop':
-        dropped(live, agentRunId, item);
+        dropped(live, agentRunId, item, d.fault !== false);
         return;
     }
   }
@@ -242,6 +248,39 @@ export function createMailbox(deps: MailboxDeps) {
         entry,
         to: agentRunId,
       };
+      capture?.push(result);
+      return result;
+    },
+
+    /**
+     * ADR-0046 §12: a message for the lead of a run the project's standing lead serves. That lead
+     * has no process to send to; the control service keeps the text for the lead's next turn
+     * brief. The outbox says so as a delivered message (ids, times, length and hash only), as it
+     * does for a message to a lead that runs.
+     */
+    keptForStandingLead(
+      live: MailboxLive,
+      agentRunId: string,
+      text: string,
+      message?: { from: string; kind: AgentMessageKind },
+    ): SendResult {
+      const at = deps.now().toISOString();
+      const entry: OutboxEntry | null =
+        message === undefined
+          ? null
+          : {
+              id: deps.newId(),
+              from: message.from,
+              to: agentRunId,
+              kind: message.kind,
+              state: 'delivered',
+              createdAt: at,
+              deliveredAt: at,
+              length: text.length,
+              sha256: textHash(text),
+            };
+      if (entry !== null) record(live, entry);
+      const result: SendResult = { state: 'delivered', reason: null, entry, to: agentRunId };
       capture?.push(result);
       return result;
     },

@@ -201,18 +201,19 @@ describe('one ticket per project for the standing lead', () => {
     expect((await s.post(`/api/tickets/${second.id}/start`)).status).toBe(200);
   });
 
-  it('gives a run its own lead when the workflow is one the standing lead cannot run', async () => {
+  it('still serves a run when the owner edits the workflow after switching the lead on (ADR-0046 step B)', async () => {
     const s = await setupBoard({ standingLead: true });
     await leadOn(s);
-    // The owner edits the workflow after switching the lead on: the planner goes.
+    // The planner goes: that used to send the run to a lead of its own; the standing lead now
+    // writes the plan itself. The flow-issue fallback is covered in tests/lead/flow-issues.test.ts.
     await supportedWorkflow(s, false);
     const first = await ready(s, 'Dark mode');
 
     const started = await s.post(`/api/tickets/${first.id}/start`);
     expect(started.status).toBe(200);
     const run = TicketDetailDtoSchema.parse(started.body).currentRun;
-    expect(leadModeOf(s, run?.id)).not.toBe('standing');
-    expect(s.board.standingTicketOf(s.project.id)).toBeNull();
+    expect(leadModeOf(s, run?.id)).toBe('standing');
+    expect(s.board.standingTicketOf(s.project.id)).toBe(first.id);
   });
 
   // Review fix (P3): a cancelled ticket's run is still open until the stop is confirmed.

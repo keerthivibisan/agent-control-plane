@@ -3,6 +3,10 @@
 - **Status:** accepted (project owner, in chat, 2026-11-09)
 - **Amended 2026-11-14:** at the owner's request, every arrow's label and purpose (not only research
   and custom arrows) reach the agent the arrow concerns, as quoted data.
+- **Amended 2026-12-28 by [ADR-0046](0046-playbooks-and-lead-autonomy.md):** a project has a
+  library of v3 graphs (playbooks), not one. A run's graph snapshot can be replaced once, in the
+  lead's hold before any agent starts, and can then only shrink by skipping optional blocks. Agent
+  blocks gain a `required` or `optional` flag. Roles still come from arrows.
 - **Date:** 2026-11-09
 - **Deciders:** project owner; implementing agent (draft)
 - **Amends:** ADR-0023 (editable workflow graphs: fixed block types, six untyped-data edges)

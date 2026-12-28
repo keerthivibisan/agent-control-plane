@@ -103,10 +103,13 @@ import {
   requestPermission,
   runGraphV3Of,
   runLimits,
+  serveLeadByProjectLead,
   stopAgent,
   stopFollowUp,
   timeOutRun,
   viewChangeReply,
+  workflowWords,
+  YOUR_WORKFLOW_HEADING,
   type AllowlistTarget,
   type AllowlistVerdict,
   type EngineContext,
@@ -159,6 +162,14 @@ import { SELF_RECORDED_USAGE, managedSessionEvents, managedUsageEvent } from './
 import { createFullAutoPaths, FULL_AUTO_DENIED_MESSAGE, type FullAutoPaths } from './full-auto.js';
 import { createCsrfToken } from './csrf.js';
 import type { StandingLead } from '../lead/standing-lead.js';
+import {
+  lastNoticeSeq,
+  noticesBlock,
+  pushNotice,
+  removeToldNotices,
+  type LeadNotice,
+  type NoticeOrigin,
+} from '../lead/engine-notices.js';
 import { createLeadToolBridge, type LeadToolBridge } from '../lead/tool-bridge.js';
 import type { LeadTurnStart, LeadTurnStartInput } from '../lead/wake-loop.js';
 import {
@@ -671,6 +682,14 @@ interface LiveRun {
    */
   codeMap?: RunCodeMap;
   repoMap?: { commit: string; text: string };
+  /**
+   * ADR-0046 §12: for a run made for the standing lead, what the engine told the run's lead (its
+   * start brief, then its notices), kept for the next turn's brief and dropped when a turn that
+   * carried them yields. In memory only (`lead/engine-notices.ts`).
+   */
+  standingNotices: LeadNotice[];
+  /** The number of the newest notice ever kept for this run's standing lead (they never repeat). */
+  standingNoticeSeq: number;
 }
 
 /** A code map source with no maps: `code_map` then refuses (no `deps.codeMap`). */
@@ -908,6 +927,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   const slotsAwaitingStop = new Map<string, SessionSlot[]>();
   /** ADR-0044 §8 step 4: runs a standing-lead turn session is starting or running for. */
   const leadTurnRuns = new Map<string, number>();
+  /** Per turn: the run, and how many of its standing notices the turn's brief carried. */
+  const leadTurnNotices = new Map<string, { runId: string; upTo: number }>();
   const newId = deps.newId ?? (() => randomUUID());
   const csrfToken = deps.csrfToken ?? createCsrfToken();
   const runTimeoutMs = deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -1146,6 +1167,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       merges: new Map(),
       mergeChain: Promise.resolve(),
       checkTargets: new Map(),
+      standingNotices: [],
+      standingNoticeSeq: 0,
     };
   }
 
@@ -1199,7 +1222,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     if (result.effects.some((e) => e.type === 'chat-message')) notify('chat-message', live);
     perform(live, result.effects);
     afterTransition(live, prev);
-    afterCommit(prev, live.state);
+    afterCommit(prev, live.state, result.effects);
     return { ok: true, value: result.value };
   }
 
@@ -1222,9 +1245,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   }
 
   /** The board layer reacts after the fact; its failures never undo a committed transition. */
-  function afterCommit(prev: RunState | null, next: RunState): void {
+  function afterCommit(
+    prev: RunState | null,
+    next: RunState,
+    effects: readonly EngineEffect[] = [],
+  ): void {
     // ADR-0044 §8 step 4: the one place run milestones become lead events (never throws).
-    deps.standingLead?.observe(prev, next);
+    deps.standingLead?.observe(prev, next, effects);
     if (hooks.afterCommit === undefined) return;
     try {
       hooks.afterCommit(prev, next);
@@ -1275,6 +1302,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           startAgent(live, effect);
           break;
         case 'send-to-agent':
+          if (keepForStandingLead(live, effect)) break;
           mailbox.send(live, effect.agentRunId, effect.text, effect.message);
           break;
         case 'interrupt-agent': {
@@ -1534,6 +1562,59 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
    * project in place; the reviewer reads its temporary checkout of the main branch; helpers and
    * the tester work in their own worktree, made from the current main branch.
    */
+  /**
+   * The lead's start brief ends with its workflow in words, which the turn's brief already shows
+   * from the live state: say so there instead of telling it twice.
+   */
+  function withoutWorkflowSection(state: RunState, prompt: string): string {
+    try {
+      const section = `\n\n${YOUR_WORKFLOW_HEADING}\n${workflowWords(state)}`;
+      return prompt.includes(section) ? prompt.replace(section, '') : prompt;
+    } catch {
+      return prompt;
+    }
+  }
+
+  /** Keeps one engine text for the standing lead's next turn (content is never logged). */
+  function noteForStandingLead(
+    live: LiveRun,
+    notice: { origin: NoticeOrigin; from?: string; text: string },
+  ): void {
+    const { seq, dropped } = pushNotice(live.standingNotices, live.standingNoticeSeq, notice);
+    live.standingNoticeSeq = seq;
+    if (dropped > 0) countDiagnostic('lead-notice-dropped');
+  }
+
+  /**
+   * ADR-0046 §12: a text for the lead of a run made for the standing lead: an engine notice, a
+   * specialist's question, the approved plan, or what the owner wrote to the run. That lead has no
+   * session here to receive it, so the text waits for its next turn instead of being queued for an
+   * agent that never starts or dropped. Returns true when it was kept.
+   */
+  function keepForStandingLead(
+    live: LiveRun,
+    effect: Extract<EngineEffect, { type: 'send-to-agent' }>,
+  ): boolean {
+    const target = live.state.agents.find((a) => a.id === effect.agentRunId);
+    if (target?.kind !== 'lead' || deps.isStandingRun?.(live.state.run.id) !== true) return false;
+    // A helper's own words (ADR-0033 `question` and `message` kinds) are data to the lead; what the
+    // engine says (and the owner's chat text) is read as directions, as a lead of its own reads it.
+    const author =
+      effect.message === undefined || effect.message.from === 'engine'
+        ? undefined
+        : live.state.agents.find((a) => a.id === effect.message?.from);
+    noteForStandingLead(
+      live,
+      author === undefined
+        ? { origin: 'engine', text: effect.text }
+        : { origin: 'agent', from: `${author.role} (agentId ${author.id})`, text: effect.text },
+    );
+    // The message is as good as delivered: the lead reads it in its next turn's brief. Without
+    // this the run's message record would leave out every message to a standing run's lead.
+    mailbox.keptForStandingLead(live, effect.agentRunId, effect.text, effect.message);
+    return true;
+  }
+
   function startAgent(live: LiveRun, effect: Extract<EngineEffect, { type: 'start-agent' }>): void {
     const runId = live.state.run.id;
     const agentRunId = effect.agentRunId;
@@ -1551,8 +1632,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // ADR-0044 §6, §8 step 4: a run made for the standing lead has no session of its own for the
     // lead; the standing lead's turns serve it (`startLeadTurn`). The run keeps this mode.
     if (effect.kind === 'lead' && deps.isStandingRun?.(runId) === true) {
+      // What a lead of its own would start with (the ticket, research findings, the approved
+      // plan) goes to the standing lead's next turn instead (ADR-0046 §12).
+      noteForStandingLead(live, {
+        origin: 'engine',
+        text: `The brief a lead of its own would start with:\n${withoutWorkflowSection(live.state, effect.prompt)}`,
+      });
       countDiagnostic('lead-served-by-standing-lead');
       logger.log('info', 'run lead served by the standing lead', { runId, agentRunId });
+      // The lead row stands for the project lead on this run: say so, not "starting".
+      defer(() => {
+        apply(live, (s, c) => serveLeadByProjectLead(s, agentRunId, c));
+      });
       return;
     }
     const kind = effect.kind;
@@ -2544,11 +2635,15 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if ('reason' in checkout) return refuse('vm-unavailable');
       const placed = await vmFor(live, lead.id, checkout.cwd, true);
       if (placed === undefined || !placed.ok) return refuse('vm-unavailable');
+      // The notices this brief carries, fixed now: one that arrives while the session starts is
+      // for the next turn, and is not removed when this one yields.
+      const toldUpTo = lastNoticeSeq(live.standingNotices);
       const spec: ManagedAgentSpec = {
         agentRunId: lead.id,
         kind: 'lead',
         cwd: checkout.cwd,
-        prompt: input.prompt,
+        // The turn's brief, and what the engine told the run's lead since an earlier turn yielded.
+        prompt: `${input.prompt}${noticesBlock(live.standingNotices)}`,
         // The lead node's model settings, as for its own turns (the agent file's, then the project's).
         model: resolveAgentModel({
           stage: node.model ?? undefined,
@@ -2596,6 +2691,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
         return refuse('start-failed');
       }
+      // Told in this brief: dropped once the turn yields (a turn that does not keeps them).
+      leadTurnNotices.set(input.turnId, { runId, upTo: toldUpTo });
       logger.log('info', 'lead turn session started', { runId, turnId: input.turnId });
       const usage = {
         provider: adapter.provider,
@@ -2617,6 +2714,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         } finally {
           // The turn is over: its VM process group and read checkout go, then its slot frees.
           // Each step runs even if an earlier one throws; the run's count is released last.
+          leadTurnNotices.delete(input.turnId);
           try {
             releaseVm(lead.id);
           } finally {
@@ -3989,7 +4087,14 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
         return leadTool(live, leadAgentRunId, name, input);
       },
-      onYielded: (turnId, generation) => tools.onYielded(turnId, generation),
+      onYielded: (turnId, generation) => {
+        // ADR-0046 §12: the notices this turn's brief carried were handled.
+        const told = leadTurnNotices.get(turnId);
+        leadTurnNotices.delete(turnId);
+        const kept = told === undefined ? undefined : runs.get(told.runId)?.standingNotices;
+        if (told !== undefined && kept !== undefined) removeToldNotices(kept, told.upTo);
+        tools.onYielded(turnId, generation);
+      },
       count: (name, by = 1) => {
         counters.diagnostics[name] = (counters.diagnostics[name] ?? 0) + by;
       },

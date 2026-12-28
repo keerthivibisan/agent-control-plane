@@ -13,10 +13,12 @@ import {
   projectLeadPaths,
   projectLeadSchemas,
   setProjectLeadEnabled,
+  applyLeadTemplate,
 } from '../../lib/api';
 import { LEAD_COPY } from '../../lib/copy';
 import { href } from '../../lib/router';
 import { useApiQuery, useQueryStore } from '../../lib/query';
+import { ConfirmAction } from '../control/bits';
 import { LeadError } from './LeadError';
 import { LeadNotes } from './LeadNotes';
 import { LeadQuestions } from './LeadQuestions';
@@ -49,6 +51,7 @@ function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
   const notWorking = lead.enabled && cannotWork;
   const switching = actions.pending === 'switch';
   const failed = actions.failed?.key === 'switch' ? actions.failed : null;
+  const templateFailed = actions.failed?.key === 'template' ? actions.failed : null;
   return (
     <Card title={O.title} description={O.description} testId="lead-opt-in">
       <div className="flex flex-col gap-3">
@@ -94,6 +97,21 @@ function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
                     <li key={issue}>{issue}</li>
                   ))}
                 </ul>
+                <div className="mt-2">
+                  <ConfirmAction
+                    label={O.template.button}
+                    question={O.template.question}
+                    confirmLabel={O.template.confirm}
+                    cancelLabel={O.template.keep}
+                    pendingLabel={O.template.working}
+                    pending={actions.pending === 'template'}
+                    danger={false}
+                    disabled={actions.pending !== null}
+                    onConfirm={() =>
+                      actions.run('template', (client) => applyLeadTemplate(client, lead.projectId))
+                    }
+                  />
+                </div>
               </div>
             ) : null}
           </div>
@@ -104,6 +122,9 @@ function OptIn({ lead, actions }: { lead: Lead; actions: Actions }) {
           </p>
         ) : null}
         {failed !== null ? <LeadError error={failed.error} fallback={O.failed} /> : null}
+        {templateFailed !== null ? (
+          <LeadError error={templateFailed.error} fallback={O.template.failed} />
+        ) : null}
       </div>
     </Card>
   );

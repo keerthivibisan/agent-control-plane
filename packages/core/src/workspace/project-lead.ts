@@ -282,63 +282,35 @@ export const ProjectLeadStartRequestOptionsSchema = TicketRunOptionsSchema;
 // --- The workflows the lead supports ---
 
 /**
- * Why a workflow is not the simple flow the first standing lead supports, in sentences the owner
- * can act on (ADR-0044 §7). An empty list means supported. The simple flow is: one lead, one
- * planner, one pool of helpers, one change reviewer and at most one tester, with no arrow that
- * routes failures (`when`), no helper that starts helpers, no researcher, no final reviewer and no
- * Author block. Pure; reads the arrows the same way the engine does.
+ * Why a workflow is a graph the standing lead cannot serve, in sentences the owner can act on
+ * (ADR-0044 §7, as amended by ADR-0046 §12). An empty list means supported. The standing lead
+ * serves any workflow the engine can run: researchers, several planners or none, several helper
+ * blocks, When arrows, the Author block, final reviewers and testers. Only a true impossibility
+ * is listed: the workflow has no lead block (or more than one), or an Agent block has no single
+ * role from its arrows, so no tool call could be checked against a role. Pure; reads the arrows
+ * the same way the engine does.
  */
 export function projectLeadFlowIssues(
   graph: Pick<WorkflowGraphV3, 'nodes' | 'edges'>,
 ): readonly string[] {
   const issues: string[] = [];
   const roles = deriveRoles(graph);
-  const count = { lead: 0, planner: 0, worker: 0, changeReviewer: 0, tester: 0 };
+  let leads = 0;
   for (const node of graph.nodes) {
-    if (node.type === 'author') {
-      issues.push('The workflow has an Author block; the standing lead does not support it yet.');
-      continue;
-    }
     if (node.type === 'lead') {
-      count.lead += 1;
+      leads += 1;
       continue;
     }
     if (node.type !== 'agent') continue;
     const result = roles.get(node.id);
     if (result === undefined || !result.ok) {
       issues.push(`"${node.label}" has no single role from its arrows.`);
-      continue;
-    }
-    const role = result.role;
-    if (role.role === 'planner') count.planner += 1;
-    else if (role.role === 'worker') count.worker += 1;
-    else if (role.role === 'tester') count.tester += 1;
-    else if (role.role === 'reviewer' && role.scope === 'change') count.changeReviewer += 1;
-    else if (role.role === 'reviewer') {
-      issues.push(
-        `"${node.label}" is a final reviewer; the standing lead does not support one yet.`,
-      );
-    } else if (role.role === 'researcher') {
-      issues.push(`"${node.label}" is a researcher; the standing lead does not support one yet.`);
     }
   }
-  if (graph.edges.some((edge) => edge.type === 'when')) {
-    issues.push(
-      'The workflow routes failures with When arrows; the standing lead does not support them yet.',
-    );
+  if (leads === 0) issues.push('The workflow has no lead block; the standing lead needs one.');
+  else if (leads > 1) {
+    issues.push('The workflow has more than one lead block; the standing lead serves one.');
   }
-  const exactlyOne = (n: number, what: string, optional = false): void => {
-    if (n === 0 && !optional)
-      issues.push(`The workflow has no ${what}; the standing lead needs one.`);
-    else if (n > 1) {
-      issues.push(`The workflow has more than one ${what}; the standing lead supports one.`);
-    }
-  };
-  exactlyOne(count.lead, 'lead block');
-  exactlyOne(count.planner, 'planner');
-  exactlyOne(count.worker, 'helper block');
-  exactlyOne(count.changeReviewer, 'change reviewer');
-  exactlyOne(count.tester, 'tester', true);
   return issues;
 }
 
@@ -347,5 +319,5 @@ export function projectLeadFlowRefusal(issues: readonly string[]): string {
   const first = issues[0];
   return first === undefined
     ? ''
-    : `This project's workflow is not the simple flow the project lead supports yet. ${first}`;
+    : `This project's workflow is one the project lead cannot serve. ${first}`;
 }

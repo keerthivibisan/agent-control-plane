@@ -37,6 +37,7 @@ import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
 import { HttpError } from './errors.js';
 import { ensureHookToken } from './hooks/token.js';
+import { workflowWords } from '@acp/orchestrator';
 import { createLogger, errorFields, type Logger } from './logger.js';
 import { createNotifier } from './notifier.js';
 import { createPipeline } from './pipeline/ingest.js';
@@ -473,6 +474,19 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
         sessions,
         launcher: { start: (input) => controlService.startLeadTurn(input) },
         dispatch: () => leadDispatch,
+        // ADR-0046 §12: the brief names the run's workflow, as a run's own lead is told it.
+        workflowOf: (runId) => {
+          const state = controlService.peek(runId);
+          return state === undefined || state.run.ticketId === null
+            ? undefined
+            : workflowWords(state);
+        },
+        ticketOf: (ticketId) => {
+          const ticket = workspaceRepos.tickets.getById(ticketId);
+          return ticket === undefined
+            ? undefined
+            : { key: ticket.key, title: ticket.title, description: ticket.description };
+        },
         logger,
       })
     : undefined;
@@ -621,6 +635,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
           onRecorded: () => void wakeLead.current(),
           workingTicketOf: (projectId) => board.standingTicketOf(projectId),
           usageOf: createTurnUsage({ sessions: repos.sessions, queries }),
+          // A turn that is running when the owner switches the lead off ends at once, so its
+          // session stops and the project is no longer in use.
+          onSwitchedOff: (projectId) => {
+            leadWake?.interruptProject(projectId, 'lead-off');
+          },
           // The reserved slot appears or goes with the switch.
           onSwitch: () => {
             sessions.poke();
@@ -629,6 +648,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
           vm: workspaceRepos.projectVm,
           projects: repos.projects,
           workflowOf: (projectId) => workflow.effective(projectId),
+          // ADR-0046 step B: "Use a lead-ready template" stores a supported graph, never mid-run.
+          applyGraph: (projectId, graph) => workflow.putGraph(projectId, { graph }),
+          hasOpenRun: (projectId) => controlService.activeRuns(projectId).length > 0,
           logger,
         });
   // Project skills (ADR-0018): "used by" and the delete guard follow the project's workflow graph

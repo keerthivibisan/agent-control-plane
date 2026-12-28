@@ -3,6 +3,7 @@ import {
   leadStateOf,
   projectLeadFlowIssues,
   projectLeadFlowRefusal,
+  workflowTemplateV3,
   type WorkflowGraphV3,
 } from '@acp/core';
 import {
@@ -32,8 +33,8 @@ export interface ProjectLeadStore {
   view(projectId: string): Promise<ProjectLeadDto>;
   /**
    * Turns the lead on or off. Turning it on is refused with a `409` and a plain sentence when the
-   * project has no VM, or its workflow is not the simple flow the lead supports. Turning it off is
-   * always allowed.
+   * project has no VM, or its workflow has a shape the lead cannot serve (no lead block, a block
+   * without a single role). Turning it off is always allowed.
    */
   setEnabled(projectId: string, enabled: boolean): Promise<ProjectLeadDto>;
   /** The owner rewrites a note; it becomes theirs. `404` for an unknown note, `409` over the cap. */
@@ -55,6 +56,13 @@ export interface ProjectLeadStore {
    * with no lead record, `409` while the lead is off.
    */
   continueLead(projectId: string): Promise<ProjectLeadDto>;
+  /**
+   * ADR-0046 step B: the owner's "Use a lead-ready template". Replaces the project's workflow
+   * graph with the supported template (Today's setup with a separate planner). `409 project_busy`
+   * while a run of the project has not ended; `409 lead_workflow_supported` when the workflow
+   * already has no issue (nothing to replace); `404` for an unknown project.
+   */
+  useLeadTemplate(projectId: string): Promise<ProjectLeadDto>;
 }
 
 export interface ProjectLeadStoreDeps {
@@ -64,10 +72,19 @@ export interface ProjectLeadStoreDeps {
   projects: { getById(projectId: string): unknown };
   /** The project's effective workflow graph (`WorkflowService.effective`). */
   workflowOf(projectId: string): Promise<{ graph: WorkflowGraphV3 }>;
+  /** Stores a workflow graph for the project (`WorkflowService.putGraph`); validates it first. */
+  applyGraph?(projectId: string, graph: WorkflowGraphV3): Promise<unknown>;
+  /** True while a run of the project has not ended (`controlService.activeRuns`). */
+  hasOpenRun?(projectId: string): boolean;
   /** Called after the lead was switched on or off (the session scheduler's reserved slot). */
   onSwitch?: () => void;
   /** The server-internal dispatch flag: an answer records an event and wakes only when it is on. */
   dispatch?: () => boolean;
+  /**
+   * Called after the owner switched the lead off (the switch is already stored): the turns that
+   * are running for the project stop at once (ADR-0044 step 6 fix).
+   */
+  onSwitchedOff?: (projectId: string) => void;
   /** Called after an event was recorded for the lead, or the owner continued it (wakes the loop). */
   onRecorded?: () => void;
   /**
@@ -192,6 +209,8 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
       const lead = repos.leads.setEnabled(projectId, enabled);
       // Ids and a flag only: no text of the lead's goes to the log.
       deps.logger.log('info', 'project lead switched', { projectId, enabled });
+      // Stored first: from here `yield_lead` and the other tools see the lead as off.
+      if (!enabled) deps.onSwitchedOff?.(projectId);
       deps.onSwitch?.();
       return build(projectId, lead);
     },
@@ -268,6 +287,27 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
       const { requeued } = repos.turns.continueLead(lead.id);
       deps.logger.log('info', 'project lead continued', { projectId, requeued });
       deps.onRecorded?.();
+      return build(projectId, repos.leads.get(projectId));
+    },
+    async useLeadTemplate(projectId) {
+      requireProject(projectId);
+      if (deps.applyGraph === undefined) {
+        throw conflict('lead_template_unavailable', 'This server cannot change the workflow.');
+      }
+      if (deps.hasOpenRun?.(projectId) === true) {
+        throw conflict(
+          'project_busy',
+          'This project has a run that has not ended. Wait for it, or stop it, before changing the workflow.',
+        );
+      }
+      if ((await flowIssues(projectId)).length === 0) {
+        throw conflict(
+          'lead_workflow_supported',
+          'The workflow already works with the project lead. Nothing was changed.',
+        );
+      }
+      await deps.applyGraph(projectId, workflowTemplateV3('todays-setup', { planner: true }));
+      deps.logger.log('info', 'project lead template applied', { projectId });
       return build(projectId, repos.leads.get(projectId));
     },
     async removeQuestion(projectId, questionId) {

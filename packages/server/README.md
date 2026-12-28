@@ -272,8 +272,10 @@ and only when the project VM service exists, so never in demo mode.
   the runs table, whatever its ticket's column; `standingTicketOf`); it is not queued. The check is
   made early and again in the same synchronous step as `createTicketRun`.
 - **Enabling is refused** with a `409` and a plain sentence when the project has no VM
-  (`lead_needs_vm`) or its workflow is not the simple flow (`lead_workflow_unsupported`, from core's
-  `projectLeadFlowIssues`). Turning it off always works. `GET` makes no row.
+  (`lead_needs_vm`) or its workflow is one the lead cannot serve (`lead_workflow_unsupported`, from core's
+  `projectLeadFlowIssues`: no lead block, a block with no single role). Turning it off always works.
+  `POST /api/projects/:id/lead/template` (CSRF) replaces the workflow with a supported template:
+  `409 project_busy` while a run is open, `409 lead_workflow_supported` when nothing needs fixing. `GET` makes no row.
 - **Notes and questions** are the owner's to edit and delete (CSRF token). A note edit over the
   8 KiB limit is `409 lead_notes_full`; bad text is a `400`. The log carries ids and flags only,
   never this text.
@@ -295,8 +297,10 @@ project whose owner has not switched the lead on. Off, none of the three modules
 - `lead/wake-loop.ts`: claims a batch of one run's events, takes a `standing-lead` slot, starts the
   turn through `ControlService.startLeadTurn`, and ends it as an interrupt unless the bridge
   accepted a `yield_lead` (`yielded()` then stops the session). Poked by recorded events, ended
-  turns and the lead's switch; `recover()` runs at start-up; `forgetProject` and `close` stop
-  sessions without writing.
+  turns and the lead's switch; `recover()` runs at start-up; `interruptProject` (the owner
+  switching the lead off) ends the project's turns at once as `lead-off`; `forgetProject` and
+  `close` stop sessions without writing. `turn-brief.ts` names the run's ticket in the brief
+  (quoted owner text, description cut to 2,000 characters).
 - `lead/tool-bridge.ts` (step 5): the host side of a turn's tools. Checks the turn and its
   generation, the project, the named run and the run's lead before any handler; a ticket tool goes
   to the existing lead handler without `runId`; `ask_owner` stores a durable question;
