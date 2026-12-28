@@ -12,6 +12,7 @@ import {
   GIT_BROKER_INSTRUCTIONS,
   hasGitBrokerTools,
   RESEARCHER_INSTRUCTIONS,
+  STANDING_LEAD_INSTRUCTIONS,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
   MAX_REPO_MAP_BYTES,
@@ -24,7 +25,7 @@ import type { VmSpawner } from './vm.js';
 import { applyProtection, classifyStartupError, launchProtectionOf } from './full-auto.js';
 import type { LaunchProtection } from './full-auto.js';
 import { GIT_DENY_RULES, gitGuardHooks } from './branch-guard.js';
-import { createLeadToolServer } from './lead-tools.js';
+import { createLeadToolServer, createStandingLeadToolServer } from './lead-tools.js';
 import { mapSdkMessage } from './messages.js';
 import type { MapperState, TurnResult } from './messages.js';
 import {
@@ -162,7 +163,16 @@ export function systemPromptFor(spec: ManagedAgentSpec): NonNullable<Options['sy
   // ADR-0037 §3: the researcher's limits and its one findings call, in the same words on Codex.
   if (spec.kind === 'researcher') parts.push(RESEARCHER_INSTRUCTIONS);
   // ADR-0043: an agent in a project's VM asks the host about git; it has no git of its own.
-  if (spec.leadTools !== undefined && hasGitBrokerTools(spec)) parts.push(GIT_BROKER_INSTRUCTIONS);
+  // A standing lead's turn is offered only its own tools (ADR-0044 §5), so not these words.
+  if (
+    spec.standingLeadTools === undefined &&
+    spec.leadTools !== undefined &&
+    hasGitBrokerTools(spec)
+  ) {
+    parts.push(GIT_BROKER_INSTRUCTIONS);
+  }
+  // ADR-0044 §5: the envelope, the yield and the notes' limits, in the same words on Codex.
+  if (spec.standingLeadTools !== undefined) parts.push(STANDING_LEAD_INSTRUCTIONS);
   if (parts.length === 0) return { type: 'preset', preset: 'claude_code' };
   return { type: 'preset', preset: 'claude_code', append: parts.join('\n\n') };
 }
@@ -197,7 +207,12 @@ export function buildOptions(
     mcpServers: {},
   };
   const toolNames = managedToolNames(spec);
-  if (spec.leadTools !== undefined && toolNames.length > 0) {
+  if (spec.standingLeadTools !== undefined) {
+    // ADR-0044 §5: a standing lead's turn has its own tools, never the lead's usual set.
+    options.mcpServers = {
+      [LEAD_MCP_SERVER_NAME]: createStandingLeadToolServer(spec.standingLeadTools),
+    };
+  } else if (spec.leadTools !== undefined && toolNames.length > 0) {
     options.mcpServers = {
       [LEAD_MCP_SERVER_NAME]: createLeadToolServer(spec.leadTools, toolNames),
     };

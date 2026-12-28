@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import {
+  PostProjectLeadAnswerRequestSchema,
   ProjectLeadDtoSchema,
   PutProjectLeadNoteRequestSchema,
   PutProjectLeadSettingsRequestSchema,
@@ -9,12 +10,12 @@ import type { ProjectLeadStore } from '../lead/project-lead-store.js';
 import { out, param } from './respond.js';
 
 /**
- * ADR-0044 (proposed), first slice: the standing project lead's settings, notes and questions.
+ * ADR-0044 (proposed): the standing project lead's settings, notes, questions and Continue.
  * `GET` is read-only; every change is the owner's and needs the `X-ACP-CSRF` token. Every answer is
  * the lead as the owner sees it (`ProjectLeadDto`), parsed by its DTO before it is sent.
  *
- * Switching the lead on stores a setting and nothing more: no lead session starts, and the answer
- * says `dispatch: "disabled"`.
+ * Where the server's dispatch is off, switching the lead on stores a setting and nothing more, and
+ * the answer says `dispatch: "disabled"`.
  */
 export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: string): Router {
   const router = Router();
@@ -28,6 +29,9 @@ export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: stri
     res.json(
       out(ProjectLeadDtoSchema, await store.setEnabled(param(req.params['id']), body.enabled)),
     );
+  });
+  router.post('/projects/:id/lead/continue', csrf, async (req, res) => {
+    res.json(out(ProjectLeadDtoSchema, await store.continueLead(param(req.params['id']))));
   });
   router.put('/projects/:id/lead/notes/:noteId', csrf, json, async (req, res) => {
     const body = PutProjectLeadNoteRequestSchema.parse(req.body);
@@ -43,6 +47,19 @@ export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: stri
       out(
         ProjectLeadDtoSchema,
         await store.removeNote(param(req.params['id']), param(req.params['noteId'])),
+      ),
+    );
+  });
+  router.post('/projects/:id/lead/questions/:questionId/answer', csrf, json, async (req, res) => {
+    const body = PostProjectLeadAnswerRequestSchema.parse(req.body);
+    res.json(
+      out(
+        ProjectLeadDtoSchema,
+        await store.answerQuestion(
+          param(req.params['id']),
+          param(req.params['questionId']),
+          body.answer,
+        ),
       ),
     );
   });

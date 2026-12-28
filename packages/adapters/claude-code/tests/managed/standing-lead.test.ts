@@ -1,0 +1,165 @@
+import {
+  STANDING_LEAD_INSTRUCTIONS,
+  STANDING_LEAD_TICKET_TOOL_NAMES,
+  STANDING_LEAD_TOOL_NAMES,
+} from '@acp/core';
+import type { ManagedAgentSpec, ManagedCallbacks, StandingLeadToolName } from '@acp/core';
+import type * as Sdk from '@anthropic-ai/claude-agent-sdk';
+import { describe, expect, it, vi } from 'vitest';
+import { createManagedClaudeCode } from '../../src/index.js';
+import { standingLeadToolDefinitions } from '../../src/managed/lead-tools.js';
+import { systemPromptFor } from '../../src/managed/adapter.js';
+import { fakeQuery, idle } from './fake-query.js';
+
+/**
+ * ADR-0044 §5: a standing lead's turn has its own tools (the run-scoped ticket tools, `ask_owner`
+ * and `yield_lead`) through the same in-process server, and never the lead's usual set. Synthetic;
+ * the real Agent SDK never runs.
+ */
+
+const realQuery = vi.hoisted(() => ({
+  fn: (): never => {
+    throw new Error('the real Agent SDK query() was called');
+  },
+}));
+const servers = vi.hoisted(() => ({ toolNames: [] as string[][] }));
+vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
+  const original = await importOriginal<typeof Sdk>();
+  return {
+    ...original,
+    query: realQuery.fn,
+    createSdkMcpServer: (options: Parameters<typeof Sdk.createSdkMcpServer>[0]) => {
+      servers.toolNames.push((options.tools ?? []).map((t) => t.name));
+      return original.createSdkMcpServer(options);
+    },
+  };
+});
+
+const spec = (extra: Partial<ManagedAgentSpec> = {}): ManagedAgentSpec => ({
+  agentRunId: 'lead-1',
+  kind: 'lead',
+  cwd: '/work/acp/read/lead-1',
+  prompt: 'Look at the run',
+  model: null,
+  standingLeadTools: () => Promise.resolve('ok'),
+  ...extra,
+});
+
+const withoutStandingTools = (): ManagedAgentSpec => {
+  const { standingLeadTools: _dropped, ...rest } = spec();
+  return rest;
+};
+
+const callbacks = (): ManagedCallbacks => ({
+  requestPermission: () => Promise.resolve({ allow: false, message: 'read only' }),
+});
+
+function optionsFor(s: ManagedAgentSpec): Sdk.Options {
+  servers.toolNames.length = 0;
+  const { query, calls } = fakeQuery(async function* (ctx) {
+    await idle(ctx);
+    yield* [];
+  });
+  createManagedClaudeCode({ query }).start(s, callbacks()).abort();
+  const options = calls[0]?.options;
+  if (options === undefined) throw new Error('query was not called');
+  return options;
+}
+
+const toolOpts = (): Parameters<Sdk.CanUseTool>[2] => ({
+  signal: new AbortController().signal,
+  toolUseID: 'toolu_1',
+  requestId: 'req_1',
+});
+
+describe('the standing lead’s tool definitions', () => {
+  it('offers the run-scoped ticket tools, ask_owner and yield_lead, and each ticket tool takes runId', () => {
+    const tools = standingLeadToolDefinitions(() => Promise.resolve(''));
+    expect(tools.map((t) => t.name)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+    for (const name of STANDING_LEAD_TICKET_TOOL_NAMES) {
+      const keys = Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
+      expect(keys).toContain('runId');
+    }
+    const keysOf = (name: string) =>
+      Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
+    expect(keysOf('yield_lead')).toEqual(['runId', 'handledEventIds', 'noteUpdates']);
+    expect(keysOf('ask_owner')).toEqual(['runId', 'question']);
+    // Not the lead's usual set: no plan, no re-route, no review-loop ask_owner of the change kind.
+    expect(tools.map((t) => t.name)).not.toContain('submit_plan');
+    expect(tools.map((t) => t.name)).not.toContain('reroute_fix');
+  });
+
+  it('tells the model about runId and the yield', () => {
+    const tools = standingLeadToolDefinitions(() => Promise.resolve(''));
+    const text = (name: string) => tools.find((t) => t.name === name)?.description ?? '';
+    expect(text('list_agents')).toContain('Pass runId');
+    expect(text('yield_lead')).toContain('End this turn');
+    expect(text('yield_lead')).toContain('No other field is accepted');
+    expect(text('ask_owner')).toContain('At most 20');
+  });
+
+  it('calls the host handler with the standing tool name and the whole input', async () => {
+    const calls: [StandingLeadToolName, unknown][] = [];
+    const tools = standingLeadToolDefinitions((name, input) => {
+      calls.push([name, input]);
+      return Promise.resolve(`done: ${name}`);
+    });
+    for (const t of tools) {
+      const res = await t.handler({ runId: 'run-1' }, {});
+      expect(res).toEqual({ content: [{ type: 'text', text: `done: ${t.name}` }] });
+    }
+    expect(calls.map(([n]) => n)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+    expect(calls[0]?.[1]).toEqual({ runId: 'run-1' });
+  });
+
+  it('turns a host refusal into a redacted MCP error result', async () => {
+    const [first] = standingLeadToolDefinitions(() =>
+      Promise.reject(new Error('This turn serves another run; key sk-ant-abcdefghijkl0123')),
+    );
+    const res = await first?.handler({ runId: 'x' }, {});
+    expect(res?.isError).toBe(true);
+    const text = (res?.content[0] as { text: string }).text;
+    expect(text).toContain('another run');
+    expect(text).not.toContain('sk-ant-abcdefghijkl0123');
+  });
+});
+
+describe('a standing lead’s session', () => {
+  it('gets the standing server only, and the lead’s usual tools are not offered', () => {
+    const options = optionsFor(spec());
+    expect(servers.toolNames).toEqual([[...STANDING_LEAD_TOOL_NAMES]]);
+    expect(Object.keys(options.mcpServers ?? {})).toEqual(['acp']);
+  });
+
+  it('allows its own tools from our server, denies the lead’s other tools, and asks nothing', async () => {
+    const options = optionsFor(spec());
+    const gate = options.canUseTool;
+    if (gate === undefined) throw new Error('no gate');
+    const from = { ...toolOpts(), mcpServer: { name: 'acp', source: 'sdk' } } as never;
+    for (const name of ['yield_lead', 'ask_owner', 'list_agents', 'merge_change']) {
+      await expect(gate(`mcp__acp__${name}`, {}, from)).resolves.toMatchObject({
+        behavior: 'allow',
+      });
+    }
+    for (const name of ['submit_plan', 'reroute_fix', 'report_work']) {
+      await expect(gate(`mcp__acp__${name}`, {}, from)).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+    }
+    // A built-in tool that is not read-only is denied, never asked.
+    await expect(gate('Bash', { command: 'ls' }, toolOpts())).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+  });
+
+  it('puts the standing lead’s instructions in the system prompt, and only for it', () => {
+    const appended = (s: ManagedAgentSpec) => {
+      const prompt = systemPromptFor(s);
+      return typeof prompt === 'object' && 'append' in prompt ? (prompt.append ?? '') : '';
+    };
+    expect(appended(spec())).toContain(STANDING_LEAD_INSTRUCTIONS);
+    expect(STANDING_LEAD_INSTRUCTIONS).toContain('yield_lead');
+    expect(STANDING_LEAD_INSTRUCTIONS).toContain('visible to the owner');
+    expect(appended(withoutStandingTools())).not.toContain(STANDING_LEAD_INSTRUCTIONS);
+  });
+});

@@ -61,6 +61,7 @@ import {
   withTransaction,
   type AcpDatabase,
   type AgentRunsIn,
+  type ProjectLeadRepositories,
   type Repositories,
   type WorkspaceRow,
 } from '@acp/db';
@@ -156,6 +157,9 @@ import {
 import { SELF_RECORDED_USAGE, managedSessionEvents, managedUsageEvent } from './managed-usage.js';
 import { createFullAutoPaths, FULL_AUTO_DENIED_MESSAGE, type FullAutoPaths } from './full-auto.js';
 import { createCsrfToken } from './csrf.js';
+import type { StandingLead } from '../lead/standing-lead.js';
+import { createLeadToolBridge, type LeadToolBridge } from '../lead/tool-bridge.js';
+import type { LeadTurnStart, LeadTurnStartInput } from '../lead/wake-loop.js';
 import {
   CODE_MAP_WAIT_MS,
   codeMapToolReply,
@@ -267,6 +271,13 @@ export const RESEARCHER_READ_ONLY_MESSAGE =
 /** A follow-up turn's tool use the adapter's gate did not settle (ADR-0020): denied, never asked. */
 export const FOLLOW_UP_READ_ONLY_MESSAGE =
   'This run has ended: you can only read the project and answer. New work needs a new run.';
+
+/**
+ * ADR-0044 §8 step 4: what a standing-lead turn's tool call gets when the server gave the control
+ * service no tool bridge (`leadTurnTools`): a turn without it can only end as an interrupt.
+ */
+export const LEAD_TURN_NO_TOOLS_MESSAGE =
+  'The standing lead has no control tools here. Look at the project and answer; nothing else can be done in this turn.';
 
 /** Terminal run states: the run's temporary files (its skills plugin) can go. */
 const TERMINAL: readonly RunStatus[] = ['COMPLETED', 'FAILED', 'CANCELLED'];
@@ -435,6 +446,25 @@ export interface ControlServiceDeps {
    * sessions.
    */
   sessions?: SessionScheduler;
+  /**
+   * ADR-0044 §8 step 4: the standing lead's side of a run (who serves it, its milestones as lead
+   * events). Omitted, or with dispatch off, every run keeps its own lead exactly as before.
+   */
+  standingLead?: StandingLead;
+  /**
+   * Whether a run was made for the standing lead (its stored mode), whatever the dispatch flag says:
+   * such a run never gets a lead of its own. Omitted, no run is.
+   */
+  isStandingRun?: (runId: string) => boolean;
+  /**
+   * ADR-0044 §5, step 5: what a standing lead's turn needs for its tools: the lead's stored state
+   * (turns, questions) and what to do when a yield was accepted. Omitted, a turn has no tools and
+   * can only end as an interrupt (step 4).
+   */
+  leadTurnTools?: {
+    repos: Pick<ProjectLeadRepositories, 'leads' | 'turns' | 'questions'>;
+    onYielded(turnId: string, generation: number): void;
+  };
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
   /** Reads a stage's project agent file (ADR-0019 §6); injected so tests use a temp home. */
@@ -567,6 +597,13 @@ export interface ControlService {
    * project's VM start refuses while this is true, and never stops this VM.
    */
   vmInUse(projectId: string): boolean;
+  /**
+   * ADR-0044 §8 step 4: one short session of a project's standing lead for a run, in the project's
+   * VM, read-only, fresh (nothing resumed). The session's events never reach the run's engine: it
+   * records usage only. The caller's slot is released when the session is over and its stop is
+   * confirmed. Refused (`ok: false`) with a short code when no session could start.
+   */
+  startLeadTurn(input: LeadTurnStartInput): Promise<LeadTurnStart>;
   /** Expires overdue approvals, times out runs and finishes stuck cancellations. */
   sweep(): void;
   /** Tests: resolves when no worker start, send or pump step is in flight. */
@@ -862,6 +899,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
    * agent), by agent run id. Each stays counted until the stop is confirmed (`releaseAndConfirm`).
    */
   const slotsAwaitingStop = new Map<string, SessionSlot[]>();
+  /** ADR-0044 §8 step 4: runs a standing-lead turn session is starting or running for. */
+  const leadTurnRuns = new Map<string, number>();
   const newId = deps.newId ?? (() => randomUUID());
   const csrfToken = deps.csrfToken ?? createCsrfToken();
   const runTimeoutMs = deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -1177,6 +1216,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
   /** The board layer reacts after the fact; its failures never undo a committed transition. */
   function afterCommit(prev: RunState | null, next: RunState): void {
+    // ADR-0044 §8 step 4: the one place run milestones become lead events (never throws).
+    deps.standingLead?.observe(prev, next);
     if (hooks.afterCommit === undefined) return;
     try {
       hooks.afterCommit(prev, next);
@@ -1498,6 +1539,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // ADR-0031 §2: before any folder is made, an agent whose provider has no adapter ends.
     if (adapterOf(live, agentRunId) === undefined) {
       refuseNoAdapter(live, agentRunId);
+      return;
+    }
+    // ADR-0044 §6, §8 step 4: a run made for the standing lead has no session of its own for the
+    // lead; the standing lead's turns serve it (`startLeadTurn`). The run keeps this mode.
+    if (effect.kind === 'lead' && deps.isStandingRun?.(runId) === true) {
+      countDiagnostic('lead-served-by-standing-lead');
+      logger.log('info', 'run lead served by the standing lead', { runId, agentRunId });
       return;
     }
     const kind = effect.kind;
@@ -2410,6 +2458,199 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     });
   }
 
+  /**
+   * ADR-0044 §8 step 4: one short, fresh, read-only session of the project's standing lead for a
+   * run, inside the project's VM. The session borrows the run's lead identity (the engine agent id,
+   * ADR-0044 §1) for its VM hold and read checkout, so one turn's late stop never reaches the next
+   * (`vmFor` settles the earlier release first). Its events never reach the engine: only usage is
+   * recorded, and nothing the lead says is kept (ADR-0009). Until the tool bridge exists (step 5)
+   * it has no control tools, so a turn can only end as an interrupt.
+   *
+   * Every refusal releases the caller's slot at once; a session that started releases it after
+   * its stop is confirmed (`endSession`).
+   */
+  async function startLeadTurn(input: LeadTurnStartInput): Promise<LeadTurnStart> {
+    const { runId, slot } = input;
+    let held = false;
+    // The run counts as at work from here to the end of the session (or the refusal), so a
+    // project is not removed under a turn that is still preparing its checkout or VM.
+    leadTurnRuns.set(runId, (leadTurnRuns.get(runId) ?? 0) + 1);
+    let counted = true;
+    const leave = (): void => {
+      if (!counted) return;
+      counted = false;
+      const left = (leadTurnRuns.get(runId) ?? 1) - 1;
+      if (left <= 0) leadTurnRuns.delete(runId);
+      else leadTurnRuns.set(runId, left);
+    };
+    const refuse = (code: string): LeadTurnStart => {
+      leave();
+      // Whatever was prepared for this turn goes with it; the slot frees once the VM is clear.
+      if (held) {
+        const leadId = leadOf(runId);
+        if (leadId !== undefined) {
+          releaseVm(leadId);
+          endSession(slot, leadId);
+          return { ok: false, reason: code };
+        }
+      }
+      slot.release();
+      return { ok: false, reason: code };
+    };
+    const leadOf = (id: string): string | undefined =>
+      runs.get(id)?.state.agents.find((a) => a.kind === 'lead')?.id;
+    // Anything below that throws instead of refusing would leak the run's count and a VM hold.
+    try {
+      if (closed) return refuse('closing');
+      let live: LiveRun;
+      try {
+        live = get(runId);
+      } catch {
+        return refuse('run-gone');
+      }
+      const lead = live.state.agents.find((a) => a.kind === 'lead');
+      const project = deps.repos.projects.getById(live.state.run.projectId);
+      if (lead === undefined || project === undefined) return refuse('unavailable');
+      const adapter = adapterOf(live, lead.id);
+      if (adapter === undefined) return refuse('provider-unavailable');
+      // The standing lead works in the project's VM only (ADR-0044 §6): never on the host.
+      if (!projectUsesVm(project.id)) return refuse('no-vm');
+      const available = await checkAvailability(adapter);
+      if (!available.ok) return refuse('provider-unavailable');
+      const setup = await setupFor(live);
+      let node: { model: string | null; agent: string | null; effort?: AgentEffort | undefined };
+      try {
+        node = programOf(live.state).lead;
+      } catch (error) {
+        logger.log('warn', 'lead node unavailable', { runId, ...errorFields(error) });
+        return refuse('unavailable');
+      }
+      const agentFile = await agentFileFor(live, project.rootPath, {
+        agentRunId: lead.id,
+        ...(node.agent !== null && { agent: node.agent }),
+      });
+      const denied = adapter.capabilities.denyRead ? await loadDenyReadList() : null;
+      if (denied === undefined) return refuse('deny-read');
+      if (closed) return refuse('closing');
+      held = true;
+      const checkout = await readCheckoutFor(live, project, lead.id);
+      if ('reason' in checkout) return refuse('vm-unavailable');
+      const placed = await vmFor(live, lead.id, checkout.cwd, true);
+      if (placed === undefined || !placed.ok) return refuse('vm-unavailable');
+      const spec: ManagedAgentSpec = {
+        agentRunId: lead.id,
+        kind: 'lead',
+        cwd: checkout.cwd,
+        prompt: input.prompt,
+        // The lead node's model settings, as for its own turns (the agent file's, then the project's).
+        model: resolveAgentModel({
+          stage: node.model ?? undefined,
+          agentFile: agentFile?.model,
+          project: setup.model,
+          provider: adapter.provider,
+        }),
+        vm: placed.vm,
+      };
+      if (setup.context.trim() !== '') spec.context = setup.context;
+      const repoMap = repoMapFor(live);
+      if (repoMap !== undefined) spec.repoMap = repoMap;
+      if (node.effort !== undefined) spec.effort = node.effort;
+      if (agentFile !== undefined) spec.profile = agentFile.profile;
+      if (denied !== null) spec.denyRead = [...denied];
+      if (adapter.capabilities.leadTools) {
+        // ADR-0044 §5: the standing lead's own tools, each call checked against this turn by the
+        // bridge before the existing lead handler (or the question and yield) runs.
+        const bridge = leadToolBridge();
+        spec.standingLeadTools =
+          bridge === undefined
+            ? () => Promise.reject(new Error(LEAD_TURN_NO_TOOLS_MESSAGE))
+            : bridge.handlerFor({
+                projectId: input.projectId,
+                runId,
+                turnId: input.turnId,
+                generation: input.generation,
+              });
+      }
+      const refusal = capabilityRefusal(spec, adapter.capabilities, adapter.provider);
+      if (refusal !== null) {
+        countDiagnostic(`capability-refused-${refusal.code}`);
+        return refuse('capability');
+      }
+      if (vmPlacementChanged(project.id, true) || closed) return refuse('vm-unavailable');
+      let handle: ManagedAgentHandle;
+      try {
+        handle = adapter.start(spec, {
+          requestPermission: () => {
+            countDiagnostic('lead-turn-tool-denied');
+            return Promise.resolve({ allow: false, message: LEAD_READ_ONLY_MESSAGE });
+          },
+        });
+      } catch (error) {
+        logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
+        return refuse('start-failed');
+      }
+      logger.log('info', 'lead turn session started', { runId, turnId: input.turnId });
+      const usage = {
+        provider: adapter.provider,
+        cwd: spec.cwd,
+        model: spec.model,
+        inVm: true,
+      };
+      const ended = (async () => {
+        try {
+          const record = usageRecorder(runId, usage);
+          for await (const event of handle.events) {
+            if (closed) break;
+            // The owner's view of the lead reads this turn's usage through its own session.
+            if (event.type === 'started') noteTurnSession(input.turnId, adapter.provider, event);
+            record(event);
+          }
+        } catch (error) {
+          logger.log('warn', 'lead turn stream failed', { runId, ...errorFields(error) });
+        } finally {
+          // The turn is over: its VM process group and read checkout go, then its slot frees.
+          // Each step runs even if an earlier one throws; the run's count is released last.
+          try {
+            releaseVm(lead.id);
+          } finally {
+            try {
+              endSession(slot, lead.id);
+            } finally {
+              leave();
+            }
+          }
+        }
+      })().catch((error: unknown) => {
+        logger.log('error', 'lead turn pump failed', errorFields(error));
+      });
+      pumps.add(ended);
+      void ended.finally(() => pumps.delete(ended));
+      return {
+        ok: true,
+        agentRunId: lead.id,
+        ended,
+        stop: () => handle.abort(),
+      };
+    } catch (error) {
+      logger.log('warn', 'lead turn start failed', { runId, ...errorFields(error) });
+      return refuse('start-failed');
+    }
+  }
+
+  /** Notes the provider session of a lead turn. Never throws: a turn works without its usage view. */
+  function noteTurnSession(
+    turnId: string,
+    provider: string,
+    event: Extract<ManagedAgentEvent, { type: 'started' }>,
+  ): void {
+    try {
+      deps.leadTurnTools?.repos.turns.recordSession(turnId, provider, event.providerSessionId);
+    } catch (error) {
+      countDiagnostic('lead-turn-session-not-noted');
+      logger.log('warn', 'lead turn session not noted', { turnId, ...errorFields(error) });
+    }
+  }
+
   /** ADR-0022: the run's sandbox temp folder goes when the run ends. */
   function removeSandboxTemp(runId: string): void {
     track(
@@ -2585,7 +2826,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (stopped) {
         unconfirmed.delete(agentRunId);
         // ADR-0044 §8 step 3: sessions of this agent whose stop was not confirmed count no more.
-        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) slot.release();
+        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) freeSlot(slot);
         slotsAwaitingStop.delete(agentRunId);
       } else {
         countDiagnostic('vm-agent-not-stopped');
@@ -3200,18 +3441,27 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function endSession(slot: SessionSlot, agentRunId: string): void {
     const gone = releases.get(agentRunId);
     if (gone === undefined) {
-      slot.release();
+      freeSlot(slot);
       return;
     }
     void gone.then((stopped) => {
       if (stopped || !unconfirmed.has(agentRunId)) {
-        slot.release();
+        freeSlot(slot);
         return;
       }
       const held = slotsAwaitingStop.get(agentRunId) ?? [];
       held.push(slot);
       slotsAwaitingStop.set(agentRunId, held);
     });
+  }
+
+  /** Frees a session slot; a release that throws is logged, never left to reject unhandled. */
+  function freeSlot(slot: SessionSlot): void {
+    try {
+      slot.release();
+    } catch (error) {
+      logger.log('warn', 'session slot release failed', { key: slot.key, ...errorFields(error) });
+    }
   }
 
   function launchOn(
@@ -3707,6 +3957,40 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   }
 
   /**
+   * ADR-0044 §5: the host side of a standing lead's tools. The run's lead is the engine agent the
+   * turn borrows (`startLeadTurn`); a ticket tool goes through today's `leadTool` for it.
+   */
+  let leadToolBridgeMade: LeadToolBridge | undefined;
+  const leadToolBridge = (): LeadToolBridge | undefined => {
+    const tools = deps.leadTurnTools;
+    if (tools === undefined) return undefined;
+    return (leadToolBridgeMade ??= createLeadToolBridge({
+      repos: tools.repos,
+      projectExists: (projectId) => deps.repos.projects.getById(projectId) !== undefined,
+      runOf: (runId) => {
+        const live = runs.get(runId);
+        const leadId = live?.state.agents.find((a) => a.kind === 'lead')?.id;
+        if (live === undefined || leadId === undefined) return undefined;
+        return {
+          projectId: live.state.run.projectId,
+          ticketId: live.state.run.ticketId ?? null,
+          leadAgentRunId: leadId,
+        };
+      },
+      callTicketTool: (runId, leadAgentRunId, name, input) => {
+        const live = runs.get(runId);
+        if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
+        return leadTool(live, leadAgentRunId, name, input);
+      },
+      onYielded: (turnId, generation) => tools.onYielded(turnId, generation),
+      count: (name, by = 1) => {
+        counters.diagnostics[name] = (counters.diagnostics[name] ?? 0) + by;
+      },
+      logger,
+    }));
+  };
+
+  /**
    * ADR-0033 §5: the latest review agent findings stored for a change (its round's row and the
    * findings comment, ADR-0021 §6), for the lead; null when none are stored. Sent, never logged.
    */
@@ -4065,7 +4349,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           live.handles.size > 0 ||
           live.starting.size > 0 ||
           live.followUp !== undefined ||
-          live.merges.size > 0;
+          live.merges.size > 0 ||
+          leadTurnRuns.has(run.id);
         if (working) active.set(run.id, run.status);
       }
       for (const op of store.loopRepos.conflictResolutions.listActive()) {
@@ -4216,6 +4501,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         if (stored === undefined || stored.role !== 'owner') {
           throw new HttpError(500, 'internal_error', 'The message was not stored');
         }
+        deps.standingLead?.ownerMessage(live.state.run, stored.id);
         return toChatMessageDto(stored, true);
       }
       applyOrThrow(live, (s, c) => ownerChat(s, input.text, c));
@@ -4224,6 +4510,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (stored === undefined || stored.role !== 'owner') {
         throw new HttpError(500, 'internal_error', 'The message was not stored');
       }
+      deps.standingLead?.ownerMessage(live.state.run, stored.id);
       return toChatMessageDto(stored);
     },
 
@@ -4420,7 +4707,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       );
       if (!result.ok) throw refusalError(result.refusal);
       const inTransaction = input.inTransaction;
-      commit(null, result.state, result.effects, inTransaction && (() => inTransaction(runId)));
+      // ADR-0044 §6: decided once, here; the run keeps its mode for good (a trigger holds it).
+      const standing = deps.standingLead?.serves(input.projectId) === true;
+      commit(
+        null,
+        result.state,
+        result.effects,
+        inTransaction === undefined && !standing
+          ? undefined
+          : () => {
+              inTransaction?.(runId);
+              if (standing) store.repos.runs.setLeadMode(runId, 'standing');
+            },
+      );
       const live = newLive(result.state);
       runs.set(runId, live);
       startCodeMap(live);
@@ -4583,6 +4882,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     isManagedPath(cwd) {
       return worktreesDirs.some((dir) => isPathInside(dir, cwd));
     },
+
+    startLeadTurn,
 
     sweep,
 

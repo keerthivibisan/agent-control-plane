@@ -225,6 +225,34 @@ SDK, which uses your own Claude Code login (or API key) on this computer. Runs u
 count toward your Claude usage or Anthropic API billing. Sign in to Claude Code before your first
 run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
 
+## Optional: a project lead
+
+A project that runs in a VM can have **one lead for all its tickets**, instead of a new lead for
+each run. It is off by default, and nothing changes for a project until you switch it on.
+
+1. Give the project a VM in its **Settings** (the "Where this project runs" card).
+2. Open the project's **Lead** page and choose **Switch on**. The page does not offer the switch
+   without a VM, or when the project's workflow is not the simple one the lead supports (a
+   planner, helpers and a reviewer), and says why.
+3. Start tickets as usual. A ticket you start now follows the lead; tickets that were already
+   running keep their own lead. The lead works **one ticket at a time**: starting another ticket
+   is refused, with the ticket's key, until the first run is over. Switching the lead off lifts
+   the limit.
+4. The **Lead** page shows what the lead needs and has done:
+   - **Questions for you.** Type an answer and choose **Send answer**; the lead wakes at once.
+   - **What the lead remembers.** At most 8 KiB of short notes. You can edit or delete any note.
+     The lead's notes are the one place the app keeps text the lead wrote; they are never a
+     transcript.
+   - **Turns.** Each time the lead wakes it works one short turn. The list shows its state, why it
+     stopped and the tokens its session used. **Not available** means none were recorded; it never
+     means zero.
+5. **After a restart** no lead session survives. The lead waits until you choose **Continue** on
+   the Lead page. The same button puts back updates that failed three times.
+
+The lead works inside the VM, in a read-only checkout; it never creates or switches branches,
+commits, pushes or publishes. Only you merge or publish (see [docs/security.md](docs/security.md)).
+The lead is tested with fake agents only; there has been no real run yet.
+
 ## Stopping and upgrading
 
 - **Stop:** Ctrl+C in the terminal running `pnpm dev` or the server. Running agents are stopped with

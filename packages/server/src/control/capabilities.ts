@@ -66,7 +66,10 @@ export function capabilityRefusal(
       code: 'profile-tools',
     };
   }
-  if (spec.leadTools !== undefined && !capabilities.leadTools) {
+  if (
+    (spec.leadTools !== undefined || spec.standingLeadTools !== undefined) &&
+    !capabilities.leadTools
+  ) {
     return {
       failure: 'provider-unavailable',
       line: `${name} cannot give this agent the control-plane tools its role needs.`,

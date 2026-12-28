@@ -1,5 +1,17 @@
-import { LEAD_TOOL_NAMES, LeadToolInputs } from '@acp/core';
-import type { LeadToolHandler, LeadToolName } from '@acp/core';
+import {
+  LEAD_TOOL_NAMES,
+  LeadToolInputs,
+  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
+  STANDING_LEAD_TOOL_NAMES,
+  STANDING_RUN_ID_NOTE,
+  StandingLeadToolInputs,
+} from '@acp/core';
+import type {
+  LeadToolHandler,
+  LeadToolName,
+  StandingLeadToolHandler,
+  StandingLeadToolName,
+} from '@acp/core';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type {
   McpSdkServerConfigWithInstance,
@@ -272,6 +284,41 @@ export function createLeadToolServer(
     name: LEAD_MCP_SERVER_NAME,
     version: '1.0.0',
     tools: leadToolDefinitions(handler, names),
+    alwaysLoad: true,
+  });
+}
+
+/**
+ * ADR-0044 §5: the standing lead's tools. Each ticket tool is the lead's own with a `runId`
+ * field (the description of the lead's tool, plus the note about the run); `ask_owner` and
+ * `yield_lead` are its own. The host checks every call against the turn before any handler runs.
+ */
+export function standingLeadToolDefinitions(handler: StandingLeadToolHandler): LeadToolDefinitions {
+  const run = (name: StandingLeadToolName) => async (args: unknown) => {
+    try {
+      return text(await handler(name, args));
+    } catch (error) {
+      const detail = error instanceof Error ? cleanFreeText(error.message, 300) : null;
+      return text(detail === null ? `${REFUSED}.` : `${REFUSED}: ${detail}`, true);
+    }
+  };
+  return STANDING_LEAD_TOOL_NAMES.map((name) => {
+    const description =
+      name === 'ask_owner' || name === 'yield_lead'
+        ? STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name]
+        : `${DESCRIPTIONS[name]} ${STANDING_RUN_ID_NOTE}`;
+    return tool(name, description, StandingLeadToolInputs[name].shape, run(name));
+  });
+}
+
+/** The in-process MCP server (`mcpServers.acp`) of a standing lead's turn. */
+export function createStandingLeadToolServer(
+  handler: StandingLeadToolHandler,
+): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({
+    name: LEAD_MCP_SERVER_NAME,
+    version: '1.0.0',
+    tools: standingLeadToolDefinitions(handler),
     alwaysLoad: true,
   });
 }
