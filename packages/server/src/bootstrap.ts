@@ -13,6 +13,7 @@ import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } f
 import {
   createQueries,
   createCodeMapRepositories,
+  createOrchestrationRepositories,
   createProjectLeadRepositories,
   createRepositories,
   createHarnessRepositories,
@@ -65,6 +66,8 @@ import { createPolicyEnforcer } from './vm/policy-enforcer.js';
 import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
+import { createStandingLead } from './lead/standing-lead.js';
+import { createLeadWakeLoop } from './lead/wake-loop.js';
 import { createSessionScheduler } from './control/session-scheduler.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -115,6 +118,13 @@ export interface StartOptions {
    * reaches GitHub. Default: the real `gh` on the PATH, run only on the owner's request.
    */
   codeHost?: { cli?: CliRunner; ghCommand?: string };
+  /**
+   * ADR-0044 §8 step 4: the dispatch switch of the standing project lead. A server-internal flag,
+   * off by default, and not an environment variable, a setting or an owner action: only code that
+   * composes the server can turn it on (step 6 does, for owners). Off, no lead event is recorded,
+   * no lead turn starts and every run keeps its own lead, exactly as before.
+   */
+  leadDispatch?: boolean;
 }
 
 export interface RunningServer {
@@ -367,6 +377,19 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // ADR-0044 §8 step 3: every managed session of the machine, a run's agents and the assistant's
   // chats, takes a slot here. One slot is held back while any project has its lead on.
   const projectLeadRepos = createProjectLeadRepositories(db, { now });
+  const leadDispatch = options.leadDispatch === true;
+  const orchestrationRepos = createOrchestrationRepositories(db);
+  // The wake loop is made below (it needs the control service); events poke it through this.
+  const wakeLead = { current: (): Promise<void> => Promise.resolve() };
+  const standingLead = leadDispatch
+    ? createStandingLead({
+        repos: projectLeadRepos,
+        modeOf: (runId) => orchestrationRepos.runs.getLeadMode(runId),
+        dispatch: () => leadDispatch,
+        onRecorded: () => void wakeLead.current(),
+        logger,
+      })
+    : undefined;
   const sessions = createSessionScheduler({
     leadOn: () => projectLeadRepos.leads.anyEnabled(),
     cap: config.maxSessions,
@@ -375,6 +398,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const controlService = createControlService({
     db,
     sessions,
+    ...(standingLead !== undefined && { standingLead }),
+    // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
+    isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,
@@ -404,6 +430,25 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...options.control,
   });
   controlRef.current = controlService;
+  // ADR-0044 §8 step 4: the wake loop, only behind the dispatch switch. After a restart no turn
+  // survives: active ones become interrupted and their lead waits for Continue (§6).
+  const leadWake = leadDispatch
+    ? createLeadWakeLoop({
+        repos: projectLeadRepos,
+        sessions,
+        launcher: { start: (input) => controlService.startLeadTurn(input) },
+        dispatch: () => leadDispatch,
+        logger,
+      })
+    : undefined;
+  if (leadWake !== undefined) {
+    wakeLead.current = () => leadWake.wake();
+    leadWake.recover();
+    // A lead that was not interrupted may have events queued before the stop: look once.
+    leadWake.wake().catch((error: unknown) => {
+      logger.log('error', 'lead wake failed', errorFields(error));
+    });
+  }
   logger.log('info', 'managed agents', { enabled: controlService.enabled });
   const requestPoll = () => {
     void scheduler.pollNow();
@@ -534,7 +579,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       : createProjectLeadStore({
           repos: projectLeadRepos,
           // The reserved slot appears or goes with the switch.
-          onSwitch: () => sessions.poke(),
+          onSwitch: () => {
+            sessions.poke();
+            void leadWake?.wake();
+          },
           vm: workspaceRepos.projectVm,
           projects: repos.projects,
           workflowOf: (projectId) => workflow.effective(projectId),
@@ -639,7 +687,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     // A removed project's lead no longer holds a slot back.
     remove: async (projectId) => {
       try {
-        return await removal.remove(projectId);
+        const result = await removal.remove(projectId);
+        // The project's lead rows went with it; nothing of its turn stays in memory.
+        leadWake?.forgetProject(projectId);
+        return result;
       } finally {
         sessions.poke();
       }
@@ -750,6 +801,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       // ADR-0043: a chat's agent in its VM is stopped before the app is gone.
       await assistant.idle();
       await checks.close();
+      // ADR-0044: lead sessions stop without a database write; a restart recovers their turns.
+      await leadWake?.close();
       await controlService.close();
       db.close();
     },

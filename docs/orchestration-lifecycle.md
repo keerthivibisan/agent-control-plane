@@ -238,8 +238,20 @@ like a start that never finished. A planner, researcher, helper, tester or revie
 child: it starts at once and is counted, but not limited (the count is not shown anywhere yet), so a tree of agents that wait for each
 other can never be stranded by the cap. A slot frees when the root has really ended: its stream is
 over and, in a VM, its stop is confirmed. While a project has its standing lead on, one slot is
-held back for the lead's own turns; no lead turn exists yet. The engine's own limits (three live
-helpers) are unchanged.
+held back for the lead's own turns (a turn takes it only behind the dispatch flag, §0.6). The
+engine's own limits (three live helpers) are unchanged.
+
+## 0.6 The standing lead's turns (ADR-0044 §8 step 4) [implemented behind a flag, off]
+
+Behind `leadDispatch`, a server-internal flag that nothing an owner does can set, a run made for a
+project whose standing lead is on is a **standing** run (`orchestration_runs.lead_mode`, written
+once): it starts no lead session of its own. Its milestones become lead events (run started,
+helper finished, review result, check result, question answered, owner's message, run ended; ids
+and keys only). A wake loop claims one run's batch, takes the reserved slot and starts a fresh,
+read-only session in the project's VM for the **turn**. Until `yield_lead` exists (step 5), every
+end of a turn is an interrupt: its events go back to the queue and the third try blocks them. A
+restart makes running turns `interrupted` and the lead waits for Continue. With the flag off, none
+of this runs and a run starts exactly as in §0.5.
 
 ## 1. Principles
 

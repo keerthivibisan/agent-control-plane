@@ -160,7 +160,9 @@ step 4.
       duplicate events, rollback, concurrent claims, restart and project removal.
    3. One scheduler for all managed session launches, with the cap on roots and a reserved
       slot for the lead (§9). **Implemented**; the lead still starts nothing.
-   4. Engine support for a yielded lead and for waking it, behind the opt-in.
+   4. Engine support for a yielded lead and for waking it, behind the opt-in. **Implemented
+      behind a server-internal dispatch flag that nothing an owner does can set** (see "Step 4"
+      below); no owner action starts a lead turn until step 6 turns the flag on.
    5. The lead's tool bridge: the run-scoped envelope, durable questions and note updates.
    6. The board and UI opt-in: queued Start, pause and continue, the notes and questions view.
 
@@ -214,6 +216,52 @@ step 4.
    - **Not a guarantee against a hostile guest.** The scheduler counts the sessions ACP starts; see
      Consequences.
 
+### Step 4: the engine side, behind a flag (implemented)
+
+- **The dispatch switch.** `leadDispatch` is an option of `startServer`, off by default. It is not
+  an environment variable, a setting or an API field, so no owner action can set it. Every path
+  below runs only when it is on **and** the project's lead is on. Off, no lead event is recorded,
+  no lead turn starts, no run changes mode, and the code paths are the ones of before (the existing
+  suites pass unchanged).
+- **The run's mode.** A ticket run created while the flag is on and the project's lead is on is a
+  **standing** run: migration 0024 adds `orchestration_runs.lead_mode` (`run` or `standing`; NULL
+  for every run before it, which is never read as standing), written once in the run's creating
+  transaction, and a database trigger refuses any later change. A standing run does not start a
+  lead session of its own: its lead's `start-agent` is skipped and counted
+  (`lead-served-by-standing-lead`), and the lead's turns serve it. The control service reads the
+  stored mode itself, with the flag on or off, so a server started with the flag off still gives a
+  stored standing run no lead of its own. A run made earlier, or while the
+  lead was off, keeps its own lead whatever is switched later (§6); a standing run whose lead is
+  switched off waits and hears nothing new until the lead is switched on again.
+- **Events, in one place.** `lead/standing-lead.ts` turns an engine transition into lead events:
+  `milestonesOf(prev, next)` is pure, the control service calls it once, after a transition is
+  committed, and a handler for the owner's chat message calls it for the owner's message. It
+  records, with idempotent source keys: the run started (`run_started`), a helper's turn finished
+  (`specialist_finished`), a review result (`review_failed` for a rework verdict, else
+  `handover_milestone`), a check result (`checks_failed`, else `handover_milestone`), a question
+  answered and the owner's message (`owner_reply`) and the run's end (`handover_milestone`). A
+  failure to record is logged and never reaches the engine. Events hold ids, a kind and a key.
+- **Waking.** `lead/wake-loop.ts` has no timer of its own that decides anything. It runs when it
+  is poked: after an event is recorded, when a turn ends and when the lead is switched on or off.
+  For each lead that is on and has no turn it claims a batch of the oldest queued event's run with
+  the repository's claim (§3), takes a slot of the `standing-lead` class (the reserved slot, §9)
+  and asks the control service for a session (`startLeadTurn`). The session is fresh and
+  read-only, runs in the project's VM (never on the host: a project without one is refused) in a
+  read checkout, borrows the run's lead identity for its VM hold, and takes the lead node's model
+  and effort. It sees a brief built from the stored notes and the claimed events' kinds and keys
+  (`lead/turn-brief.ts`), never a transcript. Its events never reach the run's engine; only usage
+  is recorded, and nothing it says is kept.
+- **The end of a turn.** Until step 5 there is no `yield_lead`, so every end of a session is an
+  **interrupt** (§3): an exit, an error, a refused launch, the 5-minute limit. The events go back
+  to the queue and the third try blocks them. A quiet exit is never read as success. A call that
+  names a turn with the wrong generation, or one that already ended, changes nothing. When the
+  app closes, sessions are stopped and nothing is written; the next start turns each running turn
+  into `interrupted` and the lead waits for Continue (§6; the owner's button is step 6, and the
+  repository's `continueLead` is all there is now).
+- **Gaps left to later steps.** No control tools reach a turn (step 5), so a turn can only look;
+  a turn's output-token budget (§6) is not enforced yet and only the time limit bounds it; the
+  board does not show the dispatch (step 6).
+
 ## Alternatives considered
 
 - **One long-lived lead process per project.** Rejected: it holds a session slot and a VM for idle
@@ -238,6 +286,7 @@ step 4.
   answers above. docs/security.md and docs/domain-model.md say so, with the caps. Nothing else
   about conversation content changes: the owner and lead chat (ADR-0015), plans and comments keep
   their own rules.
+- Migration 0024 adds `orchestration_runs.lead_mode` (step 4).
 - Migration 0023 adds six tables. Migrations 0019 to 0022 are used on other branches (vm-policy
   and vm-ui); the runner allows the gap. Core gains contracts in `workspace/project-lead.ts` and `api/project-lead.ts`;
   both are shared contracts and change only in their own pull request.
