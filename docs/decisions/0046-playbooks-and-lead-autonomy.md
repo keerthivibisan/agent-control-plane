@@ -1,6 +1,9 @@
 # ADR-0046: Playbooks and lead autonomy
 
 - **Status:** accepted (project owner, in chat, 2026-12-28)
+- **Amended 2026-12-28 after review:** the floor (§4.4), the owner's own choice (§2.1, §7.1), the
+  graph snapshot and restart (§2.3, §7.5), the rollback (§11), the standing lead's tools (§12) and
+  the tool refusals (§6). No code exists yet, so nothing implemented changed.
 - **Date:** 2026-12-28
 - **Deciders:** project owner (approved the programme in chat, 2026-12-28: "go ahead and make all
   these changes and prepare release with all these changes"); implementing agent (draft)
@@ -42,7 +45,8 @@ stay rules of the engine whatever the lead decides.
 1. A **playbook** is a named workflow: one version 3 graph (ADR-0037) with a name (1 to 40
    characters, unique in the project without regard to case), a description (at most 300
    characters, owner text), the **ticket types** it serves, and a flag `selectableByLead`
-   (default true). A project has at most 12 playbooks.
+   (**default false**: the lead may choose only playbooks the owner marked). A project has at most
+   12 playbooks.
 2. A project has **exactly one default playbook**. A ticket type maps to **at most one** playbook;
    a type with no mapping uses the default. A playbook may map to no type: then only the owner
    (at Start) or the lead (§6) can pick it.
@@ -60,7 +64,8 @@ stay rules of the engine whatever the lead decides.
 ### 2. A run uses one playbook, recorded on the run
 
 1. At Start the server picks the playbook: the owner's choice if the Start request names one
-   (`playbookId`), else the one mapped to the ticket's type, else the default. It applies
+   (`playbookId`; the run's `playbook_source` is then `owner`, and **no hold opens and the lead
+   cannot replace it**, §7.1), else the one mapped to the ticket's type, else the default. It applies
    `specialiseForTicket` (ADR-0039) to that graph, validates and compiles it, and snapshots it on
    the run, exactly as today.
 2. The run stores `playbook_id`, a snapshot of `playbook_name`, the autonomy mode it started under
@@ -69,8 +74,11 @@ stay rules of the engine whatever the lead decides.
 3. A run's graph can change after the snapshot in **two ways only**, both recorded as decisions
    (§9): the lead's choice during the hold (§7), and **shrinking** by `skip_block` (§6). A
    decision never adds a block after the hold, never edits an arrow, and never raises a limit.
-4. A restart does not change a run's playbook or graph; the run is recovered as today
-   (ADR-0013 §7).
+   Each change **replaces the run's stored graph snapshot** (the same snapshot a run keeps today)
+   in the same transaction as its decision row. `run_decisions` is the record for the owner; it is
+   **never replayed**, so a playbook the owner edits later cannot change a run.
+4. A restart does not change a run's playbook or graph: the run is recovered as today
+   (ADR-0013 §7) from its stored snapshot.
 
 ### 3. Lead autonomy, per project
 
@@ -102,11 +110,22 @@ stay rules of the engine whatever the lead decides.
    are not agents the lead can leave out, and they carry the owner's checks and routing.
 3. A **required** block is never skipped, whatever the autonomy mode, the lead or the ticket
    text say. A skip that would remove a required block as a side effect (§6.2) is refused.
-4. **The floor.** A lead's choice of another playbook for a ticket (§6.1) is refused unless every
-   _required role_ of the playbook mapped to the ticket's type also appears as a required block in
-   the chosen one. Roles are derived roles (`deriveRoles`), not ids. A lead can therefore pick a
-   bigger flow, never a weaker one (§15.1). The owner's own choice at Start is not bound by the
-   floor.
+4. **The floor.** A lead's choice of another playbook for a ticket (§6.1) is allowed only if (a) the
+   owner marked the chosen playbook `selectableByLead` (default false), and (b) it is **no weaker
+   than the floor playbook**. The floor playbook is the playbook mapped to the ticket's type **at
+   Start** (the default playbook for an untyped ticket). It is fixed for the run: `classify_ticket`
+   (§6.4) never changes it. The chosen playbook is no weaker when it keeps:
+   - every **required role** of the floor playbook, as a required block (derived roles, not ids);
+   - every **Checks block** of the floor playbook: the same command set at the same placement
+     level (change, final);
+   - the **Author block**, if the floor playbook has one;
+   - every **gate** (Plan approval, ticket merge, owner merge, Done) the floor playbook has;
+   - **approval modes no looser**, compared role by role: for each role of the floor playbook,
+     the chosen playbook's block of that role is as strict or stricter (ADR-0021, ADR-0022 order:
+     ask-first stricter than approve-edits stricter than Full auto).
+
+   A lead can therefore pick a bigger or equal flow, never a weaker one (§15.1). The owner's own
+   choice at Start is not bound by the floor and opens no hold (§2.1).
 
 ### 5. Invariants the lead can never change
 
@@ -145,25 +164,38 @@ characters, text for the owner.
 
 1. **`choose_playbook({ playbook, reason })`** (Open also takes `addBlocks`, §8). Only during the
    hold (§7), so only for a **standing lead**. `playbook` is the name or id of one of the project's
-   playbooks with `selectableByLead`. Refused if it is unknown, not selectable, fails the floor
-   (§4.4), no longer fits the run (the hold is closed), or its graph does not compile for the
-   ticket's type. Choosing the playbook that is already mapped confirms it and closes the hold. A
+   playbooks with `selectableByLead`. Refused if it is unknown, not selectable, fails any part of
+   the floor (§4.4: a required role, a Checks block, the Author block, a gate, a looser approval
+   mode), no longer fits the run (the hold is closed, or the run's `playbook_source` is `owner`),
+   or its graph does not compile for the ticket's type. Choosing the playbook that is already mapped confirms it and closes the hold. A
    per-ticket lead does not exist when this choice is made (its run starts the planner first), so
    it is not offered the tool; its playbook is the mapped one.
 2. **`skip_block({ block, reason })`.** `block` is a node id from `view_workflow`. Refused when:
-   the block is required, is not an Agent block, has started or finished, is unknown, or removing
-   it (with the dependents `skipBlocks` removes, the generalised form of `specialiseForTicket`) would
-   remove a required block or leave a graph that does not validate and compile. The run's graph
-   becomes the shrunk graph; the skipped blocks stay in the run's record, shown as skipped.
+   the block is required, is not an Agent block, has started or finished, is unknown, or its
+   **cascade** is not clean. `skipBlocks` (the generalised `specialiseForTicket`) removes what
+   depends on the block: arrows, blocks left with no role or input, an orphaned change-level
+   Checks block, and a redrawn plan path when the planner goes. The skip is refused if the cascade
+   removes a required block or **any Checks block**, changes **a gate's arrows**, or leaves a graph
+   that does not validate and compile. **In a standing run `skip_block` also refuses the planner**:
+   the plan comes from it or from the lead's own `submit_plan` (§12.1), and a skip must not leave
+   the run with no plan path. The run's graph snapshot becomes the shrunk graph (§2.3); the skipped
+   blocks stay in the run's record, shown as skipped.
 3. **`repeat_loop({ loop, reason })`.** `loop` is the id of a `rework` arrow or a `when` arrow of
-   the run's graph (as `view_workflow` lists them). It asks for one more round of that loop: the
-   fix turn of its target, or the change's rework, with the lead's `reason` quoted as data in the
-   agent's brief. Refused when the rounds used are already `min(the arrow's maxRounds, the run's
+   the run's graph (as `view_workflow` lists them). It asks for one more round of that loop, with
+   the lead's `reason` quoted as data in the agent's brief:
+   - on a **`when` arrow** (ADR-0038) only **after a recorded failure on that route**: the fix turn
+     of its target starts with **the last failure context** of that route. With no recorded failure
+     the call is refused;
+   - on a **`rework` arrow** it is the same round as `request_rework` and **shares its round
+     count**: one more rework round of the change, never a second counter.
+
+   Refused when the rounds used are already `min(the arrow's maxRounds, the run's
 maxReworkRounds)`, when the loop's source has not run, or when the run is not active. The cap is
    the owner's: this tool never raises it.
+
 4. **`classify_ticket({ ticket, type, reason })`** is a later step (F). Only for a ticket whose
    type the owner left to the lead, only during the hold, only a standing lead. The owner confirms
-   or changes it (§Steps, F).
+   or changes it (§Steps, F). It never changes the run's floor playbook (§4.4).
 
 The tools are defined once, in `@acp/core`, with their Zod input shapes. The Claude Code adapter
 (MCP lead tools) and the Codex adapter (`codex app-server` dynamic tools) expose the same
@@ -171,8 +203,9 @@ names and schemas from that definition, so a Codex lead has them exactly as a Cl
 
 ### 7. The hold: the lead's decision before anything starts
 
-1. When autonomy is `guided` or `open`, the run is for the standing lead and the standing lead
-   serves it, the run is created with an open **hold**. A hold is a flag on the run state, not a
+1. When autonomy is `guided` or `open`, the run is for the standing lead, the standing lead
+   serves it, and the owner did not name a playbook at Start (`playbook_source` is not `owner`),
+   the run is created with an open **hold**. A hold is a flag on the run state, not a
    new run status: the status stays as today.
 2. While the hold is open the engine starts **no agent of the run**. The run page says "Waiting for
    the project lead to choose how to process this ticket", with the playbook that applies if the
@@ -187,10 +220,15 @@ names and schemas from that definition, so a Codex lead has them exactly as a Cl
    created with, and the decision records who or what closed the hold (`owner`, `lead-off`,
    `timeout`).
 5. A turn that is interrupted leaves the hold open; its events return to the queue as in
-   ADR-0044 §3, and the hold limit bounds the wait. After a restart no hold is open: the run is
-   recovered as any interrupted run is.
-6. A project in `strict`, a per-ticket lead and a project whose lead is off have **no hold**: the
-   run starts at once, as today.
+   ADR-0044 §3, and the hold limit bounds the wait. **A choice the lead already made is in the
+   run's snapshot (§2.3) and stands after a restart.** After a restart no hold is open: a held
+   run is recovered as any run that has not started agents is (it needs the owner's Continue, which
+   starts the playbook in the snapshot, the lead's choice if it was accepted, else the one the run
+   was created with).
+6. **The hold's time does not count toward `runTimeoutMs`**: the run's clock starts when the hold
+   closes.
+7. A project in `strict`, a per-ticket lead, a project whose lead is off, and a run whose
+   playbook the owner named at Start have **no hold**: the run starts at once, as today.
 
 ### 8. Open mode
 
@@ -203,7 +241,9 @@ In `open`, `choose_playbook` also takes `addBlocks`: up to 4 ids of Agent blocks
    helper by an `implement` arrow from the lead and a `review` arrow to the chosen playbook's
    change reviewer; a tester by a `test` arrow from the ticket merge; a final reviewer by a
    `flow` arrow in the final chain. An added block keeps its own provider, model, effort,
-   description, approval mode and requirement from the playbook it came from.
+   description and requirement from the playbook it came from. Its **approval mode is the
+   stricter of its own and the base playbook's mode for its role** (§5.7), so an added block never
+   makes the run looser.
 3. The result is validated and compiled like any graph. A result that does not pass is refused
    with the validator's issues, and the lead may try again within the hold.
 4. Every required block of the base playbook stays. The helper count, depth and budgets of §5
@@ -222,7 +262,9 @@ In `open`, `choose_playbook` also takes `addBlocks`: up to 4 ids of Agent blocks
 3. **Plan approval** shows the playbook, who chose it and why, the skipped blocks with their
    reasons, and the autonomy mode the run started under, next to the plan. The owner approves the
    plan and the way it will run in one decision. In Full auto the plan approves itself as today;
-   the decisions are still recorded and shown after.
+   the decisions are still recorded and shown after. This covers what the standing lead decided in
+   the hold. **A per-ticket lead starts after plan approval, so its skips come later: they are shown
+   on the run page and in the ticket's Conversation after the approval, not in the approval view.**
 4. **The ticket's Conversation** gets one `system` comment line per decision (kind `system`
    exists), such as "The lead chose the Bug fix playbook." The reason stays on the run page and in
    the plan approval view.
@@ -239,8 +281,10 @@ In `strict` a run is the run of 0.5.0:
 1. No hold, none of the four tools is offered (`managedToolNames` and the tool bridge omit them),
    no `required` rule is read, no `skipBlocks`.
 2. The run's graph is the graph the project had. For an existing project that is its one workflow
-   as the default playbook (§11), with no mappings, so every ticket type resolves to it. The
-   snapshot is value-equal to the one the 0.5.0 code builds.
+   as the default playbook (§11), with no mappings, so every ticket type resolves to it. A project
+   whose stored graph is version 1, or that has none, has no materialised playbook yet and keeps
+   computing its graph at each Start from the project's current approval mode, as 0.5.0 does (§11.2).
+   The snapshot is value-equal to the one the 0.5.0 code builds.
 3. Differences are additive records only: `playbook_id`, `playbook_name`, `lead_autonomy`, and a
    `playbook` decision row on the run page. Nothing changes the engine's moves.
 4. Tests (step D) run every golden trace and graph-correctness test of 0.5.0 through the
@@ -250,17 +294,35 @@ In `strict` a run is the run of 0.5.0:
 ### 11. Migration of an existing project
 
 1. A new migration creates the playbook tables. It does not touch `project_workflow`.
-2. **Materialisation**, after migrations at start-up and again on a project's first read: for each
-   project without a default playbook, in one transaction and idempotently, create the playbook
-   "Default workflow" from `effectiveWorkflow(stored, projectMode)` (a stored version 3 graph as it
-   is, version 2 migrated, version 1 migrated with the project's approval mode, no row: the default
-   workflow). Lossless, with no mapping and no requirement set. Doing it in code and not in SQL
-   keeps one migration path (ADR-0037 §6).
-3. After materialisation the default playbook is the project's workflow. The routes
-   `GET` and `PUT /api/projects/:id/workflow-graph` stay for one release and read and write the
-   default playbook. `project_workflow` is not written again, so a restore of the pre-upgrade backup
-   (START.md) goes back to the 0.5.0 behaviour with nothing lost.
-4. `leadAutonomy` is `strict` for every project row that exists at the migration (the column
+2. **Materialisation** applies only to a project with a **stored version 2 or version 3** graph:
+   after migrations at start-up and again on a project's first read, in one transaction and
+   idempotently, it creates the playbook "Default workflow" from that graph (version 2 migrated to
+   version 3 in code, ADR-0037 §6). Lossless, with no mapping and no requirement set. A project
+   with a **stored version 1 graph, or no stored graph**, is **not** materialised: its node approval
+   modes depend on the project's approval mode, which the owner can change in Setup, and 0.5.0 builds
+   its graph again at each Start with the current mode. It keeps doing so (Strict stays exact,
+   §10) until the **owner first saves a playbook** (on the Workflow page, in the wizard, or by
+   `PUT` on a workflow route). That first save writes the default playbook from the graph computed
+   at that moment, with the project's mode at that moment, and from then on the playbook is the
+   graph.
+3. **Routes.** The three workflow routes keep working for one release and never write
+   `project_workflow` again:
+   - `GET` and `PUT /api/projects/:id/workflow-graph` read and write the default playbook (before
+     the first playbook exists, `GET` returns the computed graph as today, and `PUT` is the first
+     save of item 2);
+   - `GET` and `PUT /api/projects/:id/workflow` (the version 1 shape, `routes/workflow.ts`) convert
+     as today (`migrateWorkflowV1ToV3` with the project's mode) and `PUT` saves the converted graph
+     as the default playbook, as the first save of item 2;
+   - `POST /api/projects/:id/workflow-graph/validate` writes nothing and is unchanged.
+
+   The `project_workflow` rows are **left untouched** in 0.6.0 (not written, not deleted) and
+   **dropped by a later ADR**, after the proxy routes go.
+
+4. **Rollback.** There is no downgrade in place: the migration runner refuses a database with an
+   applied migration it does not know (`migration_unknown_applied`), so 0.5.0 does not open a
+   0.6.0 database. To go back, restore the pre-upgrade backup (START.md). **Work done after the
+   upgrade is lost**: playbooks, mappings, runs, decisions, tickets and comments.
+5. `leadAutonomy` is `strict` for every project row that exists at the migration (the column
    default), as §3.2 says. "Runs for" filters inside the graph are carried over unchanged.
 
 ### 12. The standing lead supports any playbook (ADR-0044 §7 amended)
@@ -268,7 +330,13 @@ In `strict` a run is the run of 0.5.0:
 1. `projectLeadFlowIssues` shrinks to what cannot work: no lead block, an Agent block without one
    role (`agent-without-role`, `agent-mixed-roles`), and a graph the validator refuses. Research
    blocks, several helper blocks, final reviewers, testers, the Author block, When arrows and
-   several planners are supported.
+   several planners are supported. To make that true the standing lead's tool set gains two
+   **run-scoped** tools in step B, each taking `runId` like the other ticket tools: **`submit_plan`**
+   (a graph with no planner, or with its planner left out, has the lead write the plan) and
+   **`reroute_fix`** (a When arrow whose target is the lead, "Lead decides", and a fix the lead
+   moves). Both go to the engine's existing handlers, which check the role and the run state as for
+   a per-ticket lead. The review loop's `ask_owner` stays out: in a standing turn `ask_owner` is the
+   durable question of ADR-0044 §5.
 2. Each fact these blocks add reaches the lead as an existing event kind with its own source key,
    so no new event kind and no migration is needed (`kind` is validated in Zod, not by a database
    check): research finished and fix finished as `specialist_finished`, a failed test run as
@@ -303,12 +371,15 @@ the owner has moved flows to playbooks.
 ### 15. Security
 
 1. **A lead choosing a weaker playbook.** Only among the owner's playbooks marked
-   `selectableByLead`, and only when the floor (§4.4) holds: it cannot drop a role the mapped
-   playbook requires, in particular the change reviewer. Required blocks are never skipped.
-   Checks blocks are never skipped. The merge and publish rules (§5.2) do not depend on the
-   playbook. Every choice is a recorded decision the owner sees, and the plan approval shows it
-   before the plan is approved (in Full auto, after). An owner who wants no choice sets `strict`,
-   or clears `selectableByLead` on a playbook.
+   `selectableByLead` (default false), and only when the floor (§4.4) holds in full: it cannot
+   drop a required role (in particular the change reviewer), a Checks block, the Author block or a
+   gate, and it cannot loosen an approval mode. Required blocks are never skipped. Checks blocks
+   are never skipped, and a skip whose cascade would remove one is refused. The merge and publish
+   rules (§5.2) do not depend on the playbook. Every choice is a recorded decision the owner sees.
+   What the standing lead decides in the hold is shown in the plan approval before the plan is
+   approved (in Full auto, after); a per-ticket lead's skips are shown on the run page after the
+   approval (§9.3). The owner's own choice at Start is never overridden (§2.1). An owner who wants
+   no choice sets `strict`, or leaves `selectableByLead` off.
 2. **Prompt injection in a ticket.** A ticket's title and description reach the lead quoted as
    data (ADR-0044 step 6). Whatever they say, the lead can only call the four tools, and the engine
    judges each call by the rules above, not by the text that prompted it: unknown or unselectable
@@ -355,15 +426,19 @@ Amendment notes on ADR-0037, ADR-0039 and ADR-0044, and the index.
 
 - **Contracts.** `projectLeadFlowIssues` returns only the true impossibilities. The lead's event
   mapping (`milestonesOf`) covers research, fix and final-review facts (§12.2). The turn brief
-  lists the workflow with the ADR-0040 playbook text.
+  lists the workflow with the ADR-0040 playbook text. `STANDING_LEAD_TICKET_TOOL_NAMES` and
+  `StandingLeadToolInputs` gain run-scoped `submit_plan` and `reroute_fix` (§12.1), offered by the
+  Claude Code and the Codex adapter from the same core definition.
 - **Migration.** None.
 - **API.** `ProjectLeadDto.flowIssues` shrinks. A new `POST /api/projects/:id/lead/template`
   (CSRF) applies a lead-ready template to the project's workflow, after the page's confirmation,
   refused while a run is open (`409 project_busy`).
 - **UI.** The Lead page lists only real issues and has "Use a lead-ready template".
 - **Tests.** One test per newly supported shape (researcher, several helper blocks, final
-  reviewer, Author with a When arrow, two testers) through the wake loop with fake agents; the
-  flow-issues unit tests; the page tests; events keep their source keys.
+  reviewer, Author with a When arrow, two testers) through the wake loop with fake agents; a plan
+  from the standing lead's `submit_plan` in a graph with no planner; a `reroute_fix` of a fix
+  along a When arrow; adapter contract tests that both providers offer the same standing tool
+  names and schemas; the flow-issues unit tests; the page tests; events keep their source keys.
 - **Risks.** Longer runs strain the 5-minute turn limit and the one-ticket rule; a fact mapped to
   an old event kind may read oddly (the brief names the key). The template button replaces a
   workflow: it asks first and is refused while a run is open.
@@ -375,22 +450,24 @@ Amendment notes on ADR-0037, ADR-0039 and ADR-0044, and the index.
   `StartTicketRequest.playbookId`, `RunDto.playbook`.
 - **Migration.** 0026: `project_playbooks` (id, project id with cascade, name, description,
   graph JSON, `selectable_by_lead`, `is_default`, timestamps; unique name per project; one default
-  per project by a partial unique index) and `project_playbook_types` (project id, ticket type,
+  per project by a partial unique index; `selectable_by_lead` defaults to 0) and `project_playbook_types` (project id, ticket type,
   playbook id; **primary key (project id, ticket type)**, so a type has one playbook), plus
   `orchestration_runs.playbook_id`, `playbook_name` and `playbook_source`. No change to
   `project_workflow`.
 - **API.** `GET` and `POST /api/projects/:id/playbooks`, `GET`, `PATCH` and `DELETE
 /api/projects/:id/playbooks/:playbookId`, `PUT /api/projects/:id/playbooks/:playbookId/types`,
   `POST /api/projects/:id/playbooks/:playbookId/default`; `POST /api/tickets/:id/start` takes
-  `playbookId`; the old workflow-graph routes proxy the default playbook.
+  `playbookId`; the three workflow routes proxy the default playbook as §11.3 says.
 - **UI.** The Workflow page becomes a list of playbooks (name, ticket types, default, required
   count) with the canvas for the selected one; Start offers a playbook choice when the project has
   more than one.
 - **Tests.** Repository tests (mapping uniqueness at the database, one default, cascade, name
-  rules); materialisation of v1, v2, v3 and missing rows (lossless, idempotent, concurrent); the
-  differential test of §10.4; route tests with CSRF; page tests.
+  rules); materialisation of stored v2 and v3 graphs (lossless, idempotent, concurrent), and **no**
+  materialisation of v1 and missing rows (a changed project approval mode still changes the next
+  run's graph until the first save); the three routes' proxy behaviour; the differential test of
+  §10.4; route tests with CSRF; page tests.
 - **Risks.** Two sources of truth for a while (`project_workflow` and the default playbook): the
-  proxy and "never written again" keep one. A mapped type with a playbook the type cannot run is
+  proxy and "never written again" keep one. The old rows stay until a later ADR drops them. A mapped type with a playbook the type cannot run is
   caught by the validator on save.
 
 ### D. Required and optional blocks and the autonomy modes (§3 to §10)
@@ -403,20 +480,32 @@ Amendment notes on ADR-0037, ADR-0039 and ADR-0044, and the index.
 - **API.** `PUT /api/projects/:id/setup` takes `leadAutonomy`; `GET /api/runs/:id/decisions`;
   `POST /api/runs/:id/playbook` (the owner closes the hold); the plan approval DTO carries the
   playbook, the decisions and the skipped blocks.
-- **Engine.** Hold and its limit; `choose_playbook`, `skip_block`, `repeat_loop` as engine
-  commands with the refusals of §6; `skipBlocks` on the snapshot; Open's composition (§8). Lead
-  tools on both adapters.
+- **Engine.** Hold and its limit (no hold when `playbook_source` is `owner`; the hold's time does
+  not count toward `runTimeoutMs`); `choose_playbook`, `skip_block`, `repeat_loop` as engine
+  commands with the refusals of §6, writing the run's snapshot and the decision in one transaction;
+  `skipBlocks` on the snapshot (refusing a cascade that removes a Checks block or changes a gate's
+  arrows, and refusing the planner in a standing run); Open's composition (§8, stricter approval
+  mode). Lead tools on both adapters.
 - **UI.** The lead autonomy control (Settings and the Lead page), the requirement switch on a
   block, the run page's decisions and skipped blocks, the plan approval view, the owner's "Start
   with" button.
 - **Tests.** Strict: all 0.5.0 golden traces and the differential test. Guided and Open: each
-  tool's accepts and every refusal (required, started, unknown, floor, cap, hold closed, strict);
+  tool's accepts and every refusal (required, started, unknown, cap, hold closed, strict, owner's
+  Start choice, `repeat_loop` on a `when` arrow with no recorded failure, `repeat_loop` on a
+  `rework` arrow sharing `request_rework`'s count), **one refusal test for each part of the
+  floor** (§4.4: a missing required role; a missing Checks block; a Checks block with another
+  command set or placement level; a missing Author block; a missing gate; a looser approval mode
+  on one role; a playbook not marked `selectableByLead`), the floor staying fixed when
+  `classify_ticket` changes the type, skips whose cascade removes a Checks block or changes a gate,
+  the planner skip refused in a standing run, an Open-mode block taking the stricter approval mode;
   the invariants of §5 one by one (a forged call cannot skip a Checks block, raise a cap, add a
-  non-helper role, or merge); the hold's four ways to close and a restart; Claude and Codex tool
+  non-helper role, or merge); the hold's four ways to close, a restart after an accepted choice
+  (the snapshot stands) and a restart during the hold; Claude and Codex tool
   parity; decisions recorded once and deleted with the run; adversarial cases (ticket text asking
   to skip the reviewer or to switch the mode) added to `docs/testing/adversarial.md`.
-- **Risks.** The engine's graph is no longer fixed after the snapshot, so recompiling a shrunk
-  graph after a restart must give the same program (tested). The hold delays a standing-lead run by
+- **Risks.** The engine's graph is no longer fixed after the snapshot: the shrunk or chosen graph
+  is stored as the run's snapshot, so a restart reads it back and never replays decisions (tested).
+  The hold delays a standing-lead run by
   one turn (bounded by 10 minutes). Open raises the surface: it is off unless the owner picks it,
   and bounded by §8.
 
@@ -444,15 +533,18 @@ Amendment notes on ADR-0037, ADR-0039 and ADR-0044, and the index.
 - **API.** `POST /api/tickets/:id/type/confirm`; the ticket's type edit sets the source to
   `owner`.
 - **Rules.** The tool works only for a ticket whose source is `default`, only in the hold, and
-  only for a standing lead; it sets the type and the source `lead` and records a decision. The run
-  uses the proposed type for its playbook. The owner's later change applies to the next run, and
-  the page says so.
+  only for a standing lead; it sets the type and the source `lead` and records a decision. **The
+  run's floor playbook is fixed at Start** (the playbook mapped to the ticket's type at Start, or
+  the default playbook for an untyped ticket, §4.4), so the proposed type never lowers the floor;
+  it only informs the lead's `choose_playbook`. The owner's later change of the type applies to the
+  next run, and the page says so.
 - **UI.** The New ticket dialog offers "Let the lead decide" when autonomy is not `strict` and the
   lead is on; the ticket page shows "Type proposed by the lead", its reason, Keep and Change.
 - **Tests.** Refusal for an owner-set type, outside the hold, for a per-ticket lead and in `strict`;
   an owner change after the hold leaves the run's playbook alone; adversarial ticket text.
-- **Risks.** A wrong classification picks a wrong playbook: the floor (§4.4) bounds it to a
-  flow that has at least the mapped playbook's required roles, and the owner sees it at plan approval.
+- **Risks.** A wrong classification cannot weaken the run: the floor (§4.4) stays the playbook
+  mapped at Start, so a feature the lead calls a `chore` still has the feature flow's required roles,
+  Checks blocks, gates and approval modes at least, and the owner sees the choice at plan approval.
 
 ### G. Release 0.6.0
 
@@ -469,8 +561,8 @@ upgrade notes, release record. Not part of this ADR's decisions.
   the flexibility the owner asked for ("build the team") inside blocks the owner defined and arrows
   the engine draws.
 - **Autonomy per ticket or per playbook.** More control, more to configure at creation. The owner
-  asked for one setting per project; a playbook can still opt out of the lead's choice with
-  `selectableByLead`, and a block can be `required`.
+  asked for one setting per project; a playbook is choosable by the lead only when the owner marks
+  it `selectableByLead`, and a block can be `required`.
 - **A queue of decisions after the plan.** Choosing the playbook after the plan is approved is
   too late: researchers and planners have run by then. The hold decides before anything starts.
 - **A per-ticket lead choosing a playbook.** That lead does not exist when the choice matters. It
@@ -487,8 +579,8 @@ upgrade notes, release record. Not part of this ADR's decisions.
 - A project has a library of workflows and a default per ticket type, and the lead can use them
   without any new right over checks, merges, budgets or caps.
 - The run's graph is no longer fixed for its whole life: it can be replaced during the hold and
-  shrunk after. Every change is a recorded decision, and recovery after a restart recompiles from
-  the stored decisions and gives the same program.
+  shrunk after. Every change is a recorded decision and is stored as the run's new snapshot, so
+  recovery after a restart reads the snapshot and does not replay decisions.
 - Existing projects behave as before until the owner changes the mode. `strict` is the safe mode
   and the migration default.
 - The standing lead can serve any playbook, so its supported list is gone. Longer runs and one
@@ -496,7 +588,8 @@ upgrade notes, release record. Not part of this ADR's decisions.
 - The Workflow page, Settings, the Lead page, the run page, the plan approval and the ticket page
   change; the engine gains a hold, three commands and `skipBlocks`; the lead tool set grows by
   three tools now and one later, in both adapters.
-- Four migrations (0026 to 0029), each additive; the pre-migration backup of 0.5.0 covers them.
+- Four migrations (0026 to 0029), each additive. There is no downgrade in place: going back to
+  0.5.0 means restoring the pre-upgrade backup and losing the work done after the upgrade (§11.4).
 - To revisit: whether "Runs for" can be deprecated (§14); whether the per-ticket lead needs a way
   to choose a playbook; whether the hold limit should be a setting; whether `required` should
   extend to Checks blocks the owner wants the lead to be able to skip (today never skippable).
