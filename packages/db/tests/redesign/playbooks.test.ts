@@ -8,6 +8,7 @@ import {
   workflowTemplateV3,
   type WorkflowGraphV3,
 } from '@acp/core';
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DbError } from '../../src/index.js';
@@ -42,6 +43,22 @@ function reason(fn: () => unknown): unknown {
 }
 
 describe('migration 0026_project_playbooks', () => {
+  it('lets the repositories be built over a database from before it (upgrade tests do)', () => {
+    const dir = join(tempDir(), 'migrations');
+    mkdirSync(dir);
+    for (const f of readdirSync(DEFAULT_MIGRATIONS_DIR)) {
+      if (Number(f.slice(0, 4)) <= 25) copyFileSync(join(DEFAULT_MIGRATIONS_DIR, f), join(dir, f));
+    }
+    const old = openDatabase(join(tempDir(), 'old.sqlite'), { migrationsDir: dir });
+    try {
+      const redesign = createRedesignRepositories(old);
+      expect(() => redesign.playbooks.count('p')).toThrow(/no such table/);
+      expect(redesign.workflow.stored('p')).toBeUndefined();
+    } finally {
+      old.close();
+    }
+  });
+
   it('ships after 0025 and adds nothing to project_workflow', () => {
     const versions = loadMigrations(DEFAULT_MIGRATIONS_DIR).map((m) => m.version);
     expect(versions).toContain(26);

@@ -20,6 +20,7 @@ import {
 import { DbError } from '../../errors.js';
 import type { RepositoryContext } from '../../internal/context.js';
 import { parseInput, parseStored, parseStoredJson } from '../../internal/validate.js';
+import { lazy } from '../../internal/lazy.js';
 import { guardWrite } from '../orchestration/shared.js';
 
 /**
@@ -150,60 +151,58 @@ function toV3(graph: AnyWorkflowGraph): WorkflowGraphV3 {
 
 export function createPlaybookRepository(ctx: RepositoryContext): PlaybookRepository {
   const c = ctx.connection;
-  const rowsOf = c.prepare(
-    `SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
-  );
-  const rowOf = c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND id = ?`);
-  const defaultRow = c.prepare(
-    `SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND is_default = 1`,
-  );
-  const typesOf = c.prepare(
-    `SELECT ticket_type FROM ${TT} WHERE project_id = ? AND playbook_id = ?`,
-  );
-  const allTypes = c.prepare(`SELECT playbook_id, ticket_type FROM ${TT} WHERE project_id = ?`);
-  const mappedRow = c.prepare(
-    `SELECT p.id, p.project_id, p.name, p.description, p.graph, p.selectable_by_lead,
+  // Prepared on first use: the tables are migration 0026's, and a repository built over an older
+  // database (the upgrade tests) must not need them.
+  const q = lazy(() => ({
+    rowsOf: c.prepare(
+      `SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
+    ),
+    rowOf: c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND id = ?`),
+    defaultRow: c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE project_id = ? AND is_default = 1`),
+    typesOf: c.prepare(`SELECT ticket_type FROM ${TT} WHERE project_id = ? AND playbook_id = ?`),
+    allTypes: c.prepare(`SELECT playbook_id, ticket_type FROM ${TT} WHERE project_id = ?`),
+    mappedRow: c.prepare(
+      `SELECT p.id, p.project_id, p.name, p.description, p.graph, p.selectable_by_lead,
             p.is_default, p.created_at, p.updated_at
        FROM ${TT} m JOIN ${T} p ON p.project_id = m.project_id AND p.id = m.playbook_id
       WHERE m.project_id = ? AND m.ticket_type = ?`,
-  );
-  const typeOwner = c
-    .prepare(`SELECT playbook_id FROM ${TT} WHERE project_id = ? AND ticket_type = ?`)
-    .pluck();
-  const projectExists = c.prepare('SELECT 1 FROM projects WHERE id = ?').pluck();
-  const insert = c.prepare(`INSERT INTO ${T} (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  // One statement: only for a project with no playbook, so racing callers cannot both insert.
-  const insertFirst = c.prepare(
-    `INSERT INTO ${T} (${COLUMNS})
+    ),
+    typeOwner: c
+      .prepare(`SELECT playbook_id FROM ${TT} WHERE project_id = ? AND ticket_type = ?`)
+      .pluck(),
+    projectExists: c.prepare('SELECT 1 FROM projects WHERE id = ?').pluck(),
+    insert: c.prepare(`INSERT INTO ${T} (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    // One statement: only for a project with no playbook, so racing callers cannot both insert.
+    insertFirst: c.prepare(
+      `INSERT INTO ${T} (${COLUMNS})
      SELECT ?, ?, ?, ?, ?, 0, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ${T} WHERE project_id = ?)`,
-  );
-  // Rows of `project_workflow` that hold a graph (version 2 or 3) and whose project has no playbook.
-  const graphRows = c.prepare(
-    `SELECT w.project_id, w.workflow, w.updated_at FROM project_workflow w
+    ),
+    // Rows of `project_workflow` that hold a graph (version 2 or 3) and whose project has no playbook.
+    graphRows: c.prepare(
+      `SELECT w.project_id, w.workflow, w.updated_at FROM project_workflow w
       WHERE json_type(w.workflow, '$.version') IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM ${T} p WHERE p.project_id = w.project_id)
       ORDER BY w.project_id`,
-  );
-  const names = c.prepare(`SELECT id, name FROM ${T} WHERE project_id = ?`);
-  const countOf = c.prepare(`SELECT COUNT(*) FROM ${T} WHERE project_id = ?`).pluck();
-  const updateMeta = c.prepare(
-    `UPDATE ${T} SET name = ?, description = ?, selectable_by_lead = ?, updated_at = ?
+    ),
+    names: c.prepare(`SELECT id, name FROM ${T} WHERE project_id = ?`),
+    countOf: c.prepare(`SELECT COUNT(*) FROM ${T} WHERE project_id = ?`).pluck(),
+    updateMeta: c.prepare(
+      `UPDATE ${T} SET name = ?, description = ?, selectable_by_lead = ?, updated_at = ?
       WHERE project_id = ? AND id = ?`,
-  );
-  const updateGraph = c.prepare(
-    `UPDATE ${T} SET graph = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
-  );
-  const clearDefault = c.prepare(
-    `UPDATE ${T} SET is_default = 0 WHERE project_id = ? AND is_default = 1`,
-  );
-  const markDefault = c.prepare(
-    `UPDATE ${T} SET is_default = 1, updated_at = ? WHERE project_id = ? AND id = ?`,
-  );
-  const clearTypes = c.prepare(`DELETE FROM ${TT} WHERE project_id = ? AND playbook_id = ?`);
-  const addType = c.prepare(
-    `INSERT INTO ${TT} (project_id, ticket_type, playbook_id) VALUES (?, ?, ?)`,
-  );
-  const remove = c.prepare(`DELETE FROM ${T} WHERE project_id = ? AND id = ?`);
+    ),
+    updateGraph: c.prepare(
+      `UPDATE ${T} SET graph = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
+    ),
+    clearDefault: c.prepare(
+      `UPDATE ${T} SET is_default = 0 WHERE project_id = ? AND is_default = 1`,
+    ),
+    markDefault: c.prepare(
+      `UPDATE ${T} SET is_default = 1, updated_at = ? WHERE project_id = ? AND id = ?`,
+    ),
+    clearTypes: c.prepare(`DELETE FROM ${TT} WHERE project_id = ? AND playbook_id = ?`),
+    addType: c.prepare(`INSERT INTO ${TT} (project_id, ticket_type, playbook_id) VALUES (?, ?, ?)`),
+    remove: c.prepare(`DELETE FROM ${T} WHERE project_id = ? AND id = ?`),
+  }));
 
   function toPlaybook(row: PlaybookDbRow, types: readonly string[]): Playbook {
     return parseStored(
@@ -228,9 +227,9 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
   }
 
   function load(projectId: string, playbookId: string): Playbook | undefined {
-    const row = rowOf.get(projectId, playbookId) as PlaybookDbRow | undefined;
+    const row = q().rowOf.get(projectId, playbookId) as PlaybookDbRow | undefined;
     if (row === undefined) return undefined;
-    const types = (typesOf.all(projectId, playbookId) as { ticket_type: string }[]).map(
+    const types = (q().typesOf.all(projectId, playbookId) as { ticket_type: string }[]).map(
       (r) => r.ticket_type,
     );
     return toPlaybook(row, types);
@@ -238,14 +237,14 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
 
   function nameTakenBy(projectId: string, name: string, exceptId: string | null): boolean {
     const key = playbookNameKey(name);
-    return (names.all(projectId) as { id: string; name: string }[]).some(
+    return (q().names.all(projectId) as { id: string; name: string }[]).some(
       (r) => r.id !== exceptId && playbookNameKey(r.name) === key,
     );
   }
 
   function checkTypes(projectId: string, playbookId: string, types: readonly TicketType[]): void {
     for (const type of types) {
-      const owner = typeOwner.get(projectId, type) as string | undefined;
+      const owner = q().typeOwner.get(projectId, type) as string | undefined;
       if (owner !== undefined && owner !== playbookId) {
         throw new PlaybookConflictError(
           'type_mapped',
@@ -270,8 +269,8 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
     const valid = toV3(graph);
     const at = options.at ?? ctx.now().toISOString();
     return c.transaction((): Playbook | undefined => {
-      if (projectExists.get(projectId) === undefined) return undefined;
-      insertFirst.run(
+      if (q().projectExists.get(projectId) === undefined) return undefined;
+      q().insertFirst.run(
         ctx.newId(),
         projectId,
         DEFAULT_PLAYBOOK_NAME,
@@ -281,31 +280,34 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
         at,
         projectId,
       );
-      const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
+      const row = q().defaultRow.get(projectId) as PlaybookDbRow | undefined;
       return row === undefined ? undefined : load(projectId, row.id);
     })();
   }
 
   return {
     list(projectId) {
-      const rows = rowsOf.all(projectId) as PlaybookDbRow[];
+      const rows = q().rowsOf.all(projectId) as PlaybookDbRow[];
       const byPlaybook = new Map<string, string[]>();
-      for (const r of allTypes.all(projectId) as { playbook_id: string; ticket_type: string }[]) {
+      for (const r of q().allTypes.all(projectId) as {
+        playbook_id: string;
+        ticket_type: string;
+      }[]) {
         byPlaybook.set(r.playbook_id, [...(byPlaybook.get(r.playbook_id) ?? []), r.ticket_type]);
       }
       return rows.map((row) => toPlaybook(row, byPlaybook.get(row.id) ?? []));
     },
     count(projectId) {
-      return countOf.get(projectId) as number;
+      return q().countOf.get(projectId) as number;
     },
     get: load,
     getDefault(projectId) {
-      const row = defaultRow.get(projectId) as PlaybookDbRow | undefined;
+      const row = q().defaultRow.get(projectId) as PlaybookDbRow | undefined;
       return row === undefined ? undefined : load(projectId, row.id);
     },
     forType(projectId, type) {
       parseInput(TicketTypeSchema, type, 'ticket type');
-      const row = mappedRow.get(projectId, type) as PlaybookDbRow | undefined;
+      const row = q().mappedRow.get(projectId, type) as PlaybookDbRow | undefined;
       return row === undefined ? undefined : load(projectId, row.id);
     },
     create(input) {
@@ -320,10 +322,10 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
       const id = ctx.newId();
       const at = ctx.now().toISOString();
       return c.transaction((): Playbook => {
-        if (projectExists.get(input.projectId) === undefined) {
+        if (q().projectExists.get(input.projectId) === undefined) {
           throw new DbError('not_found', 'playbook: the project does not exist');
         }
-        const count = countOf.get(input.projectId) as number;
+        const count = q().countOf.get(input.projectId) as number;
         if (count >= MAX_PLAYBOOKS) {
           throw new PlaybookConflictError(
             'limit',
@@ -335,7 +337,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
         }
         checkTypes(input.projectId, id, types);
         guardWrite('playbook', () =>
-          insert.run(
+          q().insert.run(
             id,
             input.projectId,
             name,
@@ -347,7 +349,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
             at,
           ),
         );
-        for (const type of types) addType.run(input.projectId, type, id);
+        for (const type of types) q().addType.run(input.projectId, type, id);
         const made = load(input.projectId, id);
         if (made === undefined)
           throw new DbError('invalid_stored_value', 'playbook: not read back');
@@ -369,7 +371,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
         }
         const selectable = patch.selectableByLead ?? current.selectableByLead;
         guardWrite('playbook', () =>
-          updateMeta.run(
+          q().updateMeta.run(
             name,
             description,
             selectable ? 1 : 0,
@@ -383,7 +385,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
     },
     putGraph(projectId, playbookId, graph) {
       const valid = toV3(graph);
-      const changed = updateGraph.run(
+      const changed = q().updateGraph.run(
         JSON.stringify(valid),
         ctx.now().toISOString(),
         projectId,
@@ -396,8 +398,8 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
       return c.transaction((): Playbook | undefined => {
         if (load(projectId, playbookId) === undefined) return undefined;
         checkTypes(projectId, playbookId, wanted);
-        clearTypes.run(projectId, playbookId);
-        for (const type of wanted) addType.run(projectId, type, playbookId);
+        q().clearTypes.run(projectId, playbookId);
+        for (const type of wanted) q().addType.run(projectId, type, playbookId);
         return load(projectId, playbookId);
       })();
     },
@@ -407,8 +409,8 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
         if (current === undefined) return undefined;
         if (current.isDefault) return current;
         // The partial unique index allows one default, so the old one is cleared first.
-        clearDefault.run(projectId);
-        markDefault.run(ctx.now().toISOString(), projectId, playbookId);
+        q().clearDefault.run(projectId);
+        q().markDefault.run(ctx.now().toISOString(), projectId, playbookId);
         return load(projectId, playbookId);
       })();
     },
@@ -422,14 +424,18 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
             'playbook: the default playbook cannot be removed',
           );
         }
-        return remove.run(projectId, playbookId).changes > 0;
+        return q().remove.run(projectId, playbookId).changes > 0;
       })();
     },
     materialiseDefault,
     materialiseStored(projectId) {
       const made: string[] = [];
       const failed: string[] = [];
-      const all = graphRows.all() as { project_id: string; workflow: string; updated_at: string }[];
+      const all = q().graphRows.all() as {
+        project_id: string;
+        workflow: string;
+        updated_at: string;
+      }[];
       const rows = projectId === undefined ? all : all.filter((r) => r.project_id === projectId);
       for (const row of rows) {
         try {
@@ -440,7 +446,7 @@ export function createPlaybookRepository(ctx: RepositoryContext): PlaybookReposi
             'workflow',
           );
           if (!('version' in json)) continue;
-          const before = countOf.get(row.project_id) as number;
+          const before = q().countOf.get(row.project_id) as number;
           const playbook = materialiseDefault(row.project_id, json.graph, { at: row.updated_at });
           if (playbook !== undefined && before === 0) made.push(row.project_id);
         } catch {
