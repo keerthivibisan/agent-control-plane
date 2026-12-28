@@ -12,6 +12,7 @@ import {
 } from '../workspace/project-lead.js';
 import { LeadToolInputs, REROUTE_FIX_SHAPE, refineRerouteFix } from './orchestration.js';
 import type { LeadToolName } from './orchestration.js';
+import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
 
 /**
  * ADR-0044 §5, §8 step 5: the tools of a standing lead's turn. A standing lead serves one project
@@ -45,6 +46,10 @@ export const STANDING_LEAD_TICKET_TOOL_NAMES = [
   // failure along a When arrow to a fix the lead can move; both tools take the run's id.
   'submit_plan',
   'reroute_fix',
+  // ADR-0046 §6: offered only in a guided or open project (see `standingLeadToolsFor`).
+  'choose_playbook',
+  'skip_block',
+  'repeat_loop',
 ] as const satisfies readonly LeadToolName[];
 export type StandingLeadTicketToolName = (typeof STANDING_LEAD_TICKET_TOOL_NAMES)[number];
 
@@ -54,6 +59,24 @@ export const STANDING_LEAD_TOOL_NAMES = [
   'yield_lead',
 ] as const;
 export type StandingLeadToolName = (typeof STANDING_LEAD_TOOL_NAMES)[number];
+
+/**
+ * ADR-0046 §6, §16: the standing lead's tools in a project of this autonomy mode. Strict offers
+ * none of `choose_playbook`, `skip_block` and `repeat_loop`; guided and open offer all three
+ * (`choose_playbook` works only while a hold is open, and `addBlocks` only in open). Both
+ * adapters use this one function, so they cannot disagree.
+ */
+export function standingLeadToolsFor(
+  autonomy: LeadAutonomy | undefined,
+): readonly StandingLeadToolName[] {
+  if (autonomy === 'guided' || autonomy === 'open') return STANDING_LEAD_TOOL_NAMES;
+  return STANDING_LEAD_TOOL_NAMES.filter((name) => !isAutonomyToolName(name));
+}
+
+const AUTONOMY_NAMES: readonly string[] = ['choose_playbook', 'skip_block', 'repeat_loop'];
+export function isAutonomyToolName(name: string): boolean {
+  return AUTONOMY_NAMES.includes(name);
+}
 
 export function isStandingLeadTicketTool(name: string): name is StandingLeadTicketToolName {
   return (STANDING_LEAD_TICKET_TOOL_NAMES as readonly string[]).includes(name);
@@ -98,6 +121,9 @@ export const StandingLeadToolInputs = {
   submit_plan: LeadToolInputs.submit_plan.extend({ runId: RunIdSchema }),
   // A refined object cannot be extended: build it again from the shared fields and rule.
   reroute_fix: z.object({ ...REROUTE_FIX_SHAPE, runId: RunIdSchema }).superRefine(refineRerouteFix),
+  choose_playbook: LeadToolInputs.choose_playbook.extend({ runId: RunIdSchema }),
+  skip_block: LeadToolInputs.skip_block.extend({ runId: RunIdSchema }),
+  repeat_loop: LeadToolInputs.repeat_loop.extend({ runId: RunIdSchema }),
   ask_owner: StandingAskOwnerInputSchema,
   yield_lead: YieldLeadInputSchema,
 } as const satisfies Record<StandingLeadToolName, z.ZodType>;

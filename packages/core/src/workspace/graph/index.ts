@@ -93,6 +93,8 @@ export {
   runsForTicket,
   skippingTicketTypes,
   specialiseForTicket,
+  skipBlocks,
+  type SkipResult,
   type SpecialisedGraph,
 } from './v3/ticket-types.js';
 

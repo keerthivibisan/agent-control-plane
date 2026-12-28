@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { WorkflowNodeIdSchema } from '../workspace/node-id.js';
+import { DecisionReasonSchema } from '../workspace/lead-autonomy.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
 import {
   GitDiffToolInputSchema,
@@ -451,6 +452,31 @@ export const LeadToolInputs = {
    */
   reroute_fix: z.object(REROUTE_FIX_SHAPE).superRefine(refineRerouteFix),
   /**
+   * ADR-0046 §6, §8: the standing lead picks the run's playbook while a hold is open (guided and
+   * open projects). `playbook` is a playbook's id or name; `reason` is shown to the owner.
+   * `addBlocks` (Open mode only, at most 4) names agent blocks of other playbooks as
+   * `<playbookId>/<blockId>` or a block id that exists in one playbook only. Offered to the
+   * standing lead only; the control plane checks the floor and the hold.
+   */
+  choose_playbook: z.object({
+    playbook: z.string().trim().min(1).max(100),
+    reason: DecisionReasonSchema,
+    addBlocks: z.array(z.string().trim().min(1).max(220)).max(4).optional(),
+  }),
+  /**
+   * ADR-0046 §6: skip one optional agent block that has not started (guided and open projects).
+   * Blocks that only exist for it are skipped too (the same cascade as a ticket type's).
+   */
+  skip_block: z.object({ block: WorkflowNodeIdSchema, reason: DecisionReasonSchema }),
+  /**
+   * ADR-0046 §6: run a review-or-fix loop one more round. `loop` is the id of a rework or When
+   * arrow of the run's workflow (`view_workflow` lists them). It shares the loop's round limit.
+   */
+  repeat_loop: z.object({
+    loop: z.string().trim().min(1).max(160),
+    reason: DecisionReasonSchema,
+  }),
+  /**
    * ADR-0038 §5 (FR-5): the run's workflow in words (every agent and every arrow as a sentence),
    * read-only; the same text as the lead's "Your workflow" brief section.
    */
@@ -566,6 +592,9 @@ export const CONTROL_TOOL_LABELS: Readonly<Record<LeadToolName, string>> = Objec
   report_test_results: 'Reported its test results',
   get_review_findings: "Read a change's review findings",
   reroute_fix: 'Moved a fix to another agent',
+  choose_playbook: "Chose the run's playbook",
+  skip_block: 'Skipped a block',
+  repeat_loop: 'Repeated a loop',
   view_workflow: 'Read the workflow',
   code_map: 'Looked up the code map',
   git_status: 'Looked at the changed files',

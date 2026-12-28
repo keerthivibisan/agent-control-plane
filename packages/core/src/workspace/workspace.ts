@@ -4,6 +4,7 @@ import { IsoTimestampSchema } from '../domain/time.js';
 import { DockerImageRefSchema } from '../execution/execution.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { WorkflowNodeIdSchema } from './node-id.js';
+import { LeadAutonomySchema } from './lead-autonomy.js';
 import { BranchStrategySchema, TicketBranchPrefsSchema } from './branching.js';
 import { GitCommitSchema } from '../orchestration/orchestration.js';
 import { StartingPointFilesSchema, StartingPointNotesSchema } from '../codemap/codemap.js';
@@ -528,6 +529,12 @@ export const ProjectAgentSetupSchema = z.object({
    * Claude Code (`DEFAULT_MANAGED_PROVIDER`).
    */
   provider: ManagedProviderIdSchema.optional(),
+  /**
+   * ADR-0046 §3: how much the project's lead may decide: `strict` (the playbook runs exactly),
+   * `guided` (the lead picks among the owner's playbooks, skips optional blocks, repeats a loop)
+   * or `open` (also adds blocks). Absent: `strict`. Only the owner's own routes write it.
+   */
+  leadAutonomy: LeadAutonomySchema.optional(),
   updatedAt: IsoTimestampSchema,
 });
 export type ProjectAgentSetup = z.infer<typeof ProjectAgentSetupSchema>;

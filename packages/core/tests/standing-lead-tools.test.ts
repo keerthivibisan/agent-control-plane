@@ -12,6 +12,7 @@ import {
   StandingLeadToolInputs,
   isStandingLeadTicketTool,
   isStandingLeadTool,
+  isAutonomyToolName,
   LeadToolInputs,
 } from '../src/index.js';
 import { PostProjectLeadAnswerRequestSchema } from '../src/api/project-lead.js';
@@ -44,7 +45,8 @@ describe('the standing lead tool set', () => {
   it('offers only tools the lead already has, and none of the planner’s, helpers’ or reviewers’', () => {
     for (const name of STANDING_LEAD_TICKET_TOOL_NAMES) {
       expect(LEAD_TOOL_NAMES).toContain(name);
-      expect(LEAD_ROLE_TOOL_NAMES).toContain(name);
+      // ADR-0046 §6: the three autonomy tools are added by mode (`managedToolNames`), not listed.
+      if (!isAutonomyToolName(name)) expect(LEAD_ROLE_TOOL_NAMES).toContain(name);
     }
     for (const name of ['report_work', 'post_review', 'submit_review', 'ask_lead']) {
       expect(isStandingLeadTool(name)).toBe(false);

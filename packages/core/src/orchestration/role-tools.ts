@@ -6,6 +6,7 @@ import {
   LEAD_TOOL_NAMES,
 } from './orchestration.js';
 import type { AgentRoleKind, LeadToolName } from './orchestration.js';
+import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
 
 /**
  * Which control-plane tools each managed role gets, and the role facts every managed adapter
@@ -46,6 +47,24 @@ export const ASK_LEAD_TOOL_NAMES: readonly LeadToolName[] = ['ask_lead'];
 export const CODE_MAP_TOOL_NAMES: readonly LeadToolName[] = ['code_map'];
 
 /**
+ * ADR-0046 §6: the tools of lead autonomy. `choose_playbook` belongs to the standing lead alone
+ * (a run's own lead is never offered it); `skip_block` and `repeat_loop` are offered to a lead
+ * only when the run's project is `guided` or `open`. Strict offers none of the three, so a
+ * strict run's tool list is the one it had before.
+ */
+export const AUTONOMY_TOOL_NAMES: readonly LeadToolName[] = [
+  'choose_playbook',
+  'skip_block',
+  'repeat_loop',
+];
+/** The autonomy tools a lead gets in a run of this mode (a run's own lead; no choose_playbook). */
+export const LEAD_AUTONOMY_TOOL_NAMES: readonly LeadToolName[] = ['skip_block', 'repeat_loop'];
+/** True for `guided` and `open`: the modes in which the lead decides (ADR-0046 §3). */
+export function leadMayDecide(mode: LeadAutonomy | undefined): boolean {
+  return mode === 'guided' || mode === 'open';
+}
+
+/**
  * The lead's tools: every lead tool except the reviewers' own `post_review` (ADR-0019, decision
  * B) and `submit_review` (ADR-0021 §3), the helpers' `report_work` (ADR-0026 §3) and the
  * researchers' `report_findings` (ADR-0037 §3) and the testers' `report_test_results` (ADR-0038
@@ -61,6 +80,7 @@ export const LEAD_ROLE_TOOL_NAMES: readonly LeadToolName[] = LEAD_TOOL_NAMES.fil
     !AGENT_NOTE_TOOL_NAMES.includes(name) &&
     !ASK_LEAD_TOOL_NAMES.includes(name) &&
     !ASSISTANT_CONTROL_TOOL_NAMES.includes(name) &&
+    !AUTONOMY_TOOL_NAMES.includes(name) &&
     !GIT_BROKER_TOOL_NAMES.includes(name) &&
     name !== 'report_findings' &&
     name !== 'report_test_results',
@@ -147,9 +167,16 @@ export function isChangeReviewer(spec: Pick<ManagedAgentSpec, 'kind' | 'reviewSc
  * two cannot disagree. The engine checks every call again (`leadToolCall`).
  */
 export function managedToolNames(
-  spec: Pick<ManagedAgentSpec, 'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'vm'>,
+  spec: Pick<
+    ManagedAgentSpec,
+    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'vm' | 'leadAutonomy'
+  >,
 ): readonly LeadToolName[] {
-  const own = roleToolNames(spec);
+  const base = roleToolNames(spec);
+  const own =
+    spec.kind === 'lead' && spec.followUp === undefined && leadMayDecide(spec.leadAutonomy)
+      ? [...base, ...LEAD_AUTONOMY_TOOL_NAMES]
+      : base;
   // ADR-0043: an agent in its project's VM has no native git with authority; the host answers
   // its four read-only questions. Never a follow-up turn (the code map alone), never a role
   // without a view of its own (the planner, the researcher, the final reviewer).
