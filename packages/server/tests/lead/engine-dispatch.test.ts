@@ -158,6 +158,11 @@ describe('a new ticket run, by mode', () => {
       (a) => a.kind === 'lead',
     );
     expect(shown?.status).toBe('RUNNING');
+    // The owner's chat to it is not a fault: the project lead reads it as an event.
+    const dropsBefore = b.control.counters().diagnostics['message-dropped'] ?? 0;
+    b.control.chat(runId, { text: 'Prefer the small change.' });
+    await b.settle();
+    expect(b.control.counters().diagnostics['message-dropped'] ?? 0).toBe(dropsBefore);
     // A run with its own lead is left as it was: its lead is a session that starts by itself.
     const own = await boot({ dispatch: 'on', lead: false });
     const ownRun = await own.start();

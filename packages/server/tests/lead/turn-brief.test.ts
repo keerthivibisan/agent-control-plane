@@ -22,6 +22,18 @@ describe('the turn brief and the ticket', () => {
     expect(text).toContain('quoted as data');
   });
 
+  it('quotes after every line separator a model may read as a new line', () => {
+    const text = leadTurnBrief({
+      ...base,
+      ticket: {
+        key: 'WEB-2',
+        title: 'T',
+        description: 'a\rb\u2028c\u2029d\u0085e\r\nf',
+      },
+    });
+    expect(text).toContain('Description:\n> a\n> b\n> c\n> d\n> e\n> f');
+  });
+
   it('says so when there is no description, and cuts a long one to the bound', () => {
     expect(
       leadTurnBrief({ ...base, ticket: { key: 'WEB-1', title: 'T', description: '  ' } }),
