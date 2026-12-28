@@ -1,9 +1,14 @@
 import { z } from 'zod';
 import { AbsolutePathSchema } from '../domain/project.js';
 import { IsoTimestampSchema } from '../domain/time.js';
+import { ManagedProviderIdSchema } from '../domain/provider.js';
+import { RunStatusSchema } from '../orchestration/orchestration.js';
 import { TokenCountsSchema } from '../usage/usage.js';
+import { PolicyApplyStateSchema, ProjectPolicyV1Schema } from '../execution/project-policy.js';
+import { ProjectVmSettingsSchema, ProjectVmStatusSchema } from '../execution/project-vm.js';
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
+import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -47,6 +52,12 @@ export const ProjectAgentSetupDtoSchema = ProjectAgentSetupSchema;
 export type ProjectAgentSetupDto = z.infer<typeof ProjectAgentSetupDtoSchema>;
 export const HarnessStatusDtoSchema = HarnessStatusSchema;
 export type HarnessStatusDto = z.infer<typeof HarnessStatusDtoSchema>;
+/**
+ * ADR-0045: the owner's switch for the dependency cache of setup steps (docker backend only).
+ * `PUT /api/projects/:id/execution/dependency-cache`; the answer is the fresh harness status.
+ */
+export const DependencyCacheRequestSchema = z.strictObject({ enabled: z.boolean() });
+export type DependencyCacheRequest = z.infer<typeof DependencyCacheRequestSchema>;
 export const CheckRunDtoSchema = CheckRunSchema;
 export type CheckRunDto = z.infer<typeof CheckRunDtoSchema>;
 export const SetupRunDtoSchema = SetupRunSchema;
@@ -66,6 +77,12 @@ export const TicketCommentDtoSchema = TicketCommentSchema.extend({
 export type TicketCommentDto = z.infer<typeof TicketCommentDtoSchema>;
 export const TicketPlanDtoSchema = TicketPlanSchema;
 export type TicketPlanDto = z.infer<typeof TicketPlanDtoSchema>;
+/**
+ * ADR-0037 §4: a plan option of a run with two or more planners. The chosen one is also in `plans`
+ * as the run's plan, exactly like a single planner's plan.
+ */
+export const TicketPlanOptionDtoSchema = TicketPlanOptionSchema;
+export type TicketPlanOptionDto = z.infer<typeof TicketPlanOptionDtoSchema>;
 
 /** A board card: the ticket plus what its current run is doing. */
 export const TicketCardDtoSchema = TicketDtoSchema.extend({
@@ -102,6 +119,12 @@ export const TicketDetailDtoSchema = z.object({
   runs: z.array(RunSummaryDtoSchema),
   currentRun: RunDetailDtoSchema.nullable(),
   plans: z.array(TicketPlanDtoSchema),
+  /**
+   * ADR-0037 §4: the current run's plan options, oldest first (empty with one planner or none).
+   * While the run is in PLAN_REVIEW the `proposed` ones wait for the owner to approve one. Absent
+   * from servers before it.
+   */
+  planOptions: z.array(TicketPlanOptionDtoSchema).optional(),
   comments: z.array(TicketCommentDtoSchema),
   checks: z.array(CheckRunDtoSchema),
   /** ADR-0027: the current run's setup runs, oldest first. Absent from servers before it. */
@@ -147,6 +170,8 @@ export const UpdateProjectSetupRequestSchema = z.object({
   setupNetwork: z.boolean().optional(),
   /** ADR-0030. Absent: the stored policy is kept; `null` resets it to `DEFAULT_AUTOMATION`. */
   automation: ProjectAutomationSchema.nullable().optional(),
+  /** ADR-0031. Absent: the stored default provider is kept; `null` removes it (Claude Code). */
+  provider: ManagedProviderIdSchema.nullable().optional(),
 });
 /**
  * POST `/api/tickets/:id/start` body (ADR-0021 §1, §3). Each field overrides the ticket's own
@@ -211,8 +236,118 @@ export const PlanDecisionRequestSchema = z
   .object({
     decision: z.enum(['approve', 'request-changes']),
     comment: z.string().trim().min(1).max(8000).optional(),
+    /**
+     * ADR-0037 §4: with several planners, the plan option to approve (required when two or more
+     * wait). Without plan options it must be absent.
+     */
+    planOptionId: z.string().min(1).optional(),
   })
   .refine((r) => r.decision !== 'request-changes' || r.comment !== undefined, {
     message: 'say what should change',
     path: ['comment'],
   });
+
+/**
+ * ADR-0036: a run that keeps a project from being removed (it has not ended). The ticket fields are
+ * null for a control-panel run without a ticket.
+ */
+export const ProjectRemovalActiveRunDtoSchema = z.object({
+  runId: z.string().min(1),
+  ticketId: z.string().min(1).nullable(),
+  ticketKey: z.string().min(1).nullable(),
+  ticketTitle: z.string().nullable(),
+  status: RunStatusSchema,
+});
+export type ProjectRemovalActiveRunDto = z.infer<typeof ProjectRemovalActiveRunDtoSchema>;
+
+/** Why removal is refused right now: a run has not ended, or a check or setup is running. */
+export const ProjectRemovalBusyReasonSchema = z.enum(['active-runs', 'checks-running']);
+export type ProjectRemovalBusyReason = z.infer<typeof ProjectRemovalBusyReasonSchema>;
+
+/**
+ * ADR-0036: `GET /api/projects/:id/removal`, what removing the project from ACP deletes. The
+ * folder, its git repository, branches, sessions and usage are always kept, so they are not
+ * counted. `busy` true: `DELETE /api/projects/:id` answers 409 `project_busy`.
+ */
+export const ProjectRemovalPreviewDtoSchema = z.object({
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  rootPath: AbsolutePathSchema,
+  tickets: count,
+  runs: count,
+  attachments: count,
+  activeRuns: z.array(ProjectRemovalActiveRunDtoSchema),
+  busy: z.boolean(),
+  busyReason: ProjectRemovalBusyReasonSchema.optional(),
+  /** False when the project folder was moved or deleted: removal clears ACP's records only. */
+  folderExists: z.boolean(),
+});
+export type ProjectRemovalPreviewDto = z.infer<typeof ProjectRemovalPreviewDtoSchema>;
+
+/**
+ * ADR-0043 (proposed): a project's VM as the owner's page shows it. `sbx` says whether Docker
+ * Sandboxes can be asked at all; `busy` is true while a create, start, stop or remove is running.
+ * `lastError` is the app's own sentence, never sbx's output.
+ */
+export const ProjectVmDtoSchema = z.object({
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  status: ProjectVmStatusSchema,
+  memoryMiB: z.number().int().positive().nullable(),
+  createdAt: IsoTimestampSchema.nullable(),
+  lastError: z.string().max(500).nullable(),
+  busy: z.boolean(),
+  sbx: z.object({
+    available: z.boolean(),
+    version: z.string().max(100).nullable(),
+    problem: z.string().max(500).nullable(),
+  }),
+});
+export type ProjectVmDto = z.infer<typeof ProjectVmDtoSchema>;
+
+/** `POST /api/projects/:id/vm`: create the project's VM; the memory defaults to 3 GiB. */
+export const CreateProjectVmRequestSchema = ProjectVmSettingsSchema.partial().strict();
+export type CreateProjectVmRequest = z.infer<typeof CreateProjectVmRequestSchema>;
+
+/**
+ * `GET /api/projects/:id/policy` (ADR-0043 §7): the stored policy, its SHA-256 (hex, of
+ * `canonicalPolicyJson`), and how it stands against the project's VM.
+ */
+export const ProjectPolicyDtoSchema = z.object({
+  projectId: z.string().min(1),
+  policy: ProjectPolicyV1Schema,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Null while the project still uses the default policy (never saved). */
+  updatedAt: IsoTimestampSchema.nullable(),
+  applied: z.object({
+    state: PolicyApplyStateSchema,
+    lastError: z.string().max(500).nullable(),
+  }),
+});
+export type ProjectPolicyDto = z.infer<typeof ProjectPolicyDtoSchema>;
+
+/**
+ * `PUT /api/projects/:id/policy` (CSRF). `expectedSha256` is the `sha256` of the policy the editor
+ * started from (the `sha256` of the default policy while the project never saved one). When the
+ * stored policy has changed since, nothing is written and the answer is 409 `policy_changed`
+ * with the stored policy (`PolicyChangedDtoSchema`), so two editors cannot overwrite each other.
+ * While the project has an active run, a change that widens the egress allowlist is refused with
+ * 409 `policy_widening_during_run`; a change that only tightens is saved, and it is applied to
+ * the VM at once only when the machine's global `sbx` policy is deny-all (otherwise the answer's
+ * `applied.state` is `unenforced`).
+ */
+export const PutProjectPolicyRequestSchema = z
+  .object({ policy: ProjectPolicyV1Schema, expectedSha256: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
+export type PutProjectPolicyRequest = z.infer<typeof PutProjectPolicyRequestSchema>;
+
+/** The 409 body of a `PUT` whose `expectedSha256` is stale: the error and the stored policy. */
+export const PolicyChangedDtoSchema = z.object({
+  error: z.object({
+    code: z.literal('policy_changed'),
+    message: z.string().min(1),
+    requestId: z.string().min(1),
+  }),
+  current: ProjectPolicyDtoSchema,
+});
+export type PolicyChangedDto = z.infer<typeof PolicyChangedDtoSchema>;

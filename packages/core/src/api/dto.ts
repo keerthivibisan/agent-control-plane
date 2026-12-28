@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { AgentRoleKindSchema } from '../orchestration/orchestration.js';
-import { ProjectSchema } from '../domain/project.js';
-import { ProviderIdSchema } from '../domain/provider.js';
+import { RunAgentKindSchema } from '../orchestration/orchestration.js';
+import { ProjectSchema, RegisterProjectInputSchema } from '../domain/project.js';
+import { ManagedProviderIdSchema, ProviderIdSchema } from '../domain/provider.js';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { IngestionChannelSchema } from '../events/source.js';
 import { EVENT_TYPES, type EventType } from '../events/normalized-event.js';
@@ -74,6 +74,21 @@ export const ProjectDtoSchema = ProjectSchema.extend({
 });
 export type ProjectDto = z.infer<typeof ProjectDtoSchema>;
 
+/**
+ * `PATCH /api/projects/:id` body. The root is only re-pointed in the database; nothing moves on disk.
+ * `rootPath` follows the registration rule (absolute only): a relative path such as "." would be
+ * resolved against the server's own working directory, not anything the owner chose.
+ */
+export const UpdateProjectInputSchema = z
+  .object({
+    name: RegisterProjectInputSchema.shape.name.optional(),
+    rootPath: RegisterProjectInputSchema.shape.rootPath.optional(),
+  })
+  .refine((v) => v.name !== undefined || v.rootPath !== undefined, {
+    message: 'at least one of name or rootPath is required',
+  });
+export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
+
 export const SessionSummaryDtoSchema = z.object({
   id: z.string().min(1),
   provider: ProviderIdSchema,
@@ -109,7 +124,7 @@ export const SessionSummaryDtoSchema = z.object({
       runId: z.string().min(1),
       agentRunId: z.string().min(1),
       ticketKey: z.string().min(1).nullable(),
-      kind: AgentRoleKindSchema,
+      kind: RunAgentKindSchema,
       label: z.string().min(1).max(120),
     })
     .optional(),
@@ -298,6 +313,22 @@ export const AdapterDiagnosticsDtoSchema = z.object({
 });
 export type AdapterDiagnosticsDto = z.infer<typeof AdapterDiagnosticsDtoSchema>;
 
+/**
+ * ADR-0031 (CX-4): whether one managed provider could start agents when the server last checked
+ * (`ManagedExecutionAdapter.checkAvailable`). Checked before the first agent of the provider
+ * starts, kept for the server's lifetime, and checked again (at most once a minute) only after a
+ * failure. Never carries account details.
+ */
+export const ManagedProviderAvailabilityDtoSchema = z.object({
+  provider: ManagedProviderIdSchema,
+  /** Null until the first check (no agent of this provider has started since the server did). */
+  available: z.boolean().nullable(),
+  /** The adapter's short, fixed owner-facing sentence when not available; else null. */
+  reason: z.string().min(1).max(300).nullable(),
+  checkedAt: IsoTimestampSchema.nullable(),
+});
+export type ManagedProviderAvailabilityDto = z.infer<typeof ManagedProviderAvailabilityDtoSchema>;
+
 export const DiagnosticsDtoSchema = z.object({
   sources: z.array(
     z.object({
@@ -316,6 +347,11 @@ export const DiagnosticsDtoSchema = z.object({
   usageConflictCount: count,
   /** What each adapter reports about its own reading (ADR-0011). In memory; resets on restart. */
   adapters: z.array(AdapterDiagnosticsDtoSchema),
+  /**
+   * ADR-0031: each registered managed provider's availability. Absent from servers before CX-4
+   * and when managed execution is off.
+   */
+  managedProviders: z.array(ManagedProviderAvailabilityDtoSchema).optional(),
   /** The server's own ingestion counters since it started. */
   ingestion: z.object({
     pipeline: z.object({

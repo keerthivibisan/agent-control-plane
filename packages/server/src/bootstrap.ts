@@ -1,11 +1,19 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import type { Server } from 'node:http';
-import { createClaudeCodeAdapter, createManagedClaudeCode } from '@acp/adapter-claude-code';
+import { join } from 'node:path';
+import {
+  createClaudeCodeAdapter,
+  createManagedClaudeCode,
+  type VmSpawner,
+} from '@acp/adapter-claude-code';
+import { createManagedCodex } from '@acp/adapter-codex';
 import { createDemoAdapter } from '@acp/adapter-demo';
-import type { ManagedExecutionAdapter, ObservationAdapter } from '@acp/core';
+import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } from '@acp/core';
 import {
   createQueries,
+  createCodeMapRepositories,
+  createProjectLeadRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -18,7 +26,11 @@ import { createProjectHarness } from './board/harness.js';
 import { createBoardService } from './board/service.js';
 import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
+import { createCodeMapService } from './codemap/service.js';
 import { createAgentsService, createSkillsService } from './skills/index.js';
+import { createAssistantService, type AssistantService } from './assistant/index.js';
+import { createProjectRemovalService } from './projects/removal.js';
+import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
 import { HttpError } from './errors.js';
 import { ensureHookToken } from './hooks/token.js';
@@ -33,9 +45,29 @@ import {
   type ControlService,
   type ControlWorkspaceHooks,
 } from './control/service.js';
-import { createCheckRunner, createMainChecks, type CheckRunner } from './harness/index.js';
+import {
+  createCheckRunner,
+  createDepCacheUse,
+  createDockerClient,
+  createMainChecks,
+  type CheckRunner,
+} from './harness/index.js';
 import { createCodeHostService, type CliRunner } from './code-host/index.js';
-import { createGitRunner, createWorkspaceManager, type GitRunner } from './workspace/index.js';
+import {
+  createGitRunner,
+  createWorkspaceManager,
+  vmConfinedRoots,
+  type GitRunner,
+} from './workspace/index.js';
+import { createSbxClient } from './vm/sbx-client.js';
+import { createVmStartupSweep } from './vm/startup-sweep.js';
+import { createPolicyEnforcer } from './vm/policy-enforcer.js';
+import { createProjectPolicyService } from './vm/project-policy-service.js';
+import { createProjectVmService } from './vm/project-vm-service.js';
+import { createProjectLeadStore } from './lead/project-lead-store.js';
+import { createSessionScheduler } from './control/session-scheduler.js';
+import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
+import { createVmAgentRuntime } from './vm/agent-runtime.js';
 
 /** The demo projects live only in the separate demo database (AGENTS.md §3.9). */
 const DEMO_PROJECTS = [
@@ -62,6 +94,11 @@ export interface StartOptions {
    * fake). With one injected, managed execution defaults to on in demo mode too.
    */
   managedAdapter?: ManagedExecutionAdapter;
+  /**
+   * Several injected managed adapters (tests of mixed-provider runs, ADR-0031): each is registered
+   * under its own `provider`, after `managedAdapter`. Either one injected replaces the real ones.
+   */
+  managedAdapters?: readonly ManagedExecutionAdapter[];
   /** Tests: git for the workspace manager (isolated from the user's git config). */
   git?: GitRunner;
   /** Tests and the e2e: the harness check runner (default: the real one, ADR-0017). */
@@ -108,19 +145,41 @@ async function normalizeLiveRoot(rootPath: string): Promise<string> {
   }
 }
 
+/** The managed adapters by provider (ADR-0031 §2): one per provider, never a fallback. */
+export type ManagedAdapterRegistry = ReadonlyMap<ManagedProviderId, ManagedExecutionAdapter>;
+
 /**
- * Managed execution (Phase 3): an injected adapter (tests, e2e) is used whenever managed is not
- * `off`. Otherwise the Agent SDK adapter runs only in live mode, never in demo mode, with the
- * filtered environment (no ACP_* or GIT_* variables; ADR-0012).
+ * Managed execution (Phase 3, ADR-0031): injected adapters (tests, e2e) are used whenever managed
+ * is not `off`, each under its own provider. Otherwise the real adapters run only in live mode,
+ * never in demo mode: the Agent SDK with the filtered environment (no ACP_* or GIT_* variables;
+ * ADR-0012), and Codex's app-server, whose adapter filters the environment the same way.
  */
-function resolveManagedAdapter(
+export function resolveManagedAdapters(
   config: ServerConfig,
-  injected: ManagedExecutionAdapter | undefined,
-): ManagedExecutionAdapter | undefined {
-  if (config.managed === 'off') return undefined;
-  if (injected !== undefined) return injected;
-  if (config.mode === 'demo') return undefined;
-  return createManagedClaudeCode({ env: managedAgentEnv(process.env) });
+  injected: { single?: ManagedExecutionAdapter; many?: readonly ManagedExecutionAdapter[] },
+  /** ADR-0043: how Claude Code's agents are started inside a project VM; omitted: never. */
+  vmSpawner?: VmSpawner,
+): ManagedAdapterRegistry {
+  const registry = new Map<ManagedProviderId, ManagedExecutionAdapter>();
+  if (config.managed === 'off') return registry;
+  const given = [
+    ...(injected.single !== undefined ? [injected.single] : []),
+    ...(injected.many ?? []),
+  ];
+  if (given.length > 0) {
+    for (const adapter of given) registry.set(adapter.provider, adapter);
+    return registry;
+  }
+  if (config.mode === 'demo') return registry;
+  registry.set(
+    'claude-code',
+    createManagedClaudeCode({
+      env: managedAgentEnv(process.env),
+      ...(vmSpawner !== undefined && { vmSpawner }),
+    }),
+  );
+  registry.set('codex', createManagedCodex({ env: process.env, bin: config.codexBin }));
+  return registry;
 }
 
 export async function startServer(options: StartOptions): Promise<RunningServer> {
@@ -137,11 +196,32 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     adapters.push(createDemoAdapter({ baseTime: new Date(base), now }));
   } else {
     // Read-only: only allowlisted files under <claudeDir>/projects inside registered roots.
+    // ADR-0043 §6: never the config folders of the project VMs' agents (the host reads no file in
+    // a VM folder); their usage comes from the managed stream instead.
     adapters.push(createClaudeCodeAdapter({ claudeDir: config.claudeDir, now }));
   }
 
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-  const db = openDatabase(config.databasePath);
+  // An existing database with pending migrations is backed up first (never demo mode's, which is
+  // rebuilt on every start). A failed backup throws before anything is migrated.
+  const db = openDatabase(
+    config.databasePath,
+    config.mode === 'demo'
+      ? {}
+      : {
+          backup: {
+            dir: join(config.dataDir, 'backups'),
+            now,
+            // Path and size only, never anything read from the database.
+            onBackup: ({ path, sizeBytes, removed }) =>
+              logger.log('info', 'database backed up before migration', {
+                path,
+                sizeBytes,
+                removed,
+              }),
+          },
+        },
+  );
   const repos = createRepositories(db);
   const queries = createQueries(db);
   if (config.mode === 'demo') {
@@ -153,6 +233,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const notifier = createNotifier();
   // Set below; the pipeline and scheduler only call it once polling starts.
   const controlRef: { current?: ControlService } = {};
+  const assistantRef: { current?: AssistantService } = {};
   const extraRoots = () => controlRef.current?.extraRoots() ?? [];
   const pipeline = createPipeline({
     db,
@@ -172,11 +253,101 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     extraRoots,
   });
 
-  const managedAdapter = resolveManagedAdapter(config, options.managedAdapter);
-  const git = options.git ?? createGitRunner();
+  const workspaceRepos = createWorkspaceRepositories(db, { now });
+  // ADR-0043 (proposed): one Docker Sandboxes VM per project. `sbx` runs only on the owner's
+  // action, on removing a project, in the reconcile after start, and to start, prepare and stop
+  // the agents of a project that has a VM. In demo mode there is no service at all: no VM routes,
+  // no removal step, no reconcile, no agent runtime, so demo data never makes a VM.
+  // The control service and the assistant are made below; `inUse` reads them when it is called.
+  const sbxClient = config.mode === 'demo' ? undefined : createSbxClient({ logger });
+  const policyEnforcer =
+    sbxClient === undefined
+      ? undefined
+      : createPolicyEnforcer({
+          vms: workspaceRepos.projectVm,
+          policies: workspaceRepos.projectPolicy,
+          applyState: workspaceRepos.projectPolicyApply,
+          sbx: sbxClient,
+          logger,
+        });
+  const projectVm =
+    sbxClient === undefined
+      ? undefined
+      : createProjectVmService({
+          ...(policyEnforcer !== undefined && { policy: policyEnforcer }),
+          repo: workspaceRepos.projectVm,
+          projects: repos.projects,
+          sbx: sbxClient,
+          dataDir: config.dataDir,
+          logger,
+          now,
+          // Another project's VM start never stops a VM whose agents are running.
+          inUse: (projectId) =>
+            controlRef.current?.vmInUse(projectId) === true ||
+            assistantRef.current?.vmInUse(projectId) === true,
+        });
+  // Every agent of a project that has a VM starts through this runtime, never on the host.
+  // ADR-0043 §6: the one gateway of every `sbx exec` (agents, their scripts, the VM folder's files).
+  const vmGateway =
+    projectVm === undefined ? undefined : createVmGateway({ lock: projectVm, logger });
+  const vmRuntime =
+    projectVm === undefined || vmGateway === undefined
+      ? undefined
+      : createVmAgentRuntime({
+          service: projectVm,
+          repo: workspaceRepos.projectVm,
+          gateway: vmGateway,
+          logger,
+        });
+  // ADR-0043 §6: the only way the host writes, removes or reads in a project's VM folder.
+  const vmReach =
+    projectVm === undefined || vmGateway === undefined
+      ? undefined
+      : {
+          exec: createVmExec({
+            service: projectVm,
+            repo: workspaceRepos.projectVm,
+            gateway: vmGateway,
+            logger,
+          }),
+          argv: VM_ARGV,
+        };
+
+  const managedAdapters = resolveManagedAdapters(
+    config,
+    {
+      ...(options.managedAdapter !== undefined && { single: options.managedAdapter }),
+      ...(options.managedAdapters !== undefined && { many: options.managedAdapters }),
+    },
+    vmRuntime?.spawn,
+  );
+  // ADR-0043: git never discovers a repository inside a project's VM folder (agents can forge it).
+  const git = options.git ?? createGitRunner({ confinedRoots: vmConfinedRoots(config.dataDir) });
   // Filled in by the board service below; the control service reads it at call time.
   const workspaceHooks: ControlWorkspaceHooks = {};
-  const workspaceManager = createWorkspaceManager({ dataDir: config.dataDir, git, logger });
+  // ADR-0043: a project with a VM keeps its agent folders inside its VM folder. `workspaceRepos`
+  // is made below, before any of this is called.
+  const projectRootOf = (projectId: string): string | undefined =>
+    workspaceRepos.projectVm.get(projectId)?.workspace;
+  // ADR-0043: start-up sweeps enter only the folders where no VM can run: project VMs stopped
+  // first, and folders with neither a VM record nor a sandbox in `sbx ls` (an agent from before a
+  // crash may still run).
+  const vmSweep = createVmStartupSweep({
+    dataDir: config.dataDir,
+    repo: workspaceRepos.projectVm,
+    service: projectVm,
+    sbx: sbxClient,
+    logger,
+  });
+  const workspaceManager = createWorkspaceManager({
+    dataDir: config.dataDir,
+    git,
+    logger,
+    projectRootOf,
+    ownerRootOf: (projectId) => repos.projects.getById(projectId)?.rootPath,
+    vmSweepable: vmSweep.sweepable,
+    ...(vmReach !== undefined && { vmReach }),
+  });
   // ADR-0025: GitHub through the owner's `gh` login; pushes with the same git runner.
   const codeHost = createCodeHostService({
     git,
@@ -184,23 +355,52 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(options.codeHost?.cli !== undefined && { cli: options.codeHost.cli }),
     ...(options.codeHost?.ghCommand !== undefined && { ghCommand: options.codeHost.ghCommand }),
   });
+  // ADR-0034: built on the owner's refresh (CM-1) and, for a ticket run's base commit, when the
+  // run starts (CM-2: the control service calls ensureForCommit; agents read the map).
+  const codeMap = createCodeMapService({
+    repo: createCodeMapRepositories(db).codeMap,
+    projectOf: (projectId) => repos.projects.getById(projectId),
+    git,
+    logger,
+    now,
+  });
+  // ADR-0044 §8 step 3: every managed session of the machine, a run's agents and the assistant's
+  // chats, takes a slot here. One slot is held back while any project has its lead on.
+  const projectLeadRepos = createProjectLeadRepositories(db, { now });
+  const sessions = createSessionScheduler({
+    leadOn: () => projectLeadRepos.leads.anyEnabled(),
+    cap: config.maxSessions,
+    logger,
+  });
   const controlService = createControlService({
     db,
+    sessions,
     repos,
-    adapter: managedAdapter,
+    adapters: managedAdapters,
     workspaces: workspaceManager,
+    projectRootOf,
+    ...(vmReach !== undefined && { vmReach }),
+    vmSweep,
+    ...(vmRuntime !== undefined && { vmRuntime }),
     git,
     dataDir: config.dataDir,
     homeDir: config.homeDir,
     claudeDir: config.claudeDir,
-    enabled: managedAdapter !== undefined,
+    codexHome: config.codexHome,
+    enabled: managedAdapters.size > 0,
     logger,
     now,
     publish: (n) => notifier.publish(n),
     runTimeoutMs: config.runTimeoutMs,
     flushIngestion: () => scheduler.pollNow(),
+    // ADR-0032 §5: managed usage of a provider ACP does not observe (Codex) is ingested here.
+    ingestManaged: (events) => {
+      pipeline.ingestEvents(events);
+    },
     workspace: workspaceHooks,
     codeHost,
+    // CM-5: with ACP_CODE_MAP=off the runs get no map source; `code_map` then refuses.
+    ...(config.codeMap === 'on' && { codeMap }),
     ...options.control,
   });
   controlRef.current = controlService;
@@ -230,11 +430,56 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
     requestPoll,
     isManagedPath: (cwd) => controlService.isManagedPath(cwd),
+    managedProviders: () => controlService.providerAvailability(),
+    // A folder change waits for runs and checks, like removal does (ADR-0036); they work in
+    // worktrees of the repository at the old folder. Closures: `checks` and `assistant` come later.
+    rootChangeBlocker: (projectId) =>
+      controlService.activeRuns(projectId).length > 0
+        ? 'active-runs'
+        : checks.projectBusy(projectId)
+          ? 'checks-running'
+          : undefined,
+    onRootChanged: (projectId) => {
+      // Builds and an open chat still read the old folder; both are dropped (a chat ends, as in removal).
+      codeMap.forget(projectId);
+      try {
+        assistant.end(projectId);
+      } catch (error) {
+        // No open chat is the usual case (404); anything else is logged, never blocking.
+        if (!(error instanceof HttpError && error.status === 404)) {
+          logger.log('warn', 'assistant not ended after a folder change', errorFields(error));
+        }
+      }
+    },
   });
   // Phase 4 board: one shared check runner for the whole server (ADR-0017: one check at a time).
-  const workspaceRepos = createWorkspaceRepositories(db, { now });
-  const projectHarness = createProjectHarness({ repos, workspace: workspaceRepos, now, logger });
-  const checkRunner = options.checkRunner ?? createCheckRunner({ logger, now });
+  // ADR-0041: one Docker client for the runner and the harness status.
+  const docker = createDockerClient({ logger });
+  const executionOf = (projectId: string) =>
+    workspaceRepos.projectExecution.get(projectId).settings;
+  // ADR-0045: when each dependency cache volume was last used; kept beside the database, not in it.
+  const depCacheUse = createDepCacheUse({
+    file: join(config.dataDir, 'dep-cache-use.json'),
+    now,
+    logger,
+  });
+  const projectHarness = createProjectHarness({
+    repos,
+    workspace: workspaceRepos,
+    now,
+    logger,
+    docker,
+    execution: executionOf,
+  });
+  const checkRunner =
+    options.checkRunner ??
+    createCheckRunner({
+      logger,
+      now,
+      docker,
+      execution: executionOf,
+      depCacheUse,
+    });
   const mainChecks = createMainChecks({
     dataDir: config.dataDir,
     runner: checkRunner,
@@ -254,6 +499,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     harness: projectHarness,
     publish: (n) => notifier.publish(n),
     logger,
+    // ADR-0043: setup and checks of a VM project never run in a folder its VM can write.
+    usesVm: (projectId) => projectRootOf(projectId) !== undefined,
   });
   const board = createBoardService({
     db,
@@ -279,6 +526,20 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     now,
     publish: (n) => notifier.publish(n),
   });
+  // ADR-0044 (proposed): the standing lead's stored state, for VM projects only (so never in demo
+  // mode). It stores and shows; nothing schedules or launches a lead session yet.
+  const projectLead =
+    projectVm === undefined
+      ? undefined
+      : createProjectLeadStore({
+          repos: projectLeadRepos,
+          // The reserved slot appears or goes with the switch.
+          onSwitch: () => sessions.poke(),
+          vm: workspaceRepos.projectVm,
+          projects: repos.projects,
+          workflowOf: (projectId) => workflow.effective(projectId),
+          logger,
+        });
   // Project skills (ADR-0018): "used by" and the delete guard follow the project's workflow graph
   // (ADR-0023), or its version 1 workflow when it has no graph yet.
   const skills = createSkillsService({
@@ -292,6 +553,113 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     git,
     logger,
     workflowOf: (projectId) => workflow.effective(projectId),
+  });
+
+  // ADR-0035: the project assistant, a read-only chat session per project, in memory only.
+  const assistant = createAssistantService({
+    sessions,
+    adapters: managedAdapters,
+    checkProvider: (provider) => controlService.checkProvider(provider),
+    projectOf: (projectId) => repos.projects.getById(projectId),
+    board,
+    workflowOf: (projectId) => workflow.effective(projectId),
+    skills,
+    agents,
+    ...(config.codeMap === 'on' && { codeMap }),
+    // CX-3b: the same deny-read list as the run's agents (the home secrets, the data folder,
+    // Claude's and Codex's config).
+    denyRead: () =>
+      fullAutoDenyRead({
+        homeDir: config.homeDir,
+        dataDir: config.dataDir,
+        claudeDir: config.claudeDir,
+        codexHome: config.codexHome,
+      }),
+    ingestManaged: (events) => {
+      pipeline.ingestEvents(events);
+    },
+    // ADR-0043: a chat of a project with a VM runs in it, in a read checkout of the project's
+    // HEAD inside its VM folder.
+    ...(vmRuntime !== undefined && {
+      vm: {
+        runtime: vmRuntime,
+        checkout: async (project: { id: string; rootPath: string }) => {
+          const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+            cwd: project.rootPath,
+          });
+          const checkout = await workspaceManager.assistantCheckout({
+            projectId: project.id,
+            projectRoot: project.rootPath,
+            commit: head.stdout.trim(),
+          });
+          return { cwd: checkout.cwd };
+        },
+        dropCheckout: (project: { id: string; rootPath: string }) =>
+          workspaceManager.dropReadCheckout({
+            projectId: project.id,
+            projectRoot: project.rootPath,
+            runId: 'assistant',
+          }),
+      },
+    }),
+    now,
+    logger,
+  });
+  assistantRef.current = assistant;
+
+  // ADR-0036: removing a project from ACP (its records and ACP's own folders, never the repo).
+  const removal = createProjectRemovalService({
+    db,
+    repos,
+    control: controlService,
+    checks,
+    assistant,
+    codeMap,
+    ...(projectVm !== undefined && { projectVm }),
+    depCache: {
+      // A setting that cannot be read may still have had volumes: ask Docker.
+      mayHaveVolumes: (projectId) => {
+        try {
+          return executionOf(projectId).backend === 'docker' || depCacheUse.hasProject(projectId);
+        } catch {
+          return true;
+        }
+      },
+      removeForProject: async (projectId) => {
+        const result = await docker.removeDepVolumes(projectId);
+        depCacheUse.forget(result.removed);
+      },
+    },
+    dataDir: config.dataDir,
+    logger,
+    publish: (n) => notifier.publish(n),
+  });
+  const projectRemoval: typeof removal = {
+    preview: (projectId) => removal.preview(projectId),
+    // A removed project's lead no longer holds a slot back.
+    remove: async (projectId) => {
+      try {
+        return await removal.remove(projectId);
+      } finally {
+        sessions.poke();
+      }
+    },
+  };
+
+  // ADR-0043 §7 (proposed): the saved policy, and its apply to a project VM (an enforcer only where
+  // the VM service is: demo mode stores the policy and has no VM to hold to it).
+  const projectPolicy = createProjectPolicyService({
+    repo: workspaceRepos.projectPolicy,
+    applyState: workspaceRepos.projectPolicyApply,
+    projectExists: (projectId) => repos.projects.getById(projectId) !== undefined,
+    hasVm: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+    runActive: (projectId) => controlService.vmInUse(projectId) || assistant.vmInUse(projectId),
+    ...(policyEnforcer !== undefined && { globalMode: () => policyEnforcer.mode() }),
+    ...(projectVm !== undefined && {
+      applyNow: (projectId) => projectVm.applyPolicy(projectId),
+      serialize: (_projectId, run) => projectVm.underLock(run),
+    }),
+    logger,
   });
 
   const app = createApp({
@@ -312,8 +680,14 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     board,
     workflow,
     tokens: createTokensService({ db }),
+    codeMap,
     skills: { skills, projectOf: (projectId) => repos.projects.getById(projectId) },
     agents: { agents, projectOf: (projectId) => repos.projects.getById(projectId) },
+    ...(controlService.enabled && { assistant }),
+    projectRemoval,
+    ...(projectVm !== undefined && { projectVm }),
+    ...(projectLead !== undefined && { projectLead }),
+    projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
   await controlService.start();
@@ -324,6 +698,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   } catch (error) {
     logger.log('warn', 'orphan check checkout cleanup failed', errorFields(error));
   }
+  // ADR-0041 §6: check containers a crash left behind. Only when a project runs its checks in
+  // Docker, so a server whose projects all run on the host never starts `docker`.
+  if (workspaceRepos.projectExecution.listDockerProjectIds().length > 0) {
+    try {
+      const projectIds = new Set(repos.projects.list().map((p) => p.id));
+      const { removed } = await checkRunner.sweep(projectIds);
+      logger.log('info', 'leftover check containers removed', { removed });
+    } catch (error) {
+      logger.log('warn', 'check container sweep failed', errorFields(error));
+    }
+  }
 
   let server: Server;
   try {
@@ -332,12 +717,20 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       s.once('error', reject);
     });
   } catch (error) {
+    assistant.close();
+    await assistant.idle();
     await checks.close();
     await controlService.close();
     db.close();
     throw error;
   }
   scheduler.start();
+  if (projectVm !== undefined) {
+    // ADR-0043 §5: project VMs a crash or a failed removal left behind. Not awaited: sbx may be slow.
+    projectVm.reconcile().catch((error: unknown) => {
+      logger.log('warn', 'project vm reconcile failed', errorFields(error));
+    });
+  }
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : config.port;
   logger.log('info', 'server listening', { host: config.host, port, mode: config.mode });
@@ -352,6 +745,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       await scheduler.stop();
       // A running check is stopped; agents are aborted without recording anything, and the next
       // start marks them NEEDS_REVIEW.
+      // ADR-0035: the assistant's chats end with the app; nothing about them remains.
+      assistant.close();
+      // ADR-0043: a chat's agent in its VM is stopped before the app is gone.
+      await assistant.idle();
       await checks.close();
       await controlService.close();
       db.close();

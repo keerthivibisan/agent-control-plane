@@ -3,12 +3,24 @@ import type {
   ManagedAgentHandle,
   ManagedAgentSpec,
   ManagedCallbacks,
+  ManagedCapabilities,
   ManagedExecutionAdapter,
   ManagedFailureCode,
 } from '@acp/core';
-import { MAX_AGENT_BYTES, MAX_CONTEXT_BYTES, SkillNameSchema } from '@acp/core';
+import {
+  ASSISTANT_INSTRUCTIONS,
+  GIT_BROKER_INSTRUCTIONS,
+  hasGitBrokerTools,
+  RESEARCHER_INSTRUCTIONS,
+  MAX_AGENT_BYTES,
+  MAX_CONTEXT_BYTES,
+  MAX_REPO_MAP_BYTES,
+  SkillNameSchema,
+} from '@acp/core';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { applyVm, vmOf } from './vm.js';
+import type { VmSpawner } from './vm.js';
 import { applyProtection, classifyStartupError, launchProtectionOf } from './full-auto.js';
 import type { LaunchProtection } from './full-auto.js';
 import { GIT_DENY_RULES, gitGuardHooks } from './branch-guard.js';
@@ -52,6 +64,11 @@ export interface ManagedClaudeCodeOptions {
    * default (the process inherits `process.env`).
    */
   env?: Readonly<Record<string, string>>;
+  /**
+   * ADR-0043: starts Claude Code inside the agent's project VM (`spec.vm`). An agent with a VM
+   * never starts without it: it ends with `vm-unavailable`, never on the host.
+   */
+  vmSpawner?: VmSpawner;
 }
 
 /**
@@ -80,6 +97,14 @@ export class ManagedAgentEndedError extends Error {
     this.name = 'ManagedAgentEndedError';
   }
 }
+
+/** A query that yields nothing: an agent refused before its CLI started (ADR-0043). */
+const NO_QUERY: ManagedQuery = {
+  async *[Symbol.asyncIterator]() {
+    // Nothing runs.
+  },
+  interrupt: () => Promise.resolve(),
+};
 
 function userMessage(text: string): SDKUserMessage {
   return { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
@@ -111,13 +136,20 @@ export function agentFileHeading(name: string): string {
  * The SDK system prompt for one agent: always Claude Code's own prompt (coordinator decision
  * 2026-10-13 — leaving it unset makes SDK 0.3.296 send an empty prompt, so agents would lack
  * Claude Code's tool and safety guidance), with appended, in this order:
+ * - the repository map of the run's base commit (ADR-0034 §4), capped at `MAX_REPO_MAP_BYTES`:
+ *   first, so every agent of a run shares the same prompt prefix (provider prompt caching);
  * - the project context when there is any (ADR-0012 amendment), capped at `MAX_CONTEXT_BYTES`;
  * - the stage agent file's instructions (ADR-0019 §6) under a heading naming the file, capped at
- *   `MAX_AGENT_BYTES`.
+ *   `MAX_AGENT_BYTES`;
+ * - for the project assistant (ADR-0035), its role instructions (`ASSISTANT_INSTRUCTIONS`); for a
+ *   researcher (ADR-0037 §3), `RESEARCHER_INSTRUCTIONS`;
+ * - for an agent with the git broker's tools (ADR-0043), `GIT_BROKER_INSTRUCTIONS`.
  * The stage brief is the first user message, so it follows both.
  */
 export function systemPromptFor(spec: ManagedAgentSpec): NonNullable<Options['systemPrompt']> {
   const parts: string[] = [];
+  const repoMap = spec.repoMap ?? '';
+  if (repoMap.trim() !== '') parts.push(capUtf8(repoMap, MAX_REPO_MAP_BYTES));
   const context = spec.context ?? '';
   if (context.trim() !== '') parts.push(capUtf8(context, MAX_CONTEXT_BYTES));
   const profile = spec.profile;
@@ -126,13 +158,18 @@ export function systemPromptFor(spec: ManagedAgentSpec): NonNullable<Options['sy
       `${agentFileHeading(profile.name)}\n${capUtf8(profile.instructions, MAX_AGENT_BYTES)}`,
     );
   }
+  if (spec.kind === 'assistant') parts.push(ASSISTANT_INSTRUCTIONS);
+  // ADR-0037 §3: the researcher's limits and its one findings call, in the same words on Codex.
+  if (spec.kind === 'researcher') parts.push(RESEARCHER_INSTRUCTIONS);
+  // ADR-0043: an agent in a project's VM asks the host about git; it has no git of its own.
+  if (spec.leadTools !== undefined && hasGitBrokerTools(spec)) parts.push(GIT_BROKER_INSTRUCTIONS);
   if (parts.length === 0) return { type: 'preset', preset: 'claude_code' };
   return { type: 'preset', preset: 'claude_code', append: parts.join('\n\n') };
 }
 
 /**
- * SDK options for one agent (ADR-0012, ADR-0013, ADR-0019). Never `bypassPermissions`; no
- * settings files load; `strictMcpConfig` keeps every MCP server except ours out. Ours carries the
+ * SDK options for one agent (ADR-0012, ADR-0013, ADR-0019). Never `bypassPermissions` (not in a
+ * project VM either, ADR-0043 §6); no settings files load; `strictMcpConfig` keeps every MCP server except ours out. Ours carries the
  * role's tools (`managedToolNames`): the lead's set, the planner's `submit_plan`, the reviewer's
  * `post_review`, a worker's and the tester's `report_work` (ADR-0026 §3), plus child management
  * for a worker with `canStartHelpers`; only when the server passes a handler (`leadTools`). The
@@ -145,6 +182,7 @@ export function buildOptions(
   abortController: AbortController,
   env?: Readonly<Record<string, string>>,
   protection: LaunchProtection | null = launchProtectionOf(spec),
+  vmSpawner?: VmSpawner,
 ): Options {
   const options: Options = {
     cwd: spec.cwd,
@@ -208,7 +246,14 @@ export function buildOptions(
   // ADR-0022, ADR-0023 §5: a helper or tester whose node runs Full auto gets auto mode inside the
   // OS sandbox; one whose Full auto node was tightened keeps the sandbox in `default`. Everyone
   // else keeps `default` and the gate above. Never for the lead, planner, reviewers or follow-ups.
-  if (protection !== null && (spec.kind === 'worker' || spec.kind === 'tester')) {
+  // ADR-0043: an agent in its project's VM gets the VM, not the OS sandbox, for every role. Its
+  // Full auto keeps auto mode, since the host's gate and the VM boundary still apply.
+  const vm = vmOf(spec);
+  if (vm !== null) {
+    // `startAgent` refuses a VM agent without a spawner before it gets here.
+    if (vmSpawner === undefined) throw new Error('No VM spawner for a VM agent');
+    applyVm(options, vm, vmSpawner, protection);
+  } else if (protection !== null && (spec.kind === 'worker' || spec.kind === 'tester')) {
     if (spec.followUp === undefined) applyProtection(options, spec, protection, env);
   }
   return options;
@@ -220,8 +265,9 @@ export function buildOptions(
  *   its id and usage keeps flowing to the lead through its session link; `cwd` is the lead's own
  *   folder (the caller passes the project root), where the session is stored;
  * - answers only: the `tools` base set is `Read`, `Grep`, `Glob` (narrowed further by the lead
- *   stage's agent file), with the read-only `disallowedTools` plus subagents; no MCP server at all
- *   (no control-plane tools); no skills plugin;
+ *   stage's agent file), with the read-only `disallowedTools` plus subagents; our MCP server only
+ *   with the read-only `code_map` (ADR-0034 §4, when the server passes a handler; `buildOptions`
+ *   set it from `managedToolNames`); no skills plugin;
  * - the options are passed again in full, since a resumed process restores none of them.
  * `allowedTools` is never set. The input closes after the one turn (`specKeepsInputOpen`).
  */
@@ -230,7 +276,6 @@ function applyFollowUp(options: Options, spec: ManagedAgentSpec, resumeSessionId
   options.forkSession = false;
   options.tools = [...followUpToolNames(spec)];
   options.disallowedTools = [...FOLLOW_UP_DISALLOWED_TOOLS];
-  options.mcpServers = {};
   delete options.plugins;
   delete options.skills;
 }
@@ -246,6 +291,18 @@ function applyFollowUp(options: Options, spec: ManagedAgentSpec, resumeSessionId
  * the owner's plan comments, until `abort()`. A follow-up turn of an ended lead (ADR-0020) takes
  * its one message and ends after that turn.
  */
+/** Claude Code honours every managed capability (ADR-0031) except `denyRead`: its reads are
+ * denied by Full auto's sandbox (`fullAuto.denyRead`), not for every agent. */
+export const CLAUDE_CODE_CAPABILITIES: ManagedCapabilities = Object.freeze({
+  skills: true,
+  profileTools: true,
+  fullAuto: true,
+  denyRead: false,
+  leadTools: true,
+  followUp: true,
+  projectVm: true,
+});
+
 export function createManagedClaudeCode(
   options: ManagedClaudeCodeOptions = {},
 ): ManagedExecutionAdapter {
@@ -253,8 +310,9 @@ export function createManagedClaudeCode(
   const env = options.env;
   return {
     provider: 'claude-code',
+    capabilities: CLAUDE_CODE_CAPABILITIES,
     start(spec, callbacks) {
-      return startAgent(run, spec, callbacks, env);
+      return startAgent(run, spec, callbacks, env, options.vmSpawner);
     },
   };
 }
@@ -264,6 +322,7 @@ function startAgent(
   spec: ManagedAgentSpec,
   callbacks: ManagedCallbacks,
   env: Readonly<Record<string, string>> | undefined,
+  vmSpawner: VmSpawner | undefined,
 ): ManagedAgentHandle {
   const abortController = new AbortController();
   let input = new AsyncQueue<SDKUserMessage>();
@@ -273,16 +332,20 @@ function startAgent(
 
   input.push(userMessage(spec.prompt));
   const protection = launchProtectionOf(spec);
-  let q = run({
-    prompt: input,
-    options: buildOptions(spec, callbacks, abortController, env, protection),
-  });
+  // ADR-0043: a VM agent without the server's spawner never starts, in the VM or on the host.
+  const inVm = vmOf(spec) !== null;
+  const noSpawner = inVm && vmSpawner === undefined;
+  const options = (forSpec: ManagedAgentSpec): Options =>
+    buildOptions(forSpec, callbacks, abortController, env, protection, vmSpawner);
+  let q: ManagedQuery = noSpawner ? NO_QUERY : run({ prompt: input, options: options(spec) });
 
   // ADR-0022: a protected agent (the sandbox, with or without auto mode) never runs unprotected.
-  const sandboxed = protection !== null;
+  // ADR-0043: in a VM there is no OS sandbox to be unavailable, but Full auto still has to be in
+  // auto mode, or the agent ends before any tool runs.
+  const sandboxed = protection !== null && !inVm;
   const fullAuto = protection?.autoMode === true;
   // Why the agent could not run protected, once known.
-  let failure: ManagedFailureCode | null = null;
+  let failure: ManagedFailureCode | null = noSpawner ? 'vm-unavailable' : null;
   // P-D: a rework turn that resumes the helper's saved session, until it falls back to a new one.
   let resuming = spec.followUp === undefined && (spec.rework?.resumeSessionId ?? null) !== null;
   // The session answered (a model message or a tool call): its resume worked.
@@ -339,6 +402,10 @@ function startAgent(
       if (sandboxed && failure === null && error instanceof Error) {
         failure = classifyStartupError([error.message]);
       }
+      // ADR-0043: the VM's CLI could not be started or reached before the session began. Not
+      // while a resume is still being tried: that failure may be a lost conversation, which falls
+      // back to a new session first (and the new session's failure then counts).
+      if (inVm && failure === null && !state.started && !resuming) failure = 'vm-unavailable';
       return 'threw';
     }
   };
@@ -372,10 +439,7 @@ function startAgent(
     state.started = false;
     lastResult = null;
     const fresh: ManagedAgentSpec = { ...spec, rework: { resumeSessionId: null } };
-    q = run({
-      prompt: input,
-      options: buildOptions(fresh, callbacks, abortController, env, protection),
-    });
+    q = run({ prompt: input, options: options(fresh) });
   };
 
   const pump = async (): Promise<void> => {

@@ -1,6 +1,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
+import { backupBeforeMigration, type BackupOptions } from './backup.js';
 import { DbError } from './errors.js';
 import { runMigrations, type MigrationOptions } from './migrations.js';
 
@@ -19,6 +20,12 @@ export interface OpenDatabaseOptions extends MigrationOptions {
   migrate?: boolean;
   /** SQLite `busy_timeout` in milliseconds. Default 5000 (ADR-0003). */
   busyTimeoutMs?: number;
+  /**
+   * Back an existing database up before pending migrations change it (never for a new, empty or
+   * in-memory database, or when nothing is pending). A failed backup stops the open with a
+   * `BackupError` before any migration runs.
+   */
+  backup?: BackupOptions;
 }
 
 const MEMORY = ':memory:';
@@ -47,7 +54,21 @@ export function openDatabase(path: string, options: OpenDatabaseOptions = {}): A
 
   try {
     applyPragmas(connection, isMemory, options.busyTimeoutMs ?? 5000);
-    if (options.migrate ?? true) runMigrations(connection, options);
+    if (options.migrate ?? true) {
+      const { backup } = options;
+      runMigrations(connection, {
+        ...options,
+        ...(backup !== undefined &&
+          !isMemory && {
+            beforeApply: ({ pending, appliedCount }) => {
+              if (appliedCount === 0) return; // a new database has nothing to lose
+              const first = pending[0];
+              if (first !== undefined)
+                backupBeforeMigration(connection, path, first.version, backup);
+            },
+          }),
+      });
+    }
   } catch (error) {
     connection.close();
     throw error;

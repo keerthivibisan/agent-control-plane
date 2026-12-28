@@ -21,13 +21,41 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
   the merged v0.4.0 release. The ADR and CR review labels still need maintainer reconciliation
   with the safety wording below. Plan and status:
   [docs/conflict-resolution/](docs/conflict-resolution/README.md).
+- **Codex as a second managed provider (CX series, ADR-0031 accepted 2026-11-07):** merged into
+  `dev` (PR #18). Each workflow block picks Claude or Codex. Plan and status:
+  [docs/codex/](docs/codex/README.md). Observation of Codex session files stays out of scope.
+- **Code map (CM series, ADR-0034 accepted 2026-11-08):** in progress on
+  `feature/codemap/code-map`. A local, deterministic code map per project for agents (a short
+  repository map, a `code_map` tool, plan-to-helper context) and a Code map page for people. Plan
+  and status: [docs/code-map/](docs/code-map/README.md).
+- **Project assistant (AS series, ADR-0035 accepted 2026-11-09):** in progress on
+  `feature/assistant/project-assistant`. A floating chat on project pages (ticket status, project
+  questions, writing skills and agent definitions in Approve or Auto mode); the chat is kept for the
+  session only. Plan and status: [docs/assistant/](docs/assistant/README.md).
+- **Flexible workflows (AR series, ADR-0037 accepted 2026-11-09):** done 2026-11-13 on
+  `feature/workflow/arrows`. One Agent block whose role comes from typed, labelled arrows
+  (research, plan, implement, review, test, custom); several planners with the owner picking one;
+  review fan-out; workflow graph version 3. Plan and status: [docs/arrows/](docs/arrows/README.md).
+- **Failure routing (FR series, ADR-0038 accepted 2026-11-14):** done 2026-11-14 on
+  `feature/workflow/failure-routing`. Structured test results, a failure context for the lead,
+  When arrows routing tests, checks, review, harness and conflict failures to a helper, the lead or
+  the code's author, and the workflow described to the lead in words. Plan and status:
+  [docs/failure-routing/](docs/failure-routing/README.md).
+- **Workflows by ticket type (TT series, ADR-0039 accepted 2026-11-15):** done 2026-11-15 on
+  `feature/workflow/ticket-types`. Agent blocks that run only for some ticket types, runs that
+  follow their ticket's type, and a behaviour-driven (BDD) template. Plan and status:
+  [docs/ticket-types/](docs/ticket-types/README.md).
+- **The run map (RM series, ADR-0040 accepted 2026-11-15):** done 2026-11-15 on
+  `feature/workflow/run-map`. The lead's playbook (the workflow in run order, in the lead's brief
+  and beside the canvas), stage columns on the canvas, link colours by family and "When to use" on
+  every block. Plan and status: [docs/run-map/](docs/run-map/README.md).
 - **How it was built:** mostly by coding agents under these rules. The plans of earlier series are
   in [docs/history/](docs/history/README.md), kept for provenance; they are not instructions.
 - **Out of scope until their phase starts** ([docs/roadmap.md](docs/roadmap.md)):
   - Phase 2 items (pricing table, OTel, purge and retention) unless an accepted issue or ADR
     includes them;
   - Harness Lab experiments (Phase 5);
-  - a Codex adapter (Phase 6);
+  - observation of Codex session files (Phase 6; managed Codex runs are the CX series above);
   - recommendations (Phase 7).
 
   Do not build these, even partially. Propose them in an issue first.
@@ -84,7 +112,8 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
 8. **Local only.**
    - No runtime network calls, telemetry, or uploads. Two exceptions:
      - the `claude` process the Agent SDK starts for a managed run talks to Anthropic's API, as
-       Claude Code always does (ADR-0012);
+       Claude Code always does (ADR-0012), and likewise the `codex app-server` process the Codex
+       adapter starts talks to OpenAI with the owner's own Codex login (ADR-0031);
      - **ADR-0025:** on the owner's click only, the server pushes a ticket branch to the project's
        own `origin` and opens, reads or merges its pull request with the owner's GitHub CLI login
        (`gh`). It never reads or stores a token, and nothing runs on a timer or for an agent.
@@ -93,7 +122,8 @@ agent sessions. The first provider is Claude Code. Overview: [README.md](README.
        the verification route permits it. Off by default; never for an agent's own request.
    - The server binds `127.0.0.1`.
    - No shell execution from any input. Managed runs follow ADR-0013: only `git`, the SDK-spawned
-     `claude`, `gh` (ADR-0025) and the project's own harness setup steps and checks (ADR-0017,
+     `claude`, the adapter-spawned `codex app-server` (ADR-0031), `gh` (ADR-0025), `sbx` for project
+     VMs (ADR-0043, proposed) and the project's own harness setup steps and checks (ADR-0017,
      ADR-0027), as argument arrays; no text ever reaches a shell.
 9. **Demo data stays demo.** The demo adapter runs in tests or `ACP_MODE=demo` only, against a
    separate database file. Never seed the live database.

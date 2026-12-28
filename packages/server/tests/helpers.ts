@@ -194,6 +194,9 @@ export async function setupApp(
     extraAdapters?: ObservationAdapter[];
     /** Used by the pipeline, scheduler, error handler and hook receiver. */
     logger?: Logger;
+    /** A project folder change waits while this says why not (runs, checks). */
+    rootChangeBlocker?: (projectId: string) => 'active-runs' | 'checks-running' | undefined;
+    onRootChanged?: (projectId: string) => void;
   } = {},
 ) {
   const logger = options.logger ?? silentLogger;
@@ -237,6 +240,10 @@ export async function setupApp(
     normalizeRoot: options.normalizeRoot ?? ((p) => Promise.resolve(p)),
     publish: base.publish,
     requestPoll: () => void polls.push(1),
+    ...(options.rootChangeBlocker !== undefined && {
+      rootChangeBlocker: options.rootChangeBlocker,
+    }),
+    ...(options.onRootChanged !== undefined && { onRootChanged: options.onRootChanged }),
   });
   const notifier = base.notifier;
   const hookToken = 'a'.repeat(64);

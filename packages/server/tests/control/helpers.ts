@@ -12,7 +12,14 @@ import {
 import { createGitRunner, createWorkspaceManager } from '../../src/workspace/index.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
-import { createFakeManagedAdapter, type FakeManagedAdapter } from './fake-adapter.js';
+import {
+  createFakeManagedAdapter,
+  type FakeAdapterOptions,
+  type FakeManagedAdapter,
+} from './fake-adapter.js';
+import { roomySessions } from './roomy-sessions.js';
+import type { FakeVmRuntime } from './vm-helpers.js';
+import { emulatedVm } from '../workspace/vm-reach.js';
 
 /**
  * The full app over a temp-file database with the control service wired to a scripted fake
@@ -37,6 +44,13 @@ export interface ControlSetupOptions {
   dataDir?: string;
   repo?: string;
   clock?: { now: Date };
+  /**
+   * ADR-0043: a fake VM runtime. The service and its workspace manager then see the projects the
+   * test gives a VM (`enableVm`), and the fake Claude adapter can run in a VM.
+   */
+  vm?: FakeVmRuntime;
+  /** Options of the fake managed adapter (an availability check, say). */
+  adapter?: FakeAdapterOptions;
   overrides?: Partial<ControlServiceDeps>;
 }
 
@@ -55,13 +69,25 @@ export async function setupControl(options: ControlSetupOptions = {}) {
     repos.projects.getByRootPath(repo) ?? repos.projects.insert({ name: 'app', rootPath: repo });
   const dataDir = options.dataDir ?? tempDir('acp-control-data-');
   const git = createGitRunner({ env: GIT_TEST_ENV });
-  const fake: FakeManagedAdapter = createFakeManagedAdapter();
+  const vm = options.vm;
+  const fake: FakeManagedAdapter = createFakeManagedAdapter({
+    ...options.adapter,
+    ...(vm !== undefined && { projectVm: true }),
+  });
+  // ADR-0043 §6: the VM side of the VM folder, emulated on the host (tests/workspace/vm-reach.ts).
+  const vmReach = vm === undefined ? undefined : emulatedVm(vm.projectRootOf);
+  const workspaces = createWorkspaceManager({
+    dataDir,
+    git,
+    ...(vm !== undefined && { projectRootOf: vm.projectRootOf, vmReach }),
+  });
   const clock = options.clock ?? { now: CONTROL_NOW };
   const control = createControlService({
     db,
     repos,
-    adapter: fake.adapter,
-    workspaces: createWorkspaceManager({ dataDir, git }),
+    adapters: new Map([[fake.adapter.provider, fake.adapter]]),
+    workspaces,
+    ...(vm !== undefined && { vmRuntime: vm, projectRootOf: vm.projectRootOf, vmReach }),
     git,
     dataDir,
     enabled: options.enabled ?? true,
@@ -69,6 +95,8 @@ export async function setupControl(options: ControlSetupOptions = {}) {
     now: () => clock.now,
     publish: base.publish,
     sweepIntervalMs: null,
+    // See `roomySessions`; a test of the cap passes its own in `overrides`.
+    sessions: roomySessions(),
     ...options.overrides,
   });
   open.push(control);
@@ -143,6 +171,12 @@ export async function setupControl(options: ControlSetupOptions = {}) {
     startRun,
     startWorker,
     detail,
+    workspaces,
+    /** ADR-0043: gives the project a VM (its folder); returns the folder. */
+    enableVm: (): string => {
+      if (vm === undefined) throw new Error('setupControl was called without a VM runtime');
+      return vm.enable(project.id, dataDir);
+    },
     worktree: (runId: string, agentId: string) => join(dataDir, 'worktrees', runId, agentId),
   };
 }

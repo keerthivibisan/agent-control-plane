@@ -11,7 +11,8 @@ import {
   resolveRunOptions,
   ticketStage,
   tightenMode,
-  validateWorkflowGraph,
+  specialiseForTicket,
+  validateWorkflowGraphV3,
   type Attachment,
   type CheckRun,
   type SetupRun,
@@ -25,7 +26,7 @@ import {
   type TicketRunOptions,
   type TicketStage,
   type TokenCounts,
-  type WorkflowGraph,
+  type WorkflowGraphV3,
   type WorkflowProgram,
 } from '@acp/core';
 import {
@@ -34,6 +35,7 @@ import {
   CreateRepoProjectRequestSchema,
   CreateRepositoryRequestSchema,
   CreateTicketRequestSchema,
+  DependencyCacheRequestSchema,
   MoveTicketRequestSchema,
   PlanDecisionRequestSchema,
   StartTicketRequestSchema,
@@ -77,6 +79,7 @@ import {
   deriveRunWorkflow,
   isActiveAgentStatus,
   runSettingsFromSetup,
+  ticketResearcherPrompt,
   ticketRunPrompts,
   type RunLimits,
   type RunState,
@@ -171,10 +174,14 @@ export function workflowCannotRun(errors: number, first: string): HttpError {
 
 export interface BoardService {
   createRepoProject(body: unknown): Promise<ProjectDto>;
-  removeProject(projectId: string): void;
   getSetup(projectId: string): Promise<ProjectAgentSetup>;
   putSetup(projectId: string, body: unknown): ProjectAgentSetup;
   harnessStatus(projectId: string): Promise<HarnessStatusDto>;
+  /**
+   * ADR-0045: switches the dependency cache of setup steps on or off. Only for a project on the
+   * docker backend (`not_docker`, 409, otherwise); the owner's action, never the manifest's.
+   */
+  setDependencyCache(projectId: string, body: unknown): Promise<HarnessStatusDto>;
   runMainChecks(projectId: string): Promise<CheckRun[]>;
   /** Past "Run checks now" results on the main branch, newest first (R-E's history). */
   mainCheckHistory(projectId: string, limit?: number): CheckRun[];
@@ -203,6 +210,12 @@ export interface BoardService {
   attachmentContent(id: string): { attachment: Attachment; path: string };
   deleteAttachment(id: string): Promise<void>;
   decidePlan(ticketId: string, planId: string, body: unknown): TicketDetailDto;
+  /**
+   * ADR-0037 §4: the owner's decision on the plan options of the ticket's current run (several
+   * planners): approve one (`planOptionId`, required when two or more wait) or ask every planner
+   * for changes (`PlanDecisionRequest`).
+   */
+  decidePlanOption(ticketId: string, body: unknown): TicketDetailDto;
   runChecks(runId: string): CheckRun[];
   runAgentChecks(runId: string, agentRunId: string): Promise<CheckRun[]>;
   /** ADR-0025: what the app can do with the project's `origin` (`gh` by exit code only). */
@@ -541,6 +554,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       runs,
       currentRun,
       plans: plansWithDeciders(ticketId),
+      // ADR-0037 §4: the current run's plan options (several planners).
+      planOptions:
+        ticket.currentRunId === null ? [] : ws.planOptions.listForRun(ticket.currentRunId),
       // ADR-0026: each with its kind (derived for older comments) and attachments.
       comments: toCommentDtos(
         ws.comments.listForTicket(ticketId),
@@ -574,17 +590,22 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
   // ------------------------------------------------------------------ run start (ADR-0023)
 
   /**
-   * Validates the graph as the editor and the PUT do, then compiles it with the run's context;
-   * any error refuses the start with 409 `workflow_invalid` before the run is created.
+   * Validates the stored workflow as the editor and the PUT do, then compiles the graph the
+   * ticket's type runs with the run's context; any error refuses the start with 409
+   * `workflow_invalid` before the run is created. The stored workflow is the one validated: the
+   * run graph has no `ticketTypes` left (ADR-0039), so the per-type rule sees nothing there.
    */
   function runnableProgram(
-    graph: WorkflowGraph,
+    stored: WorkflowGraphV3,
+    graph: WorkflowGraphV3,
     context: CompileContext,
     setup: ProjectAgentSetup,
   ): WorkflowProgram {
-    const issues = validateWorkflowGraph(graph, {
+    const issues = validateWorkflowGraphV3(stored, {
       maxConcurrentHelpers: setup.maxConcurrentHelpers,
       projectMode: context.projectMode,
+      // ADR-0031: a Codex node in Full auto is refused here too (CX-4), before the run exists.
+      ...(context.projectProvider !== undefined && { projectProvider: context.projectProvider }),
     });
     const errors = issues.filter((i) => i.severity === 'error');
     if (errors.length > 0) throw workflowCannotRun(errors.length, errors[0]?.message ?? '');
@@ -601,7 +622,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
   /** What every ticket run gets, whichever workflow it follows. */
   function runBase(
     ticket: Ticket,
-    prompts: { leadPrompt: string; plannerPrompt?: string },
+    prompts: { leadPrompt: string; plannerPrompt?: string; researcherPrompt?: string },
     limits: RunLimits,
     budget: RunBudget,
   ) {
@@ -611,6 +632,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       title: `${ticket.key} ${ticket.title}`,
       leadPrompt: prompts.leadPrompt,
       ...(prompts.plannerPrompt !== undefined && { plannerPrompt: prompts.plannerPrompt }),
+      ...(prompts.researcherPrompt !== undefined && {
+        researcherPrompt: prompts.researcherPrompt,
+      }),
       limits,
       budget,
       inTransaction: (runId: string) => {
@@ -790,24 +814,6 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       return created;
     },
 
-    removeProject(projectId) {
-      project(projectId);
-      // ADR-0016: tickets are never deleted, so a project with tickets (or runs) stays registered.
-      if (
-        ws.tickets.countForProject(projectId) > 0 ||
-        orch.runs.list({ projectId, limit: 1 }).length > 0
-      ) {
-        throw new HttpError(
-          409,
-          'project_has_history',
-          'This project has tickets or agent runs, which are kept as history, so it stays in the app',
-        );
-      }
-      deps.repos.projects.remove(projectId);
-      notice('projects-changed', { projectId });
-      logger.log('info', 'project removed', { projectId });
-    },
-
     getSetup: setupFor,
 
     putSetup(projectId, body) {
@@ -830,6 +836,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         branching: branchingInput,
         setupNetwork: networkInput,
         automation: automationInput,
+        provider: providerInput,
         ...rest
       } = input;
       const branching =
@@ -839,6 +846,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       // ADR-0030: an absent policy keeps the stored one; `null` resets it to the defaults.
       const automation =
         automationInput === undefined ? stored?.automation : (automationInput ?? undefined);
+      // ADR-0031: an absent default provider keeps the stored one; `null` removes it (Claude Code).
+      const provider =
+        providerInput === undefined ? stored?.provider : (providerInput ?? undefined);
       try {
         const saved = ws.projectSetup.upsert({
           projectId,
@@ -849,6 +859,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           ...(branching !== undefined && { branching }),
           ...(setupNetwork !== undefined && { setupNetwork }),
           ...(automation !== undefined && { automation }),
+          ...(provider !== undefined && { provider }),
         });
         notice('projects-changed', { projectId });
         return saved;
@@ -866,6 +877,21 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
 
     async harnessStatus(projectId) {
       return deps.harness.status(project(projectId), { fresh: true });
+    },
+
+    async setDependencyCache(projectId, body) {
+      const found = project(projectId);
+      const input = DependencyCacheRequestSchema.parse(body);
+      const current = ws.projectExecution.get(projectId).settings;
+      if (current.backend !== 'docker') {
+        throw new HttpError(
+          409,
+          'not_docker',
+          'The dependency cache is only for projects that run their setup steps in Docker',
+        );
+      }
+      ws.projectExecution.upsert(projectId, { ...current, cacheDeps: input.enabled });
+      return deps.harness.status(found, { fresh: true });
     },
 
     runMainChecks: (projectId) => deps.checks.runOnMain(projectId),
@@ -1041,6 +1067,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         maxReworkRounds: effective.options.maxReworkRounds,
       };
       let run: RunDetailDto;
+      let skippedBlocks: string[] = [];
       if (legacy && workflow.v1 !== undefined) {
         // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
         const prompts = ticketRunPrompts(ticket, limits, workflow.v1, { fullAuto: false });
@@ -1060,31 +1087,43 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           projectMode: projectApprovals.mode,
           approvalCeilings,
           maxConcurrentHelpers: limits.maxConcurrentHelpers,
+          // ADR-0031: agent nodes without a provider take the project's default.
+          ...(setup.provider !== undefined && { projectProvider: setup.provider }),
           ...(effective.source.reviewer !== 'project' && { reviewer: effective.options.reviewer }),
           ...(effective.source.maxReworkRounds !== 'project' && {
             maxReworkRounds: effective.options.maxReworkRounds,
           }),
         };
-        const program = runnableProgram(workflow.graph, graphContext, setup);
+        // ADR-0039: the run follows the graph its ticket's type runs; blocks set to other ticket
+        // types are left out before validation, so the engine and the live graph never see them.
+        const forTicket = specialiseForTicket(workflow.graph, ticket.type);
+        skippedBlocks = forTicket.skipped.map((n) => n.id);
+        const program = runnableProgram(workflow.graph, forTicket.graph, graphContext, setup);
         // The run's own mode: the project's, tightened. The engine falls back to it for an agent
         // it cannot map to a node, so that fallback is never looser than the ceilings.
         const approvals = {
           mode: tightenMode(null, projectApprovals.mode, ...approvalCeilings).mode,
           commands: projectApprovals.commands,
         };
-        const prompts = ticketRunPrompts(
-          ticket,
-          limits,
-          { plannerMode: program.planner === null ? 'lead' : 'separate' },
-          // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
-          { fullAuto: program.planAutoApprove },
-        );
+        const prompts = {
+          ...ticketRunPrompts(
+            ticket,
+            limits,
+            { plannerMode: program.planner === null ? 'lead' : 'separate' },
+            // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
+            { fullAuto: program.planAutoApprove },
+          ),
+          // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
+          ...(program.researchers.length > 0 && {
+            researcherPrompt: ticketResearcherPrompt(ticket),
+          }),
+        };
         checkUnchanged(ticket);
         run = deps.control.createTicketRun({
           ...runBase(ticket, prompts, limits, budget),
           // A version 1 project's runs keep its workflow too, for the version 1 live view.
           ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
-          graph: workflow.graph,
+          graph: forTicket.graph,
           graphContext,
           ...(!legacy && { reviewLoop, approvals }),
         });
@@ -1099,6 +1138,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         approvalModeFrom: legacy ? null : effective.source.approvalMode,
         reviewerFrom: legacy ? null : effective.source.reviewer,
         maxReworkRoundsFrom: legacy ? null : effective.source.maxReworkRounds,
+        // ADR-0039: the ids of the blocks this ticket's type skips (ids, never labels).
+        skippedBlocks: skippedBlocks.join(' '),
         workflow: workflow.stored,
       });
       return detail(ticketId);
@@ -1259,6 +1300,13 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       if (plan === undefined || plan.ticketId !== ticketId) {
         throw new HttpError(404, 'plan_not_found', `Plan ${planId} not found on this ticket`);
       }
+      if (input.planOptionId !== undefined) {
+        throw new HttpError(
+          400,
+          'invalid_input',
+          'A plan option is decided on the ticket’s plan options, not on a plan',
+        );
+      }
       if (!deps.control.enabled) throw managedDisabled();
       deps.control.decidePlan(plan.runId, planId, input.decision, input.comment);
       // The engine only sends the comment to the lead; it is kept on the ticket (ADR-0016).
@@ -1272,6 +1320,33 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         });
       }
       notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: plan.runId });
+      return detail(ticketId);
+    },
+
+    decidePlanOption(ticketId, body) {
+      const ticket = ticketOrThrow(ticketId);
+      const input = PlanDecisionRequestSchema.parse(body);
+      const runId = ticket.currentRunId;
+      if (runId === null || ws.planOptions.listForRun(runId).length === 0) {
+        throw new HttpError(409, 'plan_not_pending', 'No plan options are waiting on this ticket');
+      }
+      if (!deps.control.enabled) throw managedDisabled();
+      deps.control.decidePlanOption(runId, input.decision, {
+        ...(input.planOptionId !== undefined && { planOptionId: input.planOptionId }),
+        ...(input.comment !== undefined && { comment: input.comment }),
+      });
+      // As for a single plan, the engine only sends the comment; it is kept on the ticket.
+      if (input.comment !== undefined) {
+        ws.comments.insert({
+          ticketId,
+          runId,
+          planId: null,
+          author: 'owner',
+          body: input.comment,
+          kind: 'comment',
+        });
+      }
+      notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId });
       return detail(ticketId);
     },
 

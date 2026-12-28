@@ -1,0 +1,58 @@
+import express, { Router } from 'express';
+import {
+  ProjectLeadDtoSchema,
+  PutProjectLeadNoteRequestSchema,
+  PutProjectLeadSettingsRequestSchema,
+} from '@acp/core/api';
+import { requireCsrf } from '../control/csrf.js';
+import type { ProjectLeadStore } from '../lead/project-lead-store.js';
+import { out, param } from './respond.js';
+
+/**
+ * ADR-0044 (proposed), first slice: the standing project lead's settings, notes and questions.
+ * `GET` is read-only; every change is the owner's and needs the `X-ACP-CSRF` token. Every answer is
+ * the lead as the owner sees it (`ProjectLeadDto`), parsed by its DTO before it is sent.
+ *
+ * Switching the lead on stores a setting and nothing more: no lead session starts, and the answer
+ * says `dispatch: "disabled"`.
+ */
+export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: string): Router {
+  const router = Router();
+  const csrf = requireCsrf(csrfToken);
+  const json = express.json({ limit: '8kb' });
+  router.get('/projects/:id/lead', async (req, res) => {
+    res.json(out(ProjectLeadDtoSchema, await store.view(param(req.params['id']))));
+  });
+  router.put('/projects/:id/lead/settings', csrf, json, async (req, res) => {
+    const body = PutProjectLeadSettingsRequestSchema.parse(req.body);
+    res.json(
+      out(ProjectLeadDtoSchema, await store.setEnabled(param(req.params['id']), body.enabled)),
+    );
+  });
+  router.put('/projects/:id/lead/notes/:noteId', csrf, json, async (req, res) => {
+    const body = PutProjectLeadNoteRequestSchema.parse(req.body);
+    res.json(
+      out(
+        ProjectLeadDtoSchema,
+        await store.editNote(param(req.params['id']), param(req.params['noteId']), body.text),
+      ),
+    );
+  });
+  router.delete('/projects/:id/lead/notes/:noteId', csrf, async (req, res) => {
+    res.json(
+      out(
+        ProjectLeadDtoSchema,
+        await store.removeNote(param(req.params['id']), param(req.params['noteId'])),
+      ),
+    );
+  });
+  router.delete('/projects/:id/lead/questions/:questionId', csrf, async (req, res) => {
+    res.json(
+      out(
+        ProjectLeadDtoSchema,
+        await store.removeQuestion(param(req.params['id']), param(req.params['questionId'])),
+      ),
+    );
+  });
+  return router;
+}

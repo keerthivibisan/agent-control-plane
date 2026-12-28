@@ -42,8 +42,10 @@ validation; and retention.
 - **R:** `id`, `name`, `rootPath`, `createdAt`, `updatedAt`. **O (later):** `providerPreferences`.
 - **Identity:** `id`; `rootPath` unique after `realpath` normalization.
 - **Relations:** has many Sessions (by association) and, later, Tasks.
-- **Lifecycle:** registered, then optionally renamed, then unregistered. Unregistering detaches
-  sessions (`project_id = NULL`). It does not delete history unless the user explicitly purges it.
+- **Lifecycle:** registered, then optionally renamed or re-pointed at another folder (database only,
+  `PATCH /api/projects/:id`; architecture §6a), then removed (ADR-0036). Removing detaches
+  sessions (`project_id = NULL`) and keeps them and their usage; it deletes the project's tickets,
+  runs and other ACP records, never its folder or repository.
 - **Validation:** absolute path; it must exist and be a directory when registered; nested roots are
   allowed (longest match wins).
 - **Retention:** kept until the user deletes it.
@@ -148,6 +150,10 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
 - **Ticket** (`tickets`, ADR-0016) replaces the planned Task: a project's unit of work, with its
   plan (`ticket_plans`), comments and agent notes (`ticket_comments`, ADR-0026), attachments
   (`ticket_attachments`), run options and branch preferences. A run may belong to a ticket.
+  Attachments accept only the ADR-0026 allowlist (images, text, Markdown, CSV, JSON, PDF, zip,
+  gzip; never HTML or SVG; 10 MB each, 50 per ticket), not arbitrary types. The New ticket dialog
+  has a browse and drag-and-drop **Attach files** control **[implemented]**: the files are
+  uploaded to the ticket after it is created, under the same rules.
 - **CheckRun** (`check_runs`, ADR-0017, ADR-0027) and **SetupRun** (`setup_runs`) replace the
   planned ValidationRun: one harness check or setup step, with where it ran and the redacted last
   lines of output.
@@ -155,6 +161,14 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   loop and the ticket branch (ADR-0021, ADR-0025).
 - **ProjectSetup** (`project_setup`) and **ProjectWorkflow** (`project_workflow`, the workflow
   graph, ADR-0023) hold a project's settings.
+- **ProjectLead** (`project_leads`, ADR-0044): at most one per project, off until the
+  owner switches it on. It owns the lead's **notes** (`project_lead_notes`), **events**
+  (`project_lead_events`: a kind and a source key, deduplicated, with a per-lead sequence),
+  **turns** (`project_lead_turns`: `ready`, `running`, `yielding`, `yielded` or `interrupted`; one
+  active turn per lead), **questions** (`project_lead_questions`) and **start requests**
+  (`project_lead_start_requests`: one admitted ticket per lead, the others queued). All of it goes
+  with the project. In this version the rows are stored and shown; nothing creates events or turns
+  yet.
 
 The original Phase 3 design, kept as background:
 
@@ -175,7 +189,10 @@ tables invites schema drift.
 
 - Conversation content: prompt text, assistant text, thinking, tool inputs, and tool outputs
   (ADR-0009). The owner's chat, plans, review findings and comments are stored because the owner
-  reads them (ADR-0015, ADR-0026).
+  reads them (ADR-0015, ADR-0026). The standing project lead's notes, questions and answers are
+  stored for the same reason, within hard caps (8 KiB of notes, 1000 and 2000 characters for a
+  question and an answer) and with the owner able to edit and delete them (ADR-0044);
+  its events carry a kind and a source key, never a message.
 - Monetary cost computed by the control plane. Only provider-reported cost from snapshots is shown,
   labelled _estimated_; a pricing table is **[planned, Phase 2]**.
 - Run budgets count tokens, not money (ADR-0014).

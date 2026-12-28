@@ -56,6 +56,38 @@ const HARNESS_TABLES = ['setup_runs'];
 /** Added by 0012 (CR-B, ADR-0030: conflict resolution). */
 const RESOLUTION_TABLES = ['conflict_resolutions'];
 
+/** Added by 0014 (CM-1, ADR-0034: the code map). */
+const CODE_MAP_TABLES = ['code_map_blobs', 'code_map_entries', 'code_map_manifests'];
+
+/** Added by 0016 (AR-4, ADR-0037 §4: several planners' plan options). */
+const PLAN_OPTION_TABLES = ['ticket_plan_options'];
+
+/** Added by 0017 (ADR-0041 D1: where setup steps and checks run). */
+const EXECUTION_TABLES = ['project_execution'];
+
+/** Added by 0018 (ADR-0043: a project's Docker Sandboxes VM). */
+const PROJECT_VM_TABLES = ['project_vm'];
+
+/** Added by 0023 (ADR-0044: the standing project lead). */
+const PROJECT_LEAD_TABLES = [
+  'project_lead_events',
+  'project_lead_notes',
+  'project_lead_questions',
+  'project_lead_start_requests',
+  'project_lead_turns',
+  'project_leads',
+];
+
+/** Added by 0019 (ADR-0043 §7: a project's saved policy). */
+const PROJECT_POLICY_TABLES = ['project_policy'];
+
+/** Added by 0021 (ADR-0043 §6: holding a project's VM to its policy). */
+const POLICY_APPLY_TABLES = [
+  'project_policy_apply',
+  'project_policy_rule',
+  'project_policy_pending',
+];
+
 function describeSchema(database: AcpDatabase) {
   const c = database.connection;
   const tables = c
@@ -144,6 +176,13 @@ describe('0001_observability schema (B3)', () => {
         ...ACTIVITY_TABLES,
         ...HARNESS_TABLES,
         ...RESOLUTION_TABLES,
+        ...CODE_MAP_TABLES,
+        ...PLAN_OPTION_TABLES,
+        ...EXECUTION_TABLES,
+        ...PROJECT_VM_TABLES,
+        ...PROJECT_LEAD_TABLES,
+        ...PROJECT_POLICY_TABLES,
+        ...POLICY_APPLY_TABLES,
       ].sort(),
     );
   });

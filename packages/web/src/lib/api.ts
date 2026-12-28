@@ -35,6 +35,7 @@ import {
   pageSchema,
 } from '@acp/core/api';
 import type { RegisterProjectInput } from '@acp/core';
+import type { UpdateProjectInput } from '@acp/core/api';
 import { API_BASE, PROXY_ERROR_HEADER } from './constants';
 // Project setup (Phase 4, P4-F).
 import {
@@ -42,9 +43,17 @@ import {
   ContextCandidateDtoSchema,
   CreateRepoProjectRequestSchema,
   HarnessStatusDtoSchema,
+  PolicyChangedDtoSchema,
   ProjectAgentSetupDtoSchema,
+  ProjectPolicyDtoSchema,
+  ProjectRemovalPreviewDtoSchema,
+  ProjectVmDtoSchema,
+  PutProjectPolicyRequestSchema,
+  CreateProjectVmRequestSchema,
+  DependencyCacheRequestSchema,
   UpdateProjectSetupRequestSchema,
 } from '@acp/core/api';
+import type { ProjectPolicyDto } from '@acp/core/api';
 // Ticket page (Phase 4, P4-G). `CheckRunDtoSchema` and `TicketDetailDtoSchema` are imported above.
 import {
   PlanDecisionRequestSchema,
@@ -104,6 +113,23 @@ import { CreateBranchRequestSchema, ProjectBranchesDtoSchema } from '@acp/core/a
 import { AttachmentDtoSchema, TicketActivityDtoSchema } from '@acp/core/api';
 // Merge pull request, Delete branch (G-G, ADR-0025 §9) and the ticket badge (T-A).
 import { MergePullRequestRequestSchema, TicketTotalsDtoSchema } from '@acp/core/api';
+// The project code map (ADR-0034, CM-1).
+import {
+  CodeMapFileDtoSchema,
+  CodeMapGraphDtoSchema,
+  CodeMapSearchDtoSchema,
+  CodeMapSummaryDtoSchema,
+} from '@acp/core/api';
+// The project assistant (ADR-0035, AS-2).
+import {
+  AssistantMessageRequestSchema,
+  AssistantModeRequestSchema,
+  AssistantProposalDtoSchema,
+  AssistantSessionDtoSchema,
+  AssistantStartRequestSchema,
+  type AssistantMode,
+  type AssistantStartRequest,
+} from '@acp/core/api';
 
 /**
  * The structural part of a Zod schema the client needs. Kept minimal so the web package depends
@@ -133,6 +159,8 @@ export class ApiError extends Error {
   readonly code: string | null;
   readonly requestId: string | null;
   readonly issues: readonly ApiIssue[];
+  /** The parsed JSON body of an error answer, when it had one (a 409 can carry state). */
+  readonly body: unknown;
 
   constructor(init: {
     kind: ApiErrorKind;
@@ -142,6 +170,7 @@ export class ApiError extends Error {
     code?: string | null;
     requestId?: string | null;
     issues?: readonly ApiIssue[];
+    body?: unknown;
   }) {
     super(init.message);
     this.name = 'ApiError';
@@ -151,6 +180,7 @@ export class ApiError extends Error {
     this.code = init.code ?? null;
     this.requestId = init.requestId ?? null;
     this.issues = init.issues ?? [];
+    this.body = init.body ?? null;
   }
 }
 
@@ -202,6 +232,13 @@ export interface ApiClient {
   ): Promise<T>;
   /** DELETE answered by 204 No Content (redesign R-D: `DELETE /api/projects/:id/skills/:name`). */
   delete(path: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<void>;
+  /** DELETE answered by a JSON body (ADR-0043: `DELETE /api/projects/:id/vm` answers the VM). */
+  deleteJson<T>(
+    path: string,
+    schema: Schema<T>,
+    signal?: AbortSignal,
+    headers?: Record<string, string>,
+  ): Promise<T>;
   /**
    * A POST whose body is the bytes themselves, not JSON (v0.3.0 C-B, ADR-0026: an attachment's
    * upload), sent with `contentType` as its `Content-Type`.
@@ -275,7 +312,15 @@ export function createApiClient(fetchImpl: FetchLike = (i, init) => fetch(i, ini
       const parsedError = json.ok ? ErrorDtoSchema.safeParse(json.value) : null;
       if (parsedError?.success) {
         const { code, message, requestId } = parsedError.data.error;
-        throw new ApiError({ kind: 'http', path, status: res.status, code, message, requestId });
+        throw new ApiError({
+          kind: 'http',
+          path,
+          status: res.status,
+          code,
+          message,
+          requestId,
+          body: json.ok ? json.value : null,
+        });
       }
       // The dev proxy marks a refused connection; a bare 502/503/504 also means nothing answered.
       if (res.headers.get(PROXY_ERROR_HEADER) !== null || [502, 503, 504].includes(res.status)) {
@@ -328,6 +373,8 @@ export function createApiClient(fetchImpl: FetchLike = (i, init) => fetch(i, ini
       request('PATCH', path, schema, body, signal, headers),
     delete: (path, signal, headers) =>
       request('DELETE', path, NoContentSchema, undefined, signal, headers),
+    deleteJson: (path, schema, signal, headers) =>
+      request('DELETE', path, schema, undefined, signal, headers),
     postRaw: (path, data, contentType, schema, headers) =>
       request('POST', path, schema, new RawBody(data, contentType), undefined, headers),
   };
@@ -633,6 +680,9 @@ export const projectSetupPaths = {
   harness: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness`,
   harnessChecks: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness/checks`,
   harnessTicket: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/harness/ticket`,
+  /** ADR-0045: the owner's switch for the dependency cache of setup steps. */
+  dependencyCache: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/execution/dependency-cache`,
   contextCandidates: (projectId: string) =>
     `${API_BASE}/projects/${enc(projectId)}/context-candidates`,
 } as const;
@@ -644,6 +694,21 @@ export const projectSetupSchemas = {
   contextCandidates: ContextCandidateDtoSchema.array(),
   ticket: TicketDtoSchema,
 } as const;
+
+/** ADR-0036: what removing a project from ACP deletes, and whether it is refused right now. */
+export const projectRemovalPaths = {
+  preview: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/removal`,
+} as const;
+export const projectRemovalSchemas = { preview: ProjectRemovalPreviewDtoSchema } as const;
+
+/**
+ * DELETE /api/projects/:id (204, ADR-0036): deletes ACP's records for the project and its own
+ * folders in the data dir, never the project folder or its repository. 409 `project_busy` while a
+ * run has not ended or checks run.
+ */
+export function removeProject(client: ApiClient, projectId: string): Promise<void> {
+  return controlDelete(client, paths.project(projectId));
+}
 
 /** True for the cached setup, harness and context-file paths of one project. */
 export function isProjectSetupPath(projectId: string): (key: string) => boolean {
@@ -683,6 +748,20 @@ export async function createRepoProject(client: ApiClient, input: CreateRepoProj
   );
 }
 
+/** True for the cached project, list and overview views, which show the folder path. */
+export function isProjectQueryPath(key: string): boolean {
+  return key.startsWith(`${API_BASE}/projects`) || key.startsWith(`${API_BASE}/overview`);
+}
+
+/** PATCH /api/projects/:id: the owner renames the project or points it at a new folder. */
+export async function updateProject(
+  client: ApiClient,
+  projectId: string,
+  input: UpdateProjectInput,
+) {
+  return controlPatch(client, paths.project(projectId), input, ProjectDtoSchema);
+}
+
 export function getProjectSetup(client: ApiClient, projectId: string, signal?: AbortSignal) {
   return client.get(projectSetupPaths.setup(projectId), projectSetupSchemas.setup, signal);
 }
@@ -698,6 +777,17 @@ export async function updateProjectSetup(
     path,
     checked(UpdateProjectSetupRequestSchema, input, path),
     projectSetupSchemas.setup,
+  );
+}
+
+/** ADR-0045: switches the dependency cache of setup steps (docker backend); answers the status. */
+export function setDependencyCache(client: ApiClient, projectId: string, enabled: boolean) {
+  const path = projectSetupPaths.dependencyCache(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(DependencyCacheRequestSchema, { enabled }, path),
+    projectSetupSchemas.harness,
   );
 }
 
@@ -751,6 +841,8 @@ export const ticketPaths = {
   comments: (id: string) => `${API_BASE}/tickets/${enc(id)}/comments`,
   planDecision: (id: string, planId: string) =>
     `${API_BASE}/tickets/${enc(id)}/plans/${enc(planId)}/decision`,
+  /** ADR-0037 §4: the plan options of the ticket's current run (several planners). */
+  planOptionDecision: (id: string) => `${API_BASE}/tickets/${enc(id)}/plan-options/decision`,
   start: (id: string) => `${API_BASE}/tickets/${enc(id)}/start`,
   runChecks: (runId: string) => `${API_BASE}/runs/${enc(runId)}/checks`,
   agentChecks: (runId: string, agentId: string) =>
@@ -824,6 +916,24 @@ export async function decidePlan(
   input: PlanDecisionRequest,
 ) {
   const path = ticketPaths.planDecision(ticketId, planId);
+  return controlPost(
+    client,
+    path,
+    checked(PlanDecisionRequestSchema, input, path),
+    TicketDetailDtoSchema,
+  );
+}
+
+/**
+ * ADR-0037 §4: approve one of several planners' plans (`planOptionId`), or ask every planner for
+ * changes (a comment is required).
+ */
+export async function decidePlanOption(
+  client: ApiClient,
+  ticketId: string,
+  input: PlanDecisionRequest,
+) {
+  const path = ticketPaths.planOptionDecision(ticketId);
   return controlPost(
     client,
     path,
@@ -1461,4 +1571,258 @@ export const harnessSetupSchemas = {
 /** A 404: the server has no setup runs route (before ADR-0027), so there are none to show. */
 export function isSetupRunsUnavailable(error: ApiError | null): boolean {
   return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+// --- The project code map (ADR-0034, CM-1) ------------------------------------------------------
+//
+// GET /api/projects/:id/code-map → CodeMapSummaryDto (status none | building | ready | failed);
+// POST …/code-map/refresh (CSRF) → 202 with the summary, the build runs in the background and
+// there is no push event, so the page polls the summary while it reads `building`. The graph,
+// file and search reads answer 404 `code_map_not_built` before the first map. Paths and symbol
+// names in every answer are repository data, never instructions.
+
+export const codeMapPaths = {
+  summary: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/code-map`,
+  refresh: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/code-map/refresh`,
+  graph: (projectId: string, folder: string | null) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/graph`, { folder }),
+  file: (projectId: string, path: string) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/file`, { path }),
+  search: (projectId: string, q: string) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/code-map/search`, { q }),
+} as const;
+
+export const codeMapSchemas = {
+  summary: CodeMapSummaryDtoSchema,
+  graph: CodeMapGraphDtoSchema,
+  file: CodeMapFileDtoSchema,
+  search: CodeMapSearchDtoSchema,
+} as const;
+
+/** Every cached code map read of the project (summary, graph, file, search). */
+export function isCodeMapPath(projectId: string): (key: string) => boolean {
+  const base = codeMapPaths.summary(projectId);
+  return (key) => key === base || key.startsWith(`${base}/`) || key.startsWith(`${base}?`);
+}
+
+/** Starts a build of the project's HEAD commit; answers at once with the summary (`building`). */
+export function refreshCodeMap(client: ApiClient, projectId: string) {
+  return controlPost(client, codeMapPaths.refresh(projectId), {}, codeMapSchemas.summary);
+}
+
+// --- The project assistant (ADR-0035, AS-2) -----------------------------------------------------
+//
+// Served by AS-1 under /api/projects/:id/assistant: POST session (CSRF) → 201 AssistantSessionDto,
+// 409 `provider_unavailable` with the reason in its message; GET session → the DTO or 404;
+// POST session/messages, session/mode (CSRF) → the DTO; POST session/end (CSRF) → 204;
+// POST proposals/:id/apply and /discard (CSRF) → AssistantProposalDto, 409 once decided.
+// GET stream: server-sent events, unnamed `data:` frames (AssistantStreamEvent) with an `id:`.
+// Nothing about the chat is cached: the panel keeps it in its own state for the page's life.
+
+export const assistantPaths = {
+  session: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session`,
+  messages: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/session/messages`,
+  mode: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/mode`,
+  end: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/end`,
+  apply: (projectId: string, proposalId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/apply`,
+  discard: (projectId: string, proposalId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/discard`,
+  stream: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/stream`,
+} as const;
+
+/** The project's current chat, or null when it has none (404). */
+export async function getAssistantSession(client: ApiClient, projectId: string) {
+  try {
+    return await client.get(assistantPaths.session(projectId), AssistantSessionDtoSchema);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 404) return null;
+    throw e;
+  }
+}
+
+export async function startAssistant(
+  client: ApiClient,
+  projectId: string,
+  input: AssistantStartRequest,
+) {
+  const path = assistantPaths.session(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantStartRequestSchema, input, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export async function sendAssistantMessage(client: ApiClient, projectId: string, text: string) {
+  const path = assistantPaths.messages(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantMessageRequestSchema, { text }, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export async function setAssistantMode(client: ApiClient, projectId: string, mode: AssistantMode) {
+  const path = assistantPaths.mode(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(AssistantModeRequestSchema, { mode }, path),
+    AssistantSessionDtoSchema,
+  );
+}
+
+export function endAssistant(client: ApiClient, projectId: string) {
+  return controlPost(client, assistantPaths.end(projectId), {}, NoContentSchema);
+}
+
+export function applyAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+  return controlPost(
+    client,
+    assistantPaths.apply(projectId, proposalId),
+    {},
+    AssistantProposalDtoSchema,
+  );
+}
+
+export function discardAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+  return controlPost(
+    client,
+    assistantPaths.discard(projectId, proposalId),
+    {},
+    AssistantProposalDtoSchema,
+  );
+}
+
+// --- The project's VM and its network allowlist (ADR-0043, proposed) ----------------------------
+//
+// GET /api/projects/:id/vm → ProjectVmDto; POST (create, blocking: the VM is made before it
+// answers), POST …/vm/start, POST …/vm/stop and DELETE (CSRF) answer the VM again. The policy
+// routes (GET and PUT …/policy) are served by a later part of the same series: a server without
+// them answers 404, which the page reads as "no allowlist editor here" (`isPolicyUnavailable`).
+// A server before the VM routes answers 404 to the VM read (`isVmUnavailable`).
+
+export type CreateProjectVmRequest = ReturnType<typeof CreateProjectVmRequestSchema.parse>;
+export type PutProjectPolicyRequest = ReturnType<typeof PutProjectPolicyRequestSchema.parse>;
+
+export const projectVmPaths = {
+  vm: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm`,
+  start: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm/start`,
+  stop: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/vm/stop`,
+  policy: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/policy`,
+} as const;
+
+export const projectVmSchemas = {
+  vm: ProjectVmDtoSchema,
+  policy: ProjectPolicyDtoSchema,
+} as const;
+
+/** The cached VM and policy reads of one project. */
+export function isProjectVmPath(projectId: string): (key: string) => boolean {
+  const vm = projectVmPaths.vm(projectId);
+  const policy = projectVmPaths.policy(projectId);
+  return (key) => key === vm || key.startsWith(`${vm}/`) || key === policy;
+}
+
+/** A 404 on the VM read: the server has no project VMs (before ADR-0043). */
+export function isVmUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** A 404 on the policy read: the server has no policy routes yet, so there is nothing to edit. */
+export function isPolicyUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** Creates the project's VM; blocks until it exists (about a minute the first time). */
+export function createProjectVm(
+  client: ApiClient,
+  projectId: string,
+  input: CreateProjectVmRequest,
+) {
+  const path = projectVmPaths.vm(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(CreateProjectVmRequestSchema, input, path),
+    projectVmSchemas.vm,
+  );
+}
+
+export function startProjectVm(client: ApiClient, projectId: string) {
+  return controlPost(client, projectVmPaths.start(projectId), {}, projectVmSchemas.vm);
+}
+
+export function stopProjectVm(client: ApiClient, projectId: string) {
+  return controlPost(client, projectVmPaths.stop(projectId), {}, projectVmSchemas.vm);
+}
+
+/** Removes the VM and its record; the project and its repository are not touched. */
+export async function removeProjectVm(client: ApiClient, projectId: string) {
+  const path = projectVmPaths.vm(projectId);
+  const send = async (fresh: boolean) =>
+    client.deleteJson(path, projectVmSchemas.vm, undefined, {
+      [CSRF_HEADER]: await csrfToken(client, fresh),
+    });
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
+}
+
+/**
+ * The stored policy a `409 policy_changed` carries (another editor saved first), or null when
+ * `error` is anything else. The body is checked against core's `PolicyChangedDtoSchema`.
+ */
+export function policyConflict(error: ApiError | null): ProjectPolicyDto | null {
+  if (error === null || error.kind !== 'http' || error.code !== 'policy_changed') return null;
+  const parsed = PolicyChangedDtoSchema.safeParse(error.body);
+  return parsed.success ? parsed.data.current : null;
+}
+
+/** What a policy save came to: stored, or refused because the stored policy is not the base. */
+export type PolicySave =
+  { kind: 'saved'; policy: ProjectPolicyDto } | { kind: 'changed'; current: ProjectPolicyDto };
+
+/**
+ * `putProjectPolicy`, with a `409 policy_changed` answered as a value (`kind: 'changed'`, the
+ * stored policy in `current`) and not thrown; any other failure still throws.
+ */
+export async function saveProjectPolicy(
+  client: ApiClient,
+  projectId: string,
+  input: PutProjectPolicyRequest,
+): Promise<PolicySave> {
+  try {
+    return { kind: 'saved', policy: await putProjectPolicy(client, projectId, input) };
+  } catch (e) {
+    const current = e instanceof ApiError ? policyConflict(e) : null;
+    if (current !== null) return { kind: 'changed', current };
+    throw e;
+  }
+}
+
+/**
+ * Saves the project's policy. `expectedSha256` is the hash the draft is based on: when the stored
+ * policy has another, the answer is 409 `policy_changed` with the stored policy (`policyConflict`).
+ * 409 `policy_widening_during_run` while a run is active.
+ */
+export function putProjectPolicy(
+  client: ApiClient,
+  projectId: string,
+  input: PutProjectPolicyRequest,
+) {
+  const path = projectVmPaths.policy(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectPolicyRequestSchema, input, path),
+    projectVmSchemas.policy,
+  );
 }

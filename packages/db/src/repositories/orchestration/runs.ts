@@ -9,6 +9,7 @@ import {
 } from '@acp/core';
 import { DbError } from '../../errors.js';
 import type { RepositoryContext } from '../../internal/context.js';
+import { lazy } from '../../internal/lazy.js';
 import {
   pageLimit,
   parseInput,
@@ -83,6 +84,17 @@ export interface OrchestrationRunsRepository {
   setStatus(id: string, status: RunStatus, update?: RunStatusUpdate): OrchestrationRun | undefined;
   setBudget(id: string, budget: RunBudget): OrchestrationRun | undefined;
   /**
+   * ADR-0043 §7 (migration 0021): the policy hash the run's first agent started under in its VM,
+   * or null (a run on the host, a policy that was not enforced, an older run). `undefined` when
+   * the run does not exist.
+   */
+  getPolicySha256(id: string): string | null | undefined;
+  /**
+   * Records the policy hash, once: a hash already there is kept. True when this call wrote it.
+   * `invalid_input` for anything but 64 lowercase hex characters.
+   */
+  setPolicySha256(id: string, sha256: string): boolean;
+  /**
    * Deletes the run and, by cascade, its agents, sessions links, approvals, artifacts, workspaces,
    * and chat messages (ADR-0015). Returns undefined when it did not exist.
    */
@@ -154,6 +166,12 @@ export function createOrchestrationRunsRepository(
     )
     .pluck();
   const remove = c.prepare(`DELETE FROM ${T} WHERE id = ?`);
+  // Prepared on first use: the column is migration 0021's, and a repository built over an older
+  // database (the upgrade tests) must not need it.
+  const policyOf = lazy(() => c.prepare(`SELECT policy_sha256 FROM ${T} WHERE id = ?`));
+  const setPolicy = lazy(() =>
+    c.prepare(`UPDATE ${T} SET policy_sha256 = ? WHERE id = ? AND policy_sha256 IS NULL`),
+  );
 
   return {
     insert(input) {
@@ -269,6 +287,16 @@ export function createOrchestrationRunsRepository(
         id,
       ) as RunDbRow | undefined;
       return row && toRun(row);
+    },
+    getPolicySha256(id) {
+      const row = policyOf().get(id) as { policy_sha256: string | null } | undefined;
+      return row === undefined ? undefined : row.policy_sha256;
+    },
+    setPolicySha256(id, sha256) {
+      if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+        throw new DbError('invalid_input', 'invalid run policy hash');
+      }
+      return setPolicy().run(sha256, id).changes > 0;
     },
     remove(id) {
       return c.transaction((): RunRemoval | undefined => {

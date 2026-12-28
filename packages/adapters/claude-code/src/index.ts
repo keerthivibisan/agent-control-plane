@@ -13,6 +13,7 @@ export {
   summarizeToolUse,
 } from './managed/index.js';
 export type { ManagedClaudeCodeOptions, ManagedQuery, ManagedQueryFn } from './managed/index.js';
+export type { VmSpawner } from './managed/index.js';
 export { DEFAULT_MAX_FILE_BYTES } from './allowlist.js';
 export type {
   ClaudeCodeDiagnostics,

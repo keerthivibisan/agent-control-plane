@@ -1,9 +1,10 @@
-import { approvalsOf } from '@acp/core';
+import { MANAGED_PROVIDERS, approvalsOf, type ManagedProviderId } from '@acp/core';
 import type { ContextCandidateDto, ProjectAgentSetupDto, ProjectDto } from '@acp/core/api';
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, ButtonLink } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { AutomationCard } from './AutomationCard';
+import { ProjectVmCard } from './ProjectVmCard';
 import { AlertIcon, CheckIcon, HarnessIcon, WorkflowIcon } from '../../components/icons';
 import { ApprovalsIcon } from '../review-loop/icons';
 import { BranchesCard } from '../branching/Branches';
@@ -16,7 +17,7 @@ import {
   sameBranching,
   validateBranching,
 } from '../branching/strategy-form';
-import { labelClass } from '../../components/Input';
+import { Select, hintClass, labelClass } from '../../components/Input';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import { ThemeChoice } from '../../components/ThemeSwitch';
@@ -25,17 +26,29 @@ import {
   paths,
   projectSetupPaths,
   projectSetupSchemas,
+  isProjectQueryPath,
   schemas,
+  updateProject,
   updateProjectSetup,
 } from '../../lib/api';
-import { BRANCHING_COPY, PROJECT_SETUP_COPY, REVIEW_LOOP_COPY, SHELL_COPY } from '../../lib/copy';
+import {
+  BRANCHING_COPY,
+  PROJECT_SETUP_COPY,
+  PROVIDER_COPY,
+  REVIEW_LOOP_COPY,
+  SHELL_COPY,
+  WORKFLOW_GRAPH_COPY,
+} from '../../lib/copy';
+import { MODEL_SUGGESTIONS, effectiveProvider } from '../../lib/providers';
 import { useApiQuery } from '../../lib/query';
 import type { QueryState } from '../../lib/query-store';
 import { href } from '../../lib/router';
 import { ActionError } from '../control/bits';
 import { useSetupAction } from './actions';
 import { TextField } from './fields';
+import { isMissingFolder, MissingFolderNotice } from './MissingFolderNotice';
 import { ContextPicker } from './SetupSections';
+import { RemoveProjectButton } from './RemoveProject';
 import { draftFromSetup, draftToRequest, type SetupDraft, type SetupErrors } from './setup-form';
 
 const C = PROJECT_SETUP_COPY;
@@ -70,6 +83,112 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** The project's default provider (ADR-0031): Claude Code or Codex. */
+function ProviderSelect({
+  value,
+  onChange,
+}: {
+  value: ManagedProviderId;
+  onChange: (next: ManagedProviderId) => void;
+}) {
+  const id = useId();
+  const V = PROVIDER_COPY;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5" data-testid="settings-provider">
+      <label htmlFor={id} className={labelClass}>
+        {V.settings.label}
+      </label>
+      <Select
+        id={id}
+        value={value}
+        onChange={(e) => {
+          const next = MANAGED_PROVIDERS.find((x) => x === e.target.value);
+          if (next !== undefined) onChange(next);
+        }}
+        aria-describedby={`${id}-hint`}
+        className="max-w-xs"
+      >
+        {MANAGED_PROVIDERS.map((x) => (
+          <option key={x} value={x}>
+            {V.name[x]}
+          </option>
+        ))}
+      </Select>
+      <span id={`${id}-hint`} className={hintClass}>
+        {V.settings.hint}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The Folder fact, editable: a new absolute path and Save (PATCH /api/projects/:id). It is not a
+ * form of its own because it sits inside the settings form, so its Save is a plain button.
+ */
+function FolderEditor({ project }: { project: ProjectDto }) {
+  const [value, setValue] = useState(project.rootPath);
+  const [problem, setProblem] = useState<string | undefined>();
+  const [justSaved, setJustSaved] = useState(false);
+  const save = useSetupAction(updateProject, isProjectQueryPath);
+  const trimmed = value.trim();
+  const changed = trimmed !== project.rootPath;
+
+  const submit = async () => {
+    if (trimmed === '') return setProblem(S.project.folderPathMissing);
+    if (!trimmed.startsWith('/')) return setProblem(S.project.folderNotAbsolute);
+    setProblem(undefined);
+    if ((await save.run(project.id, { rootPath: trimmed })) !== null) {
+      // Show the path as stored (trimmed). The editor is not re-keyed on the saved path: that
+      // would remount it as the project refetches and wipe "Folder updated." a moment later.
+      setValue(trimmed);
+      setJustSaved(true);
+    }
+  };
+
+  const refusal = save.error;
+  const message =
+    problem ??
+    (refusal !== null && refusal.kind === 'http' && refusal.code !== null
+      ? S.project.folderErrors[refusal.code]
+      : undefined);
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-testid="settings-folder">
+      <TextField
+        label={S.project.folder}
+        hint={S.project.folderHint}
+        error={message}
+        value={value}
+        onChange={(v) => {
+          setJustSaved(false);
+          setValue(v);
+        }}
+        placeholder={S.project.folderPlaceholder}
+        mono
+        action={
+          <Button
+            type="button"
+            className="shrink-0"
+            disabled={!changed || save.pending}
+            onClick={() => void submit()}
+          >
+            {save.pending ? S.project.folderSaving : S.project.folderSave}
+          </Button>
+        }
+      />
+      {message === undefined ? (
+        <ActionError error={save.error} message={S.project.folderFailed} />
+      ) : null}
+      {justSaved && !changed ? (
+        <span role="status" className="inline-flex items-center gap-1.5 text-success">
+          <CheckIcon size={16} />
+          {S.project.folderSaved}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * The project and context cards in one form. The PUT body is the setup as saved now with only
  * these fields changed, so a limit saved on the Workflow page meanwhile is never overwritten.
@@ -96,7 +215,12 @@ function SettingsForm({
   const [branching, setBranching] = useState(savedBranching);
   const branchErrors = validateBranching(branching);
   const branchingChanged = !sameBranching(branching, savedBranching);
-  const dirty = !sameSettings(draft, saved) || branchingChanged;
+  // ADR-0031: Claude Code when the setup names none. Choosing Claude Code again saves null, which
+  // clears the stored choice (the same as none).
+  const savedProvider = effectiveProvider(undefined, setup.provider);
+  const [provider, setProvider] = useState<ManagedProviderId>(savedProvider);
+  const providerChanged = provider !== savedProvider;
+  const dirty = !sameSettings(draft, saved) || branchingChanged || providerChanged;
 
   const change = (patch: Partial<SetupDraft>) => {
     setJustSaved(false);
@@ -114,7 +238,11 @@ function SettingsForm({
     setErrors({});
     if (!b.ok) return;
     // Absent keeps the stored strategy; `null` removes it (None).
-    const request = branchingChanged ? { ...r.request, branching: b.branching } : r.request;
+    const withBranching = branchingChanged ? { ...r.request, branching: b.branching } : r.request;
+    // Absent keeps the stored provider; `null` removes it (Claude Code).
+    const request = providerChanged
+      ? { ...withBranching, provider: provider === 'claude-code' ? null : provider }
+      : withBranching;
     if ((await save.run(project.id, request)) !== null) setJustSaved(true);
   };
 
@@ -127,12 +255,10 @@ function SettingsForm({
     >
       <Card title={S.project.title} description={S.project.description} testId="settings-project">
         <div className="flex flex-col gap-6">
-          <dl className="grid gap-6 sm:grid-cols-2">
+          <dl className="grid gap-6">
             <Fact label={S.project.name}>{project.name}</Fact>
-            <Fact label={S.project.folder}>
-              <span className="font-mono text-caption">{project.rootPath}</span>
-            </Fact>
           </dl>
+          <FolderEditor project={project} />
           <div className="grid gap-6 sm:grid-cols-2">
             <TextField
               label={S.project.boardKey}
@@ -150,8 +276,23 @@ function SettingsForm({
               error={errors.model}
               value={draft.model}
               onChange={(v) => change({ model: v })}
-              placeholder={C.agents.modelPlaceholder}
+              placeholder={
+                provider === 'claude-code'
+                  ? C.agents.modelPlaceholder
+                  : WORKFLOW_GRAPH_COPY.panel.modelDefaultOf(PROVIDER_COPY.name[provider])
+              }
               mono
+              suggestions={{
+                label: PROVIDER_COPY.suggestions(PROVIDER_COPY.name[provider]),
+                values: MODEL_SUGGESTIONS[provider],
+              }}
+            />
+            <ProviderSelect
+              value={provider}
+              onChange={(next) => {
+                setJustSaved(false);
+                setProvider(next);
+              }}
             />
           </div>
         </div>
@@ -198,6 +339,7 @@ function SettingsForm({
               onClick={() => {
                 setDraft(saved);
                 setBranching(savedBranching);
+                setProvider(savedProvider);
                 setErrors({});
               }}
               disabled={save.pending}
@@ -265,14 +407,35 @@ function SettingsBody({ project }: { project: ProjectDto }) {
     projectSetupPaths.contextCandidates(id),
     projectSetupSchemas.contextCandidates,
   );
+  const missing = isMissingFolder(setup.error);
   return (
     <div className="max-w-4xl">
       <PageHeader title={S.title} tip={S.tip} description={S.description} />
       <div className="flex flex-col gap-6">
-        <QueryView query={setup}>
-          {(s) => <SettingsForm project={project} setup={s} candidates={candidates} />}
-        </QueryView>
+        {missing ? (
+          // Without a folder the setup can't be read; keep the folder editable so it can be fixed.
+          <>
+            <MissingFolderNotice error={setup.error ?? candidates.error} />
+            <Card
+              title={S.project.title}
+              description={S.project.description}
+              testId="settings-project"
+            >
+              <FolderEditor project={project} />
+            </Card>
+          </>
+        ) : (
+          <QueryView query={setup}>
+            {(s) => (
+              <>
+                <MissingFolderNotice error={candidates.error} />
+                <SettingsForm project={project} setup={s} candidates={candidates} />
+              </>
+            )}
+          </QueryView>
+        )}
         {setup.data !== undefined ? <AutomationCard projectId={id} setup={setup.data} /> : null}
+        <ProjectVmCard projectId={id} />
         <CodeHostCard projectId={id} />
         <BranchesCard projectId={id} />
         <Card title={S.elsewhere.title} testId="settings-elsewhere">
@@ -314,6 +477,9 @@ function SettingsBody({ project }: { project: ProjectDto }) {
             <AlertIcon size={16} className="mt-0.5 shrink-0 text-danger" />
             <span>{S.dangerText}</span>
           </p>
+          <div className="mt-3">
+            <RemoveProjectButton project={project} />
+          </div>
         </Card>
       </div>
     </div>

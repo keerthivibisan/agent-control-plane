@@ -3,7 +3,8 @@
 > **Status:** the adapter contracts are **[core v1 types]** in
 > [`packages/core/src/adapters/`](../packages/core/src/adapters/contract.ts). The Claude Code
 > observation adapter (§1–§10) and its managed mode (§11) are **[implemented]** in
-> `@acp/adapter-claude-code`. They are tested against synthetic fixtures and a fake SDK, and were
+> `@acp/adapter-claude-code`. The Codex managed adapter (§12) is **[implemented on
+> `feat/codex-integration`]** in `@acp/adapter-codex`, tested against a fake app-server. They are tested against synthetic fixtures and a fake SDK, and were
 > checked in consented real runs (aggregates only, [research/](research/)); §10 and §11.2 list what
 > is still unverified against a real runtime.
 > Interface facts are labeled **verified-local** (seen in local data on 2026-10-10), **documented**
@@ -28,9 +29,11 @@ The adapter contract is internal. It is not a provider API. **The source of trut
 `ManagedExecutionAdapter` (`packages/core/src/adapters/managed.ts`) is a separate contract:
 `start(spec, callbacks)` returns a handle with an event stream and `send`, `interrupt` and `abort`.
 The Claude Code adapter implements it over the Agent SDK (§11); its observation capabilities still
-report `managedExecution: false`, since observation and managed mode are separate objects. A Codex
-adapter (**[planned, Phase 6]**) would implement the same `ObservationAdapter` against Codex's own
-interfaces. Nothing Claude-specific may leak into `@acp/core` types.
+report `managedExecution: false`, since observation and managed mode are separate objects. The
+Codex adapter (`@acp/adapter-codex`) implements `ManagedExecutionAdapter` over the Codex
+app-server (§12, **[implemented on `feat/codex-integration`]**, ADR-0031). Observation of Codex
+session files (an `ObservationAdapter` for Codex) stays **[planned, Phase 6]** by owner decision.
+Nothing Claude-specific may leak into `@acp/core` types.
 
 ## 2. Claude Code interfaces
 
@@ -348,12 +351,17 @@ against the fake `query` only.
   `canUseTool`, `strictMcpConfig: true`, `model` only when the spec names one, and `mcpServers`.
   It never sets `bypassPermissions`, `allowDangerouslySkipPermissions` or `allowedTools`.
 - `mcpServers` (ADR-0013 amendment): `{ acp: createSdkMcpServer(...) }` with the role's own
-  tools: for the lead every lead tool except `post_review`, `submit_review` and `report_work`
-  (`LEAD_ROLE_TOOL_NAMES`); `submit_plan` for the planner; `post_review` for a final reviewer;
-  `submit_review` for a change reviewer; `report_work` for helpers and the tester (ADR-0026), plus
-  `start_agent`, `list_agents`, `message_agent`, `stop_agent` and `agent_status` for a helper with
-  `canStartHelpers` (a depth-2 parent helper; the engine scopes each call to its own children);
-  nothing for a follow-up turn. One list (`managedToolNames`) drives both the server and
+  tools: for the lead every lead tool except `post_review`, `submit_review`, `report_work` and
+  `ask_lead` (`LEAD_ROLE_TOOL_NAMES`, which includes `get_review_findings`, ADR-0033); `submit_plan`
+  for the planner; `post_review` for a final reviewer; `submit_review` for a change reviewer;
+  `report_findings` and `ask_lead` for a researcher (ADR-0037 §3);
+  `report_work` for helpers and the tester (ADR-0026); `report_test_results` for the tester
+  (ADR-0038 §1); `reroute_fix` and `view_workflow` for the lead only (ADR-0038 §4–5, part of the
+  lead's set on both adapters); `ask_lead` for helpers, the tester and both
+  reviewers (ADR-0033); plus `start_agent`, `list_agents`, `message_agent`, `stop_agent` and
+  `agent_status` for a helper with `canStartHelpers` (a depth-2 parent helper; the engine scopes
+  each call to its own children); nothing for a follow-up turn. The Codex adapter offers the same
+  sets as dynamic tools. Since ADR-0033 the server gives every role a tool handler. One list (`managedToolNames`) drives both the server and
   `canUseTool`.
 - `systemPrompt` (ADR-0012 amendment): always `{ type: 'preset', preset: 'claude_code' }`.
   When `spec.context` is present and not blank, it is the `append`, cut to at most
@@ -377,11 +385,11 @@ against the fake `query` only.
 - **Role tool base sets** (ADR-0019 §7) **[implemented; real run checked]**: every
   managed agent gets an explicit SDK `tools` list (`agentToolNames`):
 
-  | Role                      | `tools`                                                                |
-  | ------------------------- | ---------------------------------------------------------------------- |
-  | lead, planner, reviewer   | `Read`, `Grep`, `Glob` (`READ_ONLY_BASE_TOOLS`)                        |
-  | worker, tester            | `Read`, `Grep`, `Glob`, `Edit`, `Write`, `Bash` (`EDITING_BASE_TOOLS`) |
-  | follow-up turn (ADR-0020) | `Read`, `Grep`, `Glob` (unchanged)                                     |
+  | Role                                | `tools`                                                                |
+  | ----------------------------------- | ---------------------------------------------------------------------- |
+  | lead, planner, reviewer, researcher | `Read`, `Grep`, `Glob` (`READ_ONLY_BASE_TOOLS`)                        |
+  | worker, tester                      | `Read`, `Grep`, `Glob`, `Edit`, `Write`, `Bash` (`EDITING_BASE_TOOLS`) |
+  | follow-up turn (ADR-0020)           | `Read`, `Grep`, `Glob` (unchanged)                                     |
   - `Skill` is appended exactly when the run has a skills plugin (never for a follow-up turn).
   - Why: without a base set, the R-V real run's `system/init` listed 28–37 tools for the planner,
     lead, worker and tester, including `SendMessage`, `ListAgents`, `CronCreate`,
@@ -394,7 +402,7 @@ against the fake `query` only.
     background shells), the older `LS` name, and everything ADR-0019 §7 lists as never in a base
     set (subagents, web, cron, messaging, remote triggers, notifications, artifacts, worktree and
     plan-mode tools).
-  - The planner and reviewer keep `disallowedTools` = `READ_ONLY_DISALLOWED_TOOLS`; the lead,
+  - The planner, reviewer and researcher keep `disallowedTools` = `READ_ONLY_DISALLOWED_TOOLS`; the lead,
     worker and tester set none (the base set already excludes the lead's edit and shell tools).
   - Verified in a real run (the R-K re-check, docs/research/r-v-real-run-2026-10-16.md): each
     role's `system/init` tools were exactly its base set, plus `Skill` for the planner with the
@@ -402,10 +410,28 @@ against the fake `query` only.
     file. None of the extra install tools (`SendMessage`, `CronCreate`, `RemoteTrigger`, web
     tools, `Task`) came back.
 
+- **The project assistant** (`kind: 'assistant'`, ADR-0035) **[implemented; fake-query tests]**:
+  - `tools: ['Read', 'Grep', 'Glob']`, `disallowedTools` = `READ_ONLY_DISALLOWED_TOOLS`,
+    `permissionMode: 'default'`, `settingSources: []`, no skills plugin and no agent file.
+  - Its `acp` server offers only `code_map`, `ticket_status`, `project_info`, `propose_skill` and
+    `propose_agent` (`ASSISTANT_TOOL_NAMES`). The gate denies every other `mcp__acp__*` tool
+    without asking ("The project assistant can only use …"), its own tools from another MCP
+    server, and anything that is not a read inside its folder (a read-only role).
+  - The system prompt's `append` is the repository map (when one is ready) and then
+    `ASSISTANT_INSTRUCTIONS` from core.
+  - Its text is `lead-text`, and its input stays open after a turn, like the lead's chat.
+- **The researcher** (`kind: 'researcher'`, ADR-0037 §3) **[implemented; fake-query and
+  scripted app-server tests]**: on Claude Code, `tools: ['Read', 'Grep', 'Glob']`,
+  `disallowedTools` = `READ_ONLY_DISALLOWED_TOOLS`, `permissionMode: 'default'`, and an `acp`
+  server with `ask_lead`, `report_findings` and `code_map`; on Codex, the `:read-only` profile with
+  `never` and the same dynamic tools. It works in the project folder (no worktree). Its kind comes
+  from the workflow's arrows (`deriveRoles`), and no arrow, block setting or run mode changes these
+  options (adversarial A-AR1, [testing/adversarial.md](testing/adversarial.md)). Not yet checked in
+  a real run.
 - `canUseTool`:
   - Denies, without asking, any built-in (non-`mcp__`) tool outside the agent's effective set
     (`agentToolNames`), a second layer behind the SDK `tools` list: "This tool is not part of
-    this agent's role.", or for an edit or shell tool of the lead, planner or reviewer "This agent
+    this agent's role.", or for an edit or shell tool of the lead, planner, reviewer or researcher "This agent
     only reads files inside its folder.". So the lead is never asked about edits or commands.
   - A `Skill` call (in the set only with a plugin) is allowed without asking only when its input
     parses as `{ skill: string }` and names one of the run's `acp-skills:*` skills (a leading `/`
@@ -419,7 +445,8 @@ against the fake `query` only.
     keyed on `source`, not on the name.
   - Denies a worker any other `mcp__acp__*` without asking: every one for a plain worker, and
     `submit_plan`, `request_review`, unknown names or another server's tools for a parent helper.
-  - The planner and reviewer are denied anything else without asking.
+  - The planner, reviewer and researcher are denied anything else without asking (a researcher's
+    other `mcp__acp__*` tools with "The researcher can only report its findings …").
   - Everything else (a worker's or tester's `Edit`, `Write` or `Bash`, a lead's read outside its
     folder, another MCP server's tool) goes to `requestPermission`, with a summary of the tool name
     plus its target path (or, for `Bash`, only the command name), redacted and at most 200
@@ -529,3 +556,175 @@ against the fake `query` only.
 - **The binary comes from an optional dependency, not a script.** The SDK ships its platform binary
   as an optional dependency (`@anthropic-ai/claude-agent-sdk-darwin-arm64` here). It has no install
   script, so pnpm 10's build-script block does not affect it.
+
+## 12. Managed mode: Codex app-server **[implemented on `feat/codex-integration`; fake app-server tests]**
+
+`createManagedCodex({ bin?, spawn?, env?, tmpRoots? })` in `@acp/adapter-codex` implements
+core's `ManagedExecutionAdapter` with provider `codex` (ADR-0031, plan in
+[codex/](codex/README.md)). It was written against **Codex CLI 0.166.0**: the protocol shapes come
+from the bindings that CLI generates, and the CX-1 and CX-1b spikes ran it for real with the
+owner's consent ([research note](research/codex-app-server-2026-11-07.md)). The tests use a
+scripted in-memory app-server (`packages/adapters/codex/tests/helpers/fake-app-server.ts`); the
+real `codex` never runs in tests. The protocol is marked experimental by Codex, so a new CLI version
+must be checked against the note before it is trusted.
+
+### 12.1 Transport and spawn
+
+- **One process per agent.** `codex app-server` (the server's `ACP_CODEX_BIN`, default `codex` on
+  `PATH`) is spawned with `spawn(…, { shell: false, stdio: 'pipe' })` as an argument array. It speaks
+  JSON-RPC 2.0 over stdio, one message per line. Stderr is counted, never logged. The process
+  ends with its agent.
+- **Environment** (`codexEnv`): the server's environment without any `ACP_*` or `GIT_*` variable.
+  `HOME` stays, so Codex finds the owner's own login. ACP never reads Codex's credentials. A
+  protected agent's `TMPDIR` is the run's temp folder.
+- **Flags** (`codexArgs`, each one checked in CX-1): `--disable` for `hooks`, `multi_agent`,
+  `plugins`, `apps`, `remote_plugin`, `goals`, `memories`, `image_generation`, `browser_use`,
+  `computer_use`, `guardian_approval`, `tool_suggest`, `skill_mcp_dependency_install`,
+  `daemon_auto_start` and `in_app_browser`; `-c project_doc_max_bytes=0` (no project `AGENTS.md`),
+  `-c mcp_servers={}` and `-c web_search="disabled"`. Then the agent's permission profile as three
+  `-c` overrides (§12.3).
+- **Handshake:** `initialize` with `experimentalApi: true` (dynamic tools need it), then
+  `initialized`. `thread/start` carries the model, the folder, the approval policy, `permissions`
+  (the profile id, never the legacy `sandbox` field, which would override it),
+  `approvalsReviewer: 'user'`, `developerInstructions` and the role's dynamic tools. A follow-up or
+  rework uses `thread/resume` with the same settings. Messages go as `turn/start`, or `turn/steer`
+  during a turn. `interrupt()` is `turn/interrupt`; `abort()` closes stdin and kills the process.
+- **Instructions:** Codex has no Claude Code preset, so `developerInstructions` states the role,
+  the folder, the git rule for writing roles, the role's tools, the read-only folders, the project
+  context and the stage agent file's text. With `project_doc_max_bytes=0`, no repository file is
+  loaded (CX-1 result 2).
+- **Availability** (`checkAvailable`): the app-server starts, answers `initialize`, and
+  `account/read` names an account type. Nothing else about the account is read. The server caches
+  a failure for a minute and an ok for its lifetime.
+
+### 12.2 Approval modes
+
+| Agent                                              | Profile extends | Codex approval policy |
+| -------------------------------------------------- | --------------- | --------------------- |
+| lead, planner, reviewer, researcher, any follow-up | `:read-only`    | `never`               |
+| worker or tester, `manual` (or absent)             | `:read-only`    | `on-request`          |
+| worker or tester, `auto-edits`                     | `:workspace`    | `untrusted`           |
+| worker or tester, `auto`                           | `:workspace`    | `on-request`          |
+| worker or tester, Full auto                        | `:workspace`    | `never`               |
+
+`codexModes` (`src/modes.ts`) builds this from the spec. A `full-auto` mode without its Full auto
+spec (`spec.fullAuto`, the run's temp folder) is read as `auto`, never as unprotected.
+
+Requests from the app-server (`src/approvals.ts`):
+
+- `item/commandExecution/requestApproval`: the command is unwrapped from a `bash -lc`/`zsh -lc`
+  wrapper. Core's git guard (`checkGitCommand`) reads both the inner and the outer form first. A git
+  write is declined without asking, with an activity line. Anything else goes to the server's
+  gate as `Bash` with `input.command`, so the approval mode and the project's command allowlist
+  apply unchanged.
+- `item/fileChange/requestApproval`: the server's gate as `Edit`, with a short reason. **The
+  request carries no path**, so the gate cannot tell an edit inside the worktree from one outside.
+  The profile keeps writes inside the worktree and the run's temp folder.
+- A reading role (lead, planner, reviewer, researcher) and a follow-up never ask the owner: every
+  approval is declined.
+- `item/permissions/requestApproval` grants nothing; `item/tool/requestUserInput` gets no answers;
+  MCP elicitation is declined; the legacy `applyPatchApproval` and `execCommandApproval` are
+  denied; anything else is "method not found".
+
+### 12.3 Permission profiles
+
+Each agent gets one profile, defined at spawn and selected by `thread/start` (CX-1b):
+
+```
+-c permissions.<id>.extends=":workspace" | ":read-only"
+-c permissions.<id>.filesystem={"<path>"="deny"|"read"|"write", …}
+-c default_permissions="<id>"
+```
+
+`<id>` is `acp-write` (`:workspace`) or `acp-read` (`:read-only`). The filesystem entries
+(`profileFilesystem`), in order:
+
+1. `deny`: the server's deny list (`spec.denyRead`, given to every Codex agent: the home secret
+   folders, the app's data folder, `~/.claude`, `~/.codex` and `CODEX_HOME`), plus the Full auto or
+   tightened sandbox's own list;
+2. `deny`: `/tmp` (`:slash_tmp`) and the temp folder (`:tmpdir`, or, when the run's temp folder is
+   the agent's `TMPDIR`, the host's temp folders by path);
+3. `read`: the repository's git directories (F-1) and the read-only folders (ADR-0026 §4);
+4. the agent's folder: `write` with its `.git` kept `read` for `:workspace`, else `read`;
+5. `write`: the run's temp folder, for a worker or tester only (AR-6, `tempDirOf`). Any other
+   role is treated as having no temp folder (`:tmpdir` denied), even if its spec carried Full auto
+   or sandbox paths; the server sets those only for editing roles anyway.
+
+The more specific entry wins in Codex, so the worktree and the temp folder (inside the denied data
+folder) stay usable. On the same exact path, the first entry stays, so a deny is never loosened.
+Paths are TOML basic strings (`tomlString`): `\` and `"` are escaped. A control character, a
+newline or a lone surrogate ends the agent with `sandbox-unavailable` before any process starts.
+After `thread/start` (or `thread/resume`), the thread's `activePermissionProfile.id` must be the
+agent's profile; otherwise the agent ends `sandbox-unavailable` and no turn starts (ADR-0022
+fail closed).
+
+A writing agent whose repository's git directory or common git directory lies in a writable temp
+folder (`/tmp`, `/private/tmp`, the OS temp folder, `$TMPDIR` or the run's temp folder) ends with
+`unsafe-git-location` before spawn (`checkGitLocation`; CX-1 result 8).
+
+### 12.4 Lead tools as dynamic tools
+
+The role's control-plane tools (`managedToolNames` from core, the same set the Claude adapter
+offers through its MCP server) are given on `thread/start` as `function` dynamic tools. Their input
+schemas come from the contract's Zod schemas, with `additionalProperties: false`. Codex calls them
+through `item/tool/call`. A tool the role was not offered, a namespaced name or a bad call answers
+`success: false` without reaching the engine. A throw answers `success: false` with a redacted
+message. A follow-up turn gets no tools. CX-1 result 5 confirmed dynamic tools on a real server;
+dynamic tools after `thread/resume` (a rework turn's `report_work`) are not yet verified.
+
+**The project assistant** (`kind: 'assistant'`, ADR-0035) **[implemented; fake app-server
+tests]**: it runs the read-only profile (`acp-read`, extending `:read-only`) with the server's deny
+list and approval policy `never`, and the adapter declines every command or file-change approval
+it asks for. Its dynamic tools are `ticket_status`, `project_info`, `propose_skill`,
+`propose_agent` and `code_map`; any other tool, or a namespaced one, answers `success: false`. Its
+developer instructions are `ASSISTANT_INSTRUCTIONS`, the same words the Claude adapter appends.
+Its input stays open after a turn, and its text is `lead-text`.
+
+### 12.5 Events and usage
+
+- `started` (thread id as the provider session id, the model the thread reports), `activity`
+  (command, file change and tool items, summarised and redacted), `lead-text` for the lead's
+  streamed text (never stored), and one `finished` with `reportedCostUsd: null`.
+- A worker, tester, reviewer or follow-up ends when its turn ends with no message on its way; the
+  lead's and the planner's input stays open until `abort()`.
+- `usage`: one event per `thread/tokenUsage/updated`, from `last`, keyed
+  `<threadId>:<turnId>:<total.totalTokens>` ([usage-accounting §10](usage-accounting.md)).
+
+### 12.6 Capabilities
+
+`CODEX_CAPABILITIES`: `skills: false`, `profileTools: false`, `fullAuto: true`, `denyRead: true`,
+`leadTools: true`, `followUp: true`. The server (`control/capabilities.ts`) refuses a spec that
+would lose a guarantee and strips one that would only lose help:
+
+- an agent file whose `tools` narrow the role: refused at save (`codex-agent-tools`) and at launch
+  (`provider-unavailable`), since dropping the narrowing would widen the agent's tools;
+- a block's project skills: dropped, with a ticket line and a graph warning
+  (`codex-skills-ignored`);
+- a deny list that could not be built: the agent does not start (ADR-0022).
+
+A follow-up or rework resumes only a thread of the agent's own provider; a Claude session id is
+never passed to Codex, nor the reverse (ADR-0031 §7). An agent's provider is fixed when it starts.
+
+### 12.7 Differences from Claude
+
+- **No project skills.** Codex cannot load ACP's skill plugin yet.
+- **No tool narrowing from agent files.** The file's instructions are passed; its `tools` are not
+  applied, so such a block is refused on Codex.
+- **Reads outside the project are not prompted.** Claude's lead asks before reading outside its
+  folder; on Codex only the deny list is blocked, and other folders stay readable.
+- **`fileChange` approvals carry no path.** The owner sees "Edit files" with Codex's short reason,
+  not the file names.
+- **Codex reports no cost.** `reportedCostUsd` is always `null`; cost is unavailable until the
+  pricing table (Phase 2).
+- **A refused git command gets no reason.** A Codex `decline` carries no message, so the rule is
+  stated in the instructions instead.
+- **Commands inside the sandbox are not screened.** In Auto edits, Auto and Full auto, Codex runs a
+  command that stays inside its sandbox without asking. The git guard sees only escalations; git
+  writes are blocked by the profile (`.git` and the repository's git directories are read-only).
+
+### 12.8 Not verified against a real server
+
+That a more specific `read` or `write` entry wins over a broader `deny` (the worktree and temp
+folder inside the data folder); that an explicit `write` on the worktree keeps its `.git`
+read-only; `permissions` on `thread/resume`; `turn/interrupt` timing; dynamic tools after
+`thread/resume`; and `fileChange` approvals in manual mode.

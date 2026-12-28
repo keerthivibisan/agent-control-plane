@@ -21,15 +21,27 @@ import { createAgentProfiles } from '../../src/workflow/agent-profile.js';
 import {
   createControlService,
   type ControlService,
+  type ControlServiceDeps,
   type ControlWorkspaceHooks,
 } from '../../src/control/service.js';
-import { createCheckRunner, createMainChecks } from '../../src/harness/index.js';
+import { createCheckRunner, createMainChecks, type DockerClient } from '../../src/harness/index.js';
 import type { CodeHostService } from '../../src/code-host/index.js';
 import type { Logger } from '../../src/logger.js';
-import { createGitRunner, createWorkspaceManager } from '../../src/workspace/index.js';
-import { createFakeManagedAdapter } from '../control/fake-adapter.js';
+import {
+  createGitRunner,
+  createWorkspaceManager,
+  type GitRunner,
+} from '../../src/workspace/index.js';
+import {
+  createProjectRemovalService,
+  type ProjectRemovalDeps,
+} from '../../src/projects/removal.js';
+import { createFakeManagedAdapter, type FakeAdapterOptions } from '../control/fake-adapter.js';
+import { roomySessions } from '../control/roomy-sessions.js';
+import type { FakeVmRuntime } from '../control/vm-helpers.js';
 import { setupApp } from '../helpers.js';
 import { GIT_TEST_ENV, makeRepo, tempDir } from '../workspace/helpers.js';
+import { emulatedVm } from '../workspace/vm-reach.js';
 
 /**
  * The full app with the Phase 4 board wired as `startServer` wires it: a temp-file database, the
@@ -82,6 +94,28 @@ export interface BoardSetupOptions {
   legacyRuns?: boolean;
   /** ADR-0025: the code host (a fake `gh` over a local bare remote); omitted, none. */
   codeHost?: CodeHostService;
+  /**
+   * ADR-0031 (CX-4): also register a scripted Codex adapter (`codex` in the result), with these
+   * options. Omitted: the server has the Claude fake only.
+   */
+  codex?: Omit<FakeAdapterOptions, 'provider'>;
+  /** ADR-0033 §6: the merge's wait for its checks, in milliseconds (tests: a short one). */
+  mergeTimeoutMs?: number;
+  /** Changes the board's control hooks once they are wired (a test's own merge gate, …). */
+  patchHooks?: (hooks: ControlWorkspaceHooks) => void;
+  /** Extra control service deps (CM-2: the code map source and its wait window). */
+  control?: Partial<ControlServiceDeps>;
+  /** ADR-0036: the assistant and code map the project removal service stops first. */
+  removal?: Pick<ProjectRemovalDeps, 'assistant' | 'codeMap' | 'depCache'>;
+  /** ADR-0041/0045: the Docker client the harness status asks for a project on the docker backend. */
+  harnessDocker?: DockerClient;
+  /**
+   * ADR-0043: a fake VM runtime. The control service and its workspace manager then see the
+   * projects the test gives a VM (`enableVm`); the fake Claude adapter can run in a VM unless
+   * `claudeProjectVm` is false (a provider without the capability).
+   */
+  vm?: FakeVmRuntime;
+  claudeProjectVm?: boolean;
 }
 
 export async function setupBoard(options: BoardSetupOptions = {}) {
@@ -100,19 +134,54 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     repos.projects.getByRootPath(repo) ??
     repos.projects.insert({ name: 'web-app', rootPath: repo });
   const dataDir = reopen?.dataDir ?? tempDir('acp-board-data-');
-  const git = createGitRunner({ env: GIT_TEST_ENV });
-  const fake = createFakeManagedAdapter();
+  const realGit = createGitRunner({ env: GIT_TEST_ENV });
+  /** Every git command the server ran, with its working directory (ADR-0036 tests). */
+  const gitCalls: {
+    args: readonly string[];
+    cwd: string;
+    env: Readonly<Record<string, string>> | undefined;
+  }[] = [];
+  const git: GitRunner = (args, runOptions) => {
+    gitCalls.push({ args, cwd: runOptions.cwd, env: runOptions.env });
+    return realGit(args, runOptions);
+  };
+  const vm = options.vm;
+  const fake = createFakeManagedAdapter(
+    vm !== undefined && options.claudeProjectVm !== false ? { projectVm: true } : {},
+  );
+  const codex =
+    options.codex === undefined
+      ? undefined
+      : createFakeManagedAdapter({ ...options.codex, provider: 'codex' });
   const clock = { now: BOARD_NOW };
   const now = () => clock.now;
   const hooks: ControlWorkspaceHooks = {};
   // The owner's home is a temp directory, so the real ~/.claude is never listed or copied.
   const homeDir = tempDir('acp-board-home-');
-  const workspaces = createWorkspaceManager({ dataDir, git });
+  // ADR-0043 §6: the VM side of the VM folder, emulated on the host (tests/workspace/vm-reach.ts).
+  const vmReach = vm === undefined ? undefined : emulatedVm(vm.projectRootOf);
+  const workspaces = createWorkspaceManager({
+    dataDir,
+    git,
+    ...(vm !== undefined && { projectRootOf: vm.projectRootOf, vmReach }),
+    // ADR-0043: the same gate the app gives the manager's start-up cleanup of VM folders.
+    ...(options.control?.vmSweep !== undefined && {
+      vmSweepable: (projectId: string) => options.control?.vmSweep?.sweepable(projectId) === true,
+    }),
+  });
   const control = createControlService({
     db,
     repos,
-    adapter: fake.adapter,
+    adapters: new Map([
+      [fake.adapter.provider, fake.adapter],
+      ...(codex !== undefined ? ([[codex.adapter.provider, codex.adapter]] as const) : []),
+    ]),
+    // ADR-0032 §5: Codex usage goes through the same pipeline as the app's.
+    ingestManaged: (events) => {
+      base.pipeline.ingestEvents(events);
+    },
     workspaces,
+    ...(vm !== undefined && { vmRuntime: vm, projectRootOf: vm.projectRootOf, vmReach }),
     git,
     dataDir,
     enabled: options.enabled ?? true,
@@ -120,6 +189,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     now,
     publish: base.publish,
     sweepIntervalMs: null,
+    // The machine's cap of three is tested in tests/control/session-slots.test.ts.
+    sessions: roomySessions(),
     skillsPlugins: createSkillsPlugins({ dataDir, skills: { homeDir } }),
     agentProfiles: createAgentProfiles({ homeDir }),
     // Full auto's deny-read list (ADR-0022) is built from this temp home, never the real one.
@@ -127,9 +198,19 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     claudeDir: join(homeDir, '.claude'),
     workspace: hooks,
     ...(options.codeHost !== undefined && { codeHost: options.codeHost }),
+    ...(options.mergeTimeoutMs !== undefined && { mergeTimeoutMs: options.mergeTimeoutMs }),
+    ...options.control,
   });
   const workspace = createWorkspaceRepositories(db, { now });
-  const harness = createProjectHarness({ repos, workspace, now, logger });
+  const harness = createProjectHarness({
+    repos,
+    workspace,
+    now,
+    logger,
+    // The stored setting, as the app reads it: the host for every project that has none.
+    execution: (projectId) => workspace.projectExecution.get(projectId).settings,
+    ...(options.harnessDocker !== undefined && { docker: options.harnessDocker }),
+  });
   const runner = createCheckRunner({ now });
   const mainChecks = createMainChecks({ dataDir, runner, git, now });
   const checks = createCheckService({
@@ -144,6 +225,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     harness,
     publish: base.publish,
     logger,
+    ...(vm !== undefined && { usesVm: (id: string) => vm.projectRootOf(id) !== undefined }),
   });
   open.push({ control, checks });
   const board = createBoardService({
@@ -163,6 +245,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     ...(options.legacyRuns === true && { legacyTicketRuns: true }),
   });
   Object.assign(hooks, board.controlHooks());
+  options.patchHooks?.(hooks);
   const workflow = createWorkflowService({
     db,
     repos,
@@ -172,6 +255,16 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     skills: { homeDir },
   });
   await control.start();
+  const projectRemoval = createProjectRemovalService({
+    db,
+    repos,
+    control,
+    checks,
+    ...options.removal,
+    dataDir,
+    logger,
+    publish: base.publish,
+  });
   const app = createApp({
     config: base.config,
     logger,
@@ -189,6 +282,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     control,
     board,
     workflow,
+    projectRemoval,
   });
   const token = control.csrfToken;
   const send = (method: 'post' | 'put' | 'patch' | 'delete', path: string, body?: unknown) => {
@@ -255,13 +349,23 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     homeDir,
     checks,
     fake,
+    codex,
     repo,
     project,
     dataDir,
     git,
+    gitCalls,
     clock,
     token,
     workspace,
+    workspaces,
+    /** ADR-0043 §6: the emulated VM side of the VM folder (undefined without a VM runtime). */
+    vmReach,
+    /** ADR-0043: gives the project a VM (its folder); returns the folder. */
+    enableVm: (): string => {
+      if (vm === undefined) throw new Error('setupBoard was called without a VM runtime');
+      return vm.enable(project.id, dataDir);
+    },
     send,
     post,
     get,

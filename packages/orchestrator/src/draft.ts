@@ -7,7 +7,7 @@ import type {
   ProjectWorkflow,
   RunStatus,
   TicketPlan,
-  WorkflowGraph,
+  AnyWorkflowGraph,
   WorkflowNodeId,
   WorkflowProgram,
 } from '@acp/core';
@@ -36,20 +36,29 @@ import {
   isSeparatePlanner,
   isStageAgent,
   launchFieldsFor,
+  nodeProvider,
   nextStage,
+  pendingRetests,
+  retestBlock,
   reviewerBrief,
   testerBrief,
   TESTER_TASK,
 } from './stages.js';
 import { agentLaunchMode, finalStageNode, programOf } from './program.js';
+import { stageNoteBlocks, withOwnerNotes } from './arrow-notes.js';
+import { advancePrePlan, heldByHandoff, withHandoffs } from './handoffs.js';
+import { isMultiPlanner, multiPlanningGone, openPlanReviewIfReady } from './plan-options.js';
 import type {
   ApprovalDecider,
   EngineAgent,
   EngineApproval,
   EngineContext,
   EngineEffect,
+  EngineFix,
+  EngineTestResults,
   FollowUpState,
   OwnerWait,
+  PlanOption,
   RunIntegration,
   RunLimits,
   RunState,
@@ -91,10 +100,26 @@ export class Draft {
   /** The run's approval policy (`RunState.approvalPolicy`, ADR-0021). */
   readonly approvalPolicy: ProjectApprovals | undefined;
   /** The run's graph snapshot and its compile context (`RunState.graph`, ADR-0023). */
-  readonly graph: WorkflowGraph | undefined;
+  readonly graph: AnyWorkflowGraph | undefined;
   readonly graphContext: CompileContext | undefined;
   /** Helper nodes of each submitted plan's steps (`RunState.planStepHelpers`). */
   planStepHelpers: Record<string, readonly WorkflowNodeId[]> | undefined;
+  /** Researchers' findings notes by agent run (`RunState.findingsByAgent`, ADR-0037 §3). */
+  findingsByAgent: Record<string, string> | undefined;
+  /** Testers' structured test results (`RunState.testResultsByAgent`, ADR-0038 §1). */
+  testResultsByAgent: Record<string, EngineTestResults> | undefined;
+  /** Output notes for custom arrows (`RunState.outputNotes`, ADR-0037 §2). */
+  outputNotes: Record<string, string> | undefined;
+  /** Held agents' first messages (`RunState.pendingBriefs`, ADR-0037 §2). */
+  pendingBriefs: Record<string, string> | undefined;
+  /** The ticket part of researchers' briefs (`RunState.researchBrief`, ADR-0037 §3). */
+  researchBrief: string | undefined;
+  /** Plan options of a run with several planners (`RunState.planOptions`, ADR-0037 §4). */
+  planOptions: PlanOption[] | undefined;
+  /** Fixes along When arrows (`RunState.fixes`, ADR-0038 §4). */
+  fixes: EngineFix[] | undefined;
+  /** Fix rounds per When arrow and lineage (`RunState.failureRounds`, ADR-0038 §4). */
+  failureRounds: Record<string, number> | undefined;
   readonly effects: EngineEffect[] = [];
   private readonly nowIso: string;
   private readonly hadPlans: boolean;
@@ -102,6 +127,10 @@ export class Draft {
   private readonly endedReviewers: string[] = [];
   /** Loop runs: helpers that stopped in this command with work waiting for a decision. */
   private readonly stoppedHelpers: string[] = [];
+  /** Agents working when the command began: those that stop get a finish notice (ADR-0033 §4). */
+  readonly activeAtStart: ReadonlySet<string>;
+  /** The agent that caused this command's ends itself (`stop_agent`): no finish notice to it. */
+  noFinishNoticeTo: string | null = null;
 
   constructor(
     state: RunState,
@@ -130,7 +159,20 @@ export class Draft {
     this.graphContext = state.graphContext;
     this.planStepHelpers =
       state.planStepHelpers === undefined ? undefined : { ...state.planStepHelpers };
+    this.findingsByAgent =
+      state.findingsByAgent === undefined ? undefined : { ...state.findingsByAgent };
+    this.testResultsByAgent =
+      state.testResultsByAgent === undefined ? undefined : { ...state.testResultsByAgent };
+    this.outputNotes = state.outputNotes === undefined ? undefined : { ...state.outputNotes };
+    this.pendingBriefs = state.pendingBriefs === undefined ? undefined : { ...state.pendingBriefs };
+    this.researchBrief = state.researchBrief;
+    this.planOptions = state.planOptions?.map((o) => ({ ...o }));
+    this.fixes = state.fixes?.map((f) => ({ ...f }));
+    this.failureRounds = state.failureRounds === undefined ? undefined : { ...state.failureRounds };
     for (const a of this.agents) if (a.change !== undefined) a.change = { ...a.change };
+    this.activeAtStart = new Set(
+      state.agents.filter((a) => isActiveAgentStatus(a.status)).map((a) => a.id),
+    );
     this.nowIso = ctx.now.toISOString();
   }
 
@@ -164,7 +206,7 @@ export class Draft {
     return this.agents.find((a) => a.kind === 'lead');
   }
 
-  /** The separate-mode planner (ADR-0019), if the run has one. */
+  /** The separate-mode planner (ADR-0019), if the run has one; the first one with several. */
   planner(): EngineAgent | undefined {
     return this.agents.find((a) => a.kind === 'planner');
   }
@@ -189,7 +231,8 @@ export class Draft {
       id === this.run.id ||
       this.agents.some((a) => a.id === id) ||
       this.approvals.some((a) => a.id === id) ||
-      this.plans.some((p) => p.id === id)
+      this.plans.some((p) => p.id === id) ||
+      (this.planOptions ?? []).some((o) => o.id === id)
     );
   }
 
@@ -410,10 +453,16 @@ export class Draft {
 
     // Plan-first (ADR-0016): no helper exists before approval, so a planning agent that ends here
     // fails the run. In separate mode the lead waits (QUEUED) for the approved plan; if the owner
-    // stopped it, the run cannot go on either (ADR-0019).
+    // stopped it, the run cannot go on either (ADR-0019). ADR-0037: researchers before planning
+    // run first and the held planners (or planning lead) start after them; with several planners
+    // the run fails only when none is left and no plan option waits.
     if (status === 'PLANNING' || status === 'PLAN_REVIEW') {
+      advancePrePlan(this);
+      openPlanReviewIfReady(this);
       const planner = this.planningAgent();
-      const plannerGone = planner === undefined || !isLiveAgentStatus(planner.status);
+      const plannerGone = isMultiPlanner(this)
+        ? multiPlanningGone(this)
+        : planner === undefined || !isLiveAgentStatus(planner.status);
       const leadGone = lead === undefined || !isLiveAgentStatus(lead.status);
       if (plannerGone || leadGone) {
         this.setRunStatus('FAILED');
@@ -531,6 +580,8 @@ export class Draft {
   private startStage(stage: WorkflowNodeId): void {
     const node = finalStageNode(this.program(), stage);
     if (node === undefined) return;
+    // ADR-0037 §2: a stage waits while an agent it gets a custom arrow from is unfinished.
+    if (heldByHandoff(this, node.id)) return;
     // A reviewer that just ended gives back its checkout before the next stage starts.
     this.flushCheckoutRemovals();
     const lead = this.lead();
@@ -555,8 +606,12 @@ export class Draft {
       review: null,
       reportedCostUsd: null,
       stage: node.id,
+      provider: nodeProvider(this.program(), node.id),
     };
     if (kind === 'reviewer') agent.reviewPosts = 0;
+    // ADR-0038 §4 (amended 2026-11-14): a tester running again after merged fixes of its failures.
+    const retests = kind === 'tester' ? pendingRetests(this, node.id) : [];
+    for (const fix of retests) fix.retestAgentRunId = agent.id;
     this.agents.push(agent);
     this.setAgentStatus(agent, 'STARTING');
     if (kind === 'reviewer') {
@@ -580,7 +635,13 @@ export class Draft {
         select: branchBlock.select,
       });
     }
-    const brief = kind === 'reviewer' ? reviewerBrief(this) : testerBrief(this);
+    // ADR-0037 §2 (amended 2026-11-14): with the owner's notes on its test or flow arrow.
+    const brief = withOwnerNotes(
+      kind === 'reviewer'
+        ? reviewerBrief(this)
+        : [testerBrief(this), ...retests.slice(0, 1).map((f) => retestBlock(f))].join('\n\n'),
+      stageNoteBlocks(this.program(), node.id),
+    );
     const loopFields =
       loop === undefined
         ? {}
@@ -594,7 +655,7 @@ export class Draft {
       agentRunId: agent.id,
       kind,
       role: agent.role,
-      ...launchFieldsFor(this.program(), node.id, brief),
+      ...launchFieldsFor(this.program(), node.id, withHandoffs(this, agent, brief)),
       ...loopFields,
       ...(kind === 'tester' ? this.launchModeFields(agent) : {}),
     });
@@ -628,6 +689,14 @@ export class Draft {
     if (this.graph !== undefined) state.graph = this.graph;
     if (this.graphContext !== undefined) state.graphContext = this.graphContext;
     if (this.planStepHelpers !== undefined) state.planStepHelpers = this.planStepHelpers;
+    if (this.findingsByAgent !== undefined) state.findingsByAgent = this.findingsByAgent;
+    if (this.testResultsByAgent !== undefined) state.testResultsByAgent = this.testResultsByAgent;
+    if (this.outputNotes !== undefined) state.outputNotes = this.outputNotes;
+    if (this.pendingBriefs !== undefined) state.pendingBriefs = this.pendingBriefs;
+    if (this.researchBrief !== undefined) state.researchBrief = this.researchBrief;
+    if (this.planOptions !== undefined) state.planOptions = this.planOptions;
+    if (this.fixes !== undefined) state.fixes = this.fixes;
+    if (this.failureRounds !== undefined) state.failureRounds = this.failureRounds;
     return state;
   }
 

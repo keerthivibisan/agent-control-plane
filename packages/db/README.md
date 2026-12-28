@@ -10,15 +10,17 @@ schemas. `@acp/server` is the only package that uses it.
 | Path (under `src/`)           | What it does                                                                       | Key exports                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `database.ts`                 | Opens the database: WAL, `foreign_keys=ON`, `busy_timeout` 5000 ms, file mode 0600 | `openDatabase`, `AcpDatabase`, `OpenDatabaseOptions`                      |
+| `backup.ts`                   | The backup made before pending migrations change an existing database              | `backupBeforeMigration`, `listBackups`, `BackupOptions`                   |
 | `migrations.ts`               | Loads, verifies and applies `migrations/NNNN_name.sql`                             | `runMigrations`, `loadMigrations`, `checksumOf`, `DEFAULT_MIGRATIONS_DIR` |
 | `transaction.ts`              | One synchronous write transaction (`BEGIN IMMEDIATE`); nested calls are savepoints | `withTransaction`                                                         |
 | `errors.ts`                   | Typed errors with a `code` (`not_found`, `conflict`, `invalid_input`, ...)         | `DbError`, `MigrationError`, `StoredValueError`                           |
 | `repositories/`               | Observation: projects, sessions, edges, events, usage, snapshots, checkpoints      | `createRepositories`                                                      |
 | `repositories/orchestration/` | Managed runs, agent runs, session links, approvals, artifacts, worktrees, chat     | `createOrchestrationRepositories`                                         |
-| `repositories/workspace/`     | Project setup, tickets, plans, comments, check runs, attachments                   | `createWorkspaceRepositories`                                             |
+| `repositories/workspace/`     | Project setup and execution, tickets, plans, comments, check runs, attachments     | `createWorkspaceRepositories`                                             |
 | `repositories/redesign/`      | Project workflow (graph) and run audit columns                                     | `createRedesignRepositories`                                              |
 | `repositories/review-loop/`   | Ticket branches, change reviews, and review, approval and run-option columns       | `createReviewLoopRepositories`                                            |
 | `repositories/harness/`       | Harness setup runs                                                                 | `createHarnessRepositories`                                               |
+| `repositories/project-lead/`  | The standing project lead's notes, events, turns, questions, start requests        | `createProjectLeadRepositories`                                           |
 | `queries/`                    | Session list, session tree, usage sums and summaries, stats, project tokens        | `createQueries`, `createTokenQueries`, `MAX_PAGE_SIZE`                    |
 
 Each `create*` factory takes an `AcpDatabase` and, for repositories, optional `now` and `newId`
@@ -38,6 +40,22 @@ withTransaction(db, () => {
 const sessions = createQueries(db).listSessions({ topLevelOnly: true }, { limit: 50 });
 ```
 
+## Backup before migrating
+
+`openDatabase(path, { backup: { dir } })` writes a consistent copy of an **existing** database to
+`<dir>/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (NNNN: the first pending migration, time in UTC)
+before it applies anything. The copy is SQLite's `VACUUM INTO`, never a file copy of the live WAL
+database. The folder is 0700 and the file 0600; the newest 5 matching files are kept and nothing
+else in the folder is touched. No backup is made for a new or empty file, an in-memory database,
+`migrate: false`, or when no migration is pending (`runMigrations`' `beforeApply` hook is only
+called when something is pending, after the applied migrations were verified).
+
+Free space is checked first (the database and its `-wal` plus at least 16 MiB, or 10%). When the
+copy cannot be made the open throws `BackupError` (`code: 'backup_failed'`), whose message names the
+folder and the space needed, before any migration runs and with the database unchanged. The
+server passes `backup` for the live database only (never demo mode) and logs the path and size
+(`onBackup`).
+
 ## Schema conventions
 
 Tables are `STRICT`. Ids are TEXT UUIDs, except `events.id`, a monotonic `AUTOINCREMENT` integer
@@ -48,19 +66,26 @@ No conversation content is stored (ADR-0009); the few free-text columns are pinn
 
 ## Migrations
 
-| File                        | Adds                                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `0001_observability`        | projects, sessions, session_edges, edge_conflicts, events, usage_observations, usage_records, usage_snapshots, ingestion_checkpoints |
-| `0002_orchestration`        | orchestration_runs, agent_runs, agent_run_sessions, approvals, artifacts, managed_workspaces, orchestrator_messages                  |
-| `0003_workspace`            | project_setup, tickets, ticket_plans, ticket_comments, check_runs; orchestration_runs.ticket_id                                      |
-| `0004_redesign`             | project_workflow; agent_runs.stage, approvals.decided_by, orchestration_runs.limits                                                  |
-| `0005_stage_agents`         | "one lead per run" keyed by `kind = 'lead'` instead of "no parent"                                                                   |
-| `0006_review_loop`          | ticket_branches, change_reviews; change columns on managed_workspaces, check_runs.commit_sha, approvals.allow_rule                   |
-| `0007_ticket_run_options`   | tickets.run_options                                                                                                                  |
-| `0008_code_hosting`         | tickets.branch_prefs; ticket_branches rebuilt without the `acp/*` name check, plus pull request columns                              |
-| `0009_ticket_activity`      | ticket_comments.kind and agent_run_id; ticket_attachments                                                                            |
-| `0010_harness_setup`        | setup_runs; check_runs.place and block_node_id                                                                                       |
-| `0011_ticket_branch_source` | ticket_branches.source_branch                                                                                                        |
+| File                              | Adds                                                                                                                                                                                                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0001_observability`              | projects, sessions, session_edges, edge_conflicts, events, usage_observations, usage_records, usage_snapshots, ingestion_checkpoints                                                                                                                                     |
+| `0002_orchestration`              | orchestration_runs, agent_runs, agent_run_sessions, approvals, artifacts, managed_workspaces, orchestrator_messages                                                                                                                                                      |
+| `0003_workspace`                  | project_setup, tickets, ticket_plans, ticket_comments, check_runs; orchestration_runs.ticket_id                                                                                                                                                                          |
+| `0004_redesign`                   | project_workflow; agent_runs.stage, approvals.decided_by, orchestration_runs.limits                                                                                                                                                                                      |
+| `0005_stage_agents`               | "one lead per run" keyed by `kind = 'lead'` instead of "no parent"                                                                                                                                                                                                       |
+| `0006_review_loop`                | ticket_branches, change_reviews; change columns on managed_workspaces, check_runs.commit_sha, approvals.allow_rule                                                                                                                                                       |
+| `0007_ticket_run_options`         | tickets.run_options                                                                                                                                                                                                                                                      |
+| `0008_code_hosting`               | tickets.branch_prefs; ticket_branches rebuilt without the `acp/*` name check, plus pull request columns                                                                                                                                                                  |
+| `0009_ticket_activity`            | ticket_comments.kind and agent_run_id; ticket_attachments                                                                                                                                                                                                                |
+| `0010_harness_setup`              | setup_runs; check_runs.place and block_node_id                                                                                                                                                                                                                           |
+| `0011_ticket_branch_source`       | ticket_branches.source_branch                                                                                                                                                                                                                                            |
+| `0017_project_execution`          | project_execution: where a project's setup steps and checks run, host or docker (ADR-0041)                                                                                                                                                                               |
+| `0018_project_vm`                 | project_vm: a project's Docker Sandboxes VM as the owner asked for it: name, memory, folder (ADR-0043)                                                                                                                                                                   |
+| `0019_project_policy`             | project_policy: a project's saved policy (egress allowlist) as canonical JSON with its SHA-256 (ADR-0043 §7)                                                                                                                                                             |
+| `0020_agent_runs_in`              | agent_runs.runs_in: where the agent started, `host` or `vm`; NULL when it never started and for older rows (ADR-0043)                                                                                                                                                    |
+| `0021_project_policy_apply`       | project_policy_apply: the hash of the policy last applied to the VM, or the last error; project_policy_rule: the sbx rule ids ACP added; orchestration_runs.policy_sha256 (ADR-0043 §7)                                                                                  |
+| `0022_project_policy_enforcement` | project_policy_apply.enforced_since (a failure never clears it); project_policy_pending: the rule additions asked of sbx whose outcome is not known yet, with the ids of the VM's rules for the host from before the call and when recovery could not tell (ADR-0043 §7) |
+| `0023_project_lead`               | project_leads and its notes, events, turns, questions and start requests (ADR-0044).                                                                                                                                                                                     |
 
 - Each file is applied once, in version order, in its own transaction, and recorded in
   `schema_migrations` with a sha256 checksum (line endings normalized).
@@ -117,4 +142,5 @@ Tests in `tests/` use temp-file SQLite databases (never the real one) and synthe
   [0021 review loop](../../docs/decisions/0021-approval-modes-review-loop-ticket-branch.md),
   [0025 branching](../../docs/decisions/0025-code-hosting-and-branching.md),
   [0026 attachments](../../docs/decisions/0026-comments-conversation-and-attachments.md),
-  [0027 setup runs](../../docs/decisions/0027-harness-setup-and-check-blocks.md).
+  [0027 setup runs](../../docs/decisions/0027-harness-setup-and-check-blocks.md),
+  [0041 docker execution](../../docs/decisions/0041-docker-execution-backend.md) (proposed).

@@ -61,6 +61,7 @@ export type {
 export type {
   AgentRunInsertInput,
   AgentRunStatusUpdate,
+  AgentRunsIn,
   AgentRunsRepository,
   StoredAgentRun,
 } from './agent-runs.js';

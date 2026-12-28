@@ -41,6 +41,26 @@ describe('loadConfig', () => {
     );
   });
 
+  it('ACP_CODE_MAP: on by default, off accepted, anything else refused (CM-5)', () => {
+    expect(loadConfig({}, { homeDir: home }).codeMap).toBe('on');
+    expect(loadConfig({ ACP_CODE_MAP: 'off' }, { homeDir: home }).codeMap).toBe('off');
+    expect(() => loadConfig({ ACP_CODE_MAP: 'no' }, { homeDir: home })).toThrow(/ACP_CODE_MAP/);
+  });
+
+  it('ACP_MAX_SESSIONS: 3 by default, 2 to 16 accepted, anything else stops start-up', () => {
+    expect(loadConfig({}, { homeDir: home }).maxSessions).toBe(3);
+    expect(loadConfig({ ACP_MAX_SESSIONS: '2' }, { homeDir: home }).maxSessions).toBe(2);
+    expect(loadConfig({ ACP_MAX_SESSIONS: '16' }, { homeDir: home }).maxSessions).toBe(16);
+    for (const bad of ['1', '0', '17', '-3', '2.5', 'many', '']) {
+      expect(() => loadConfig({ ACP_MAX_SESSIONS: bad }, { homeDir: home }), bad).toThrow(
+        ConfigError,
+      );
+    }
+    expect(() => loadConfig({ ACP_MAX_SESSIONS: '99' }, { homeDir: home })).toThrow(
+      /ACP_MAX_SESSIONS must be at most 16/,
+    );
+  });
+
   it('rejects inverted status thresholds', () => {
     expect(() =>
       loadConfig({ ACP_ACTIVE_WINDOW_MS: '5000', ACP_STALE_AFTER_MS: '1000' }, { homeDir: home }),

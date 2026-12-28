@@ -1,9 +1,9 @@
 import type {
   NodePosition,
-  WorkflowEdgeType,
-  WorkflowGraph,
-  WorkflowNode,
+  WorkflowEdgeTypeV3,
+  WorkflowGraphV3,
   WorkflowNodeId,
+  WorkflowNodeV3,
 } from '@acp/core';
 import * as RadixPopover from '@radix-ui/react-popover';
 import {
@@ -71,13 +71,20 @@ import {
 } from './linking';
 import { blockNodeTypes, type BlockNode } from './nodes';
 import { Palette } from './Palette';
+import { StageHeaders } from './StageHeaders';
 import { tidyGraph, type EditorAction, type Selection } from './state';
 
 const G = WORKFLOW_GRAPH_COPY;
+const A = EDITOR_COPY.arrows;
 const Z = EDITOR_COPY.zoom;
+type WorkflowEdgeType = WorkflowEdgeTypeV3;
+type WorkflowGraph = WorkflowGraphV3;
+type WorkflowNode = WorkflowNodeV3;
 const T = EDITOR_COPY.toolbar;
 const FIT = { padding: 0.1, maxZoom: 1 } as const;
-const MIN_ZOOM = 0.3;
+// Low enough that Fit can show the whole left-to-right flow (ADR-0040) in a narrow canvas: at 0.3 a
+// seven-stage workflow no longer fit beside the side panel at 1440px.
+const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 1.5;
 /** How long Tidy layout's blocks glide to their places. */
 const TIDY_MS = 320;
@@ -342,12 +349,13 @@ function EdgeChoice({
                 type="button"
                 onClick={() => onChoose(t)}
                 className="flex flex-col items-start gap-0.5 rounded-control px-2 py-1.5 text-left transition-colors hover:bg-hover focus-visible:-outline-offset-2"
+                data-testid={`edge-choice-${t}`}
               >
                 <span className="flex items-center gap-2 font-medium">
                   <LinkSample type={t} />
-                  {G.edges[t]}
+                  {A.names[t]}
                 </span>
-                <span className="pl-9 text-caption text-dim">{G.edgeText[t]}</span>
+                <span className="pl-9 text-caption text-dim">{A.text[t]}</span>
               </button>
             ))}
           </div>
@@ -726,7 +734,9 @@ function Canvas({
         dispatch({ type: 'refuse', message: result.message });
       } else if (result.kind === 'ok') {
         const [only] = result.types;
-        if (result.types.length === 1 && only !== undefined) {
+        // A moved arrow becomes a custom hand-off only when the owner picks it (ADR-0037 §2).
+        const kept = g.edges.find((e) => e.id === r.id)?.type === only;
+        if (result.types.length === 1 && only !== undefined && (only !== 'custom' || kept)) {
           dispatch({
             type: 'reconnect',
             id: r.id,
@@ -786,14 +796,28 @@ function Canvas({
   );
   const onNodeMouseEnter = useCallback(
     (_: ReactMouseEvent, node: BlockNode) => {
-      if (store.get().mode === 'click') store.set({ snap: node.id });
+      store.set({ hover: node.id, ...(store.get().mode === 'click' ? { snap: node.id } : {}) });
     },
     [store],
   );
   const onNodeMouseLeave = useCallback(
     (_: ReactMouseEvent, node: BlockNode) => {
       const s = store.get();
-      if (s.mode === 'click' && s.snap === node.id) store.set({ snap: null });
+      store.set({
+        ...(s.hover === node.id ? { hover: null } : {}),
+        ...(s.mode === 'click' && s.snap === node.id ? { snap: null } : {}),
+      });
+    },
+    [store],
+  );
+  // ADR-0040: a link under the pointer lights up with its direction.
+  const onEdgeMouseEnter = useCallback(
+    (_: ReactMouseEvent, edge: LinkEdge) => store.set({ hover: `edge:${edge.id}` }),
+    [store],
+  );
+  const onEdgeMouseLeave = useCallback(
+    (_: ReactMouseEvent, edge: LinkEdge) => {
+      if (store.get().hover === `edge:${edge.id}`) store.set({ hover: null });
     },
     [store],
   );
@@ -903,6 +927,8 @@ function Canvas({
             onNodeClick={onNodeClick}
             onNodeMouseEnter={onNodeMouseEnter}
             onNodeMouseLeave={onNodeMouseLeave}
+            onEdgeMouseEnter={onEdgeMouseEnter}
+            onEdgeMouseLeave={onEdgeMouseLeave}
             onNodeContextMenu={onNodeContextMenu}
             onPaneClick={onPaneClick}
             connectionLineComponent={LinkConnectionLine}
@@ -924,6 +950,7 @@ function Canvas({
             <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
             <FitOnChange shape={shape} />
             <FocusOn request={focus} graph={graph} />
+            <StageHeaders graph={graph} positions={positions} />
           </ReactFlow>
         </div>
         <p id="graph-editor-hint" className="sr-only">
@@ -1055,11 +1082,15 @@ interface GraphEditorProps {
   dispatch: Dispatch<HistoryAction>;
   focus: FocusRequest | null;
   history: HistoryInfo;
+  /** ADR-0040: the blocks and links a selected playbook step lights. */
+  stepFocus?: { nodes: readonly string[]; edges: readonly string[] } | null;
 }
 
 function EditorBox(props: GraphEditorProps) {
   const [legendOpen, setLegendOpen] = useLegendOpen();
   const [store] = useState(createLinkStore);
+  const stepFocus = props.stepFocus ?? null;
+  useEffect(() => store.set({ focus: stepFocus }), [store, stepFocus]);
   const tidyRef = useRef<(() => void) | null>(null);
   const tidy = useCallback(() => tidyRef.current?.(), []);
   useUndoKeys(props.dispatch);

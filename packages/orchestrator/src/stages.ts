@@ -1,7 +1,8 @@
-import { reviewStageOf } from '@acp/core';
+import { DEFAULT_MANAGED_PROVIDER, modelMatchesProvider, reviewStageOf } from '@acp/core';
 import type {
   AgentEffort,
-  AgentRoleKind,
+  RunAgentKind,
+  ManagedProviderId,
   OrchestrationRun,
   ProjectWorkflow,
   TicketPlan,
@@ -13,7 +14,7 @@ import { AGENT_NOTE_LINE, BRANCH_RULE_LINE } from './agent-note.js';
 import { approvedPlan } from './plan-read.js';
 import { hasMergeChecks, programNode, programOf } from './program.js';
 import type { ProgramView } from './program.js';
-import type { EngineAgent, RunIntegration } from './state.js';
+import type { EngineAgent, EngineFix, RunIntegration } from './state.js';
 import { isLiveAgentStatus } from './transitions.js';
 
 /**
@@ -46,12 +47,14 @@ interface BriefView extends AgentsView, ProgramView {
 export type PostMergeStage = WorkflowNodeId;
 
 /** The stage each role works in. Every agent of a ticket run records it (`EngineAgent.stage`). */
-export const ROLE_STAGE: Readonly<Record<AgentRoleKind, WorkflowStageId>> = Object.freeze({
+export const ROLE_STAGE: Readonly<Record<RunAgentKind, WorkflowStageId>> = Object.freeze({
   planner: 'plan',
   lead: 'orchestrate',
   worker: 'helpers',
   reviewer: 'code-review',
   tester: 'unit-tests',
+  // ADR-0037 §3: research happens before and for planning; each researcher records its own node.
+  researcher: 'plan',
 });
 
 /** The agent's recorded node, or the stage of its role (rows stored before stages existed). */
@@ -66,22 +69,25 @@ export function isSeparatePlanner(state: WorkflowView): boolean {
 
 /** The agent that writes and revises the plan: the planner when there is one, else the lead. */
 export function planningAgent(state: AgentsView & WorkflowView): EngineAgent | undefined {
-  const kind: AgentRoleKind = isSeparatePlanner(state) ? 'planner' : 'lead';
+  const kind: RunAgentKind = isSeparatePlanner(state) ? 'planner' : 'lead';
   return state.agents.find((a) => a.kind === kind);
 }
 
 /** Roles whose change the owner reviews (merge or discard): helpers and the tester. */
-export function hasReviewableChange(kind: AgentRoleKind): boolean {
+export function hasReviewableChange(kind: RunAgentKind): boolean {
   return kind === 'worker' || kind === 'tester';
 }
 
-/** Roles counted against the helper limit: the reviewer and the tester count as one helper each. */
-export function countsAsHelper(kind: AgentRoleKind): boolean {
-  return kind === 'worker' || kind === 'reviewer' || kind === 'tester';
+/**
+ * Roles counted against the helper limit: the reviewer, the tester and the researcher (ADR-0037)
+ * count as one helper each.
+ */
+export function countsAsHelper(kind: RunAgentKind): boolean {
+  return kind === 'worker' || kind === 'reviewer' || kind === 'tester' || kind === 'researcher';
 }
 
 /** Roles the engine starts after the merge. */
-export function isPostMergeRole(kind: AgentRoleKind): boolean {
+export function isPostMergeRole(kind: RunAgentKind): boolean {
   return kind === 'reviewer' || kind === 'tester';
 }
 
@@ -99,11 +105,12 @@ export function isStageAgent(agent: Pick<EngineAgent, 'kind' | 'reviewsAgentRunI
 }
 
 /**
- * Roles that only read and never ask to edit or run anything (ADR-0019). The lead is read-only
+ * Roles that only read and never ask to edit or run anything (ADR-0019; the researcher, ADR-0037
+ * §3). The lead is read-only
  * too, but the server denies its tool uses itself (ADR-0013 §2), so it is not listed here.
  */
-export function isReadOnlyRole(kind: AgentRoleKind): boolean {
-  return kind === 'planner' || kind === 'reviewer';
+export function isReadOnlyRole(kind: RunAgentKind): boolean {
+  return kind === 'planner' || kind === 'reviewer' || kind === 'researcher';
 }
 
 /** At least one helper's change was merged; the post-merge stages have something to work on. */
@@ -122,7 +129,7 @@ export function anyHelperMerged(state: AgentsView): boolean {
  *   an interrupted tester's change too, so it is never re-run.
  * Nothing runs when no helper's change was merged: there is nothing to review or test.
  */
-export function nextStage(state: AgentsView & WorkflowView): WorkflowNodeId | null {
+export function nextStage(state: AgentsView & WorkflowView & FixesView): WorkflowNodeId | null {
   if (!anyHelperMerged(state)) return null;
   for (const node of programOf(state).finalStages) {
     const agents = state.agents.filter(
@@ -132,8 +139,29 @@ export function nextStage(state: AgentsView & WorkflowView): WorkflowNodeId | nu
     if (last === undefined) return node.id;
     if (node.type === 'reviewer' && last.status === 'NEEDS_REVIEW') return node.id;
     if (isLiveAgentStatus(last.status)) return null;
+    if (pendingRetests(state, node.id).length > 0) return node.id;
   }
   return null;
+}
+
+interface FixesView {
+  readonly fixes?: readonly EngineFix[] | undefined;
+}
+
+/**
+ * ADR-0038 §4 (amended 2026-11-14): the fixes whose tester `nodeId` should run again: routed fixes
+ * of that tester's failures (`retestNodeId`) whose fixer's change is merged, with no retest
+ * started for them yet. A fix the lead took over, or one moved away (`rerouted`, its successor
+ * carries the retest), waits for none; a discarded fix gives no retest. Bounded by the arrow's
+ * rounds: a retest's own failures keep the fix's lineage (`failure-router.ts lineageOf`).
+ */
+export function pendingRetests(state: AgentsView & FixesView, nodeId: WorkflowNodeId): EngineFix[] {
+  return (state.fixes ?? []).filter((f) => {
+    if (f.retestNodeId !== nodeId || f.retestAgentRunId !== undefined) return false;
+    if (f.status !== 'running') return false;
+    const fixer = state.agents.find((a) => a.id === f.fixerAgentRunId);
+    return fixer?.change?.state === 'merged';
+  });
 }
 
 /** Whether the workflow has an optional stage switched on (version 1 workflows). */
@@ -153,7 +181,7 @@ export function hasFinalStages(state: WorkflowView): boolean {
  * The role name of a final stage's agent: version 1's `Reviewer` and `Tester` for the version 1
  * node ids, else the node's label.
  */
-export function finalStageRole(node: { id: WorkflowNodeId; kind: AgentRoleKind; label: string }) {
+export function finalStageRole(node: { id: WorkflowNodeId; kind: RunAgentKind; label: string }) {
   if (node.id === 'code-review') return 'Reviewer';
   if (node.id === 'unit-tests') return 'Tester';
   return node.label.slice(0, 60);
@@ -180,7 +208,7 @@ export function skillLine(name: string): string {
 
 /** The stages an agent of this role works in: in `lead` mode the lead plans and orchestrates. */
 export function stagesForRole(
-  kind: AgentRoleKind,
+  kind: RunAgentKind,
   workflow: Pick<ProjectWorkflow, 'plannerMode'> | undefined,
 ): WorkflowStageId[] {
   if (kind === 'lead') {
@@ -214,7 +242,7 @@ function agentStage(
  * The project skills mapped to this role's stages, distinct, in stage order (bare names, as in
  * `.claude/skills/<name>`). The server builds the skills plugin from them.
  */
-export function skillsFor(workflow: ProjectWorkflow | undefined, kind: AgentRoleKind): string[] {
+export function skillsFor(workflow: ProjectWorkflow | undefined, kind: RunAgentKind): string[] {
   if (workflow === undefined) return [];
   const names: string[] = [];
   for (const stage of stagesForRole(kind, workflow)) {
@@ -228,10 +256,7 @@ export function skillsFor(workflow: ProjectWorkflow | undefined, kind: AgentRole
  * The skill lines for an agent of this role, one per distinct skill of its stages. No file
  * content is injected, and a missing skill does not block the run.
  */
-export function skillLinesFor(
-  workflow: ProjectWorkflow | undefined,
-  kind: AgentRoleKind,
-): string[] {
+export function skillLinesFor(workflow: ProjectWorkflow | undefined, kind: RunAgentKind): string[] {
   return skillsFor(workflow, kind).map(skillLine);
 }
 
@@ -239,7 +264,7 @@ export function skillLinesFor(
 export function withSkills(
   prompt: string,
   workflow: ProjectWorkflow | undefined,
-  kind: AgentRoleKind,
+  kind: RunAgentKind,
 ): string {
   const lines = skillLinesFor(workflow, kind);
   return lines.length === 0 ? prompt : `${prompt}\n\n${lines.join('\n')}`;
@@ -251,7 +276,7 @@ export function withSkills(
  */
 export function stageModelFor(
   workflow: ProjectWorkflow | undefined,
-  kind: AgentRoleKind,
+  kind: RunAgentKind,
 ): string | null {
   if (workflow === undefined) return null;
   for (const stage of [...stagesForRole(kind, workflow)].reverse()) {
@@ -268,7 +293,7 @@ export function stageModelFor(
  */
 export function stageAgentFor(
   workflow: ProjectWorkflow | undefined,
-  kind: AgentRoleKind,
+  kind: RunAgentKind,
 ): string | null {
   if (workflow === undefined) return null;
   for (const stage of [...stagesForRole(kind, workflow)].reverse()) {
@@ -279,18 +304,52 @@ export function stageAgentFor(
 }
 
 /**
+ * The provider an agent runs on (ADR-0031 §1): its node's provider, else the project's default
+ * provider, else Claude Code.
+ */
+export function resolveAgentProvider(input: {
+  stage: ManagedProviderId | null | undefined;
+  project: ManagedProviderId | null | undefined;
+}): ManagedProviderId {
+  return input.stage ?? input.project ?? DEFAULT_MANAGED_PROVIDER;
+}
+
+/**
+ * The provider of an agent of `nodeId` under the run's program: the node's, which the compiler
+ * already resolved against the project's default (`CompileContext.projectProvider`), else Claude
+ * Code. An agent keeps it for its whole life (`EngineAgent.provider`), rework and follow-ups too.
+ */
+export function nodeProvider(program: WorkflowProgram, nodeId: WorkflowNodeId): ManagedProviderId {
+  return resolveAgentProvider({ stage: programNode(program, nodeId)?.provider, project: null });
+}
+
+/**
  * The model an agent runs with (ADR-0019 §6): an explicit stage model, else the stage's agent
  * file's `model`, else the project's default model, else null (the provider default). The engine
  * never reads files, so it puts only the stage model on the effect (`model`) and the file's name
  * (`agent`); the server reads the file and resolves the model with this function.
+ *
+ * ADR-0031: with a `provider`, the agent file's and the project's models are inherited only when
+ * they may belong to it (`modelMatchesProvider` is not false), so a Codex node never inherits
+ * `sonnet`. The stage model is the node's own choice and always used (the graph warns about a
+ * mismatch). Without a provider, as before.
  */
 export function resolveAgentModel(input: {
   stage: string | null | undefined;
   agentFile: string | null | undefined;
   project: string | null | undefined;
+  provider?: ManagedProviderId;
 }): string | null {
-  for (const candidate of [input.stage, input.agentFile, input.project]) {
-    if (candidate !== null && candidate !== undefined && candidate.trim() !== '') return candidate;
+  const usable = (candidate: string | null | undefined, inherited: boolean): boolean =>
+    candidate !== null &&
+    candidate !== undefined &&
+    candidate.trim() !== '' &&
+    (!inherited ||
+      input.provider === undefined ||
+      modelMatchesProvider(candidate, input.provider) !== false);
+  if (usable(input.stage, false)) return input.stage ?? null;
+  for (const candidate of [input.agentFile, input.project]) {
+    if (usable(candidate, true)) return candidate ?? null;
   }
   return null;
 }
@@ -303,7 +362,7 @@ export function resolveAgentModel(input: {
 export function launchFields(
   prompt: string,
   workflow: ProjectWorkflow | undefined,
-  kind: AgentRoleKind,
+  kind: RunAgentKind,
 ): { prompt: string; model?: string; skills?: string[]; agent?: string } {
   const model = stageModelFor(workflow, kind);
   const skills = skillsFor(workflow, kind);
@@ -322,12 +381,21 @@ export function launchFields(
  * when the node sets them. The model's precedence is unchanged: the node's model, else its agent
  * file's (the server reads the file, `resolveAgentModel`), else the project's. Every start of the
  * node's agents goes through here (first turn, rework, check rework), so they all keep its effort.
+ * `provider` (ADR-0031) is present only when the node or the project sets one, so a run from
+ * before it gets exactly the effect it got then.
  */
 export function launchFieldsFor(
   program: WorkflowProgram,
   nodeId: WorkflowNodeId,
   prompt: string,
-): { prompt: string; model?: string; skills?: string[]; agent?: string; effort?: AgentEffort } {
+): {
+  prompt: string;
+  model?: string;
+  skills?: string[];
+  agent?: string;
+  effort?: AgentEffort;
+  provider?: ManagedProviderId;
+} {
   const node = programNode(program, nodeId);
   if (node === undefined) return { prompt };
   const skills = [...node.skills];
@@ -337,6 +405,7 @@ export function launchFieldsFor(
     ...(skills.length > 0 ? { skills } : {}),
     ...(node.agent !== null ? { agent: node.agent } : {}),
     ...(node.effort !== undefined ? { effort: node.effort } : {}),
+    ...(node.provider !== undefined ? { provider: node.provider } : {}),
   };
 }
 
@@ -399,13 +468,24 @@ export function reviewerBrief(state: BriefView): string {
   ].join('\n\n');
 }
 
+/**
+ * ADR-0038 §1, §3: how a ticket run's tester reports. A failing test goes to the lead (or, later,
+ * along a When arrow) with the authors of the failing code; the tester never fixes product code.
+ */
+export const TEST_RESULTS_LINE =
+  'Do not change product code: a failing test is a finding for the lead, not something for you to fix. When the tests have run, call report_test_results once with the result: status passed or failed, each failing test with its repository-relative file and a short message, and a short summary. Then call report_work and end your turn.';
+
 /** The tester's fixed brief (ADR-0019 §2): unit tests for the merged change, in its own copy. */
 export function testerBrief(state: BriefView): string {
   return [
     `${TESTER_TASK} Ticket: "${state.run.title}".`,
     ...planLines(approvedPlan({ plans: state.plans ?? [] })),
     mergedWork(state),
-    'You work in your own copy of the project, which already holds the merged change. Add or extend unit tests for the merged behaviour and keep them fast. Do not change product code; if a test shows a bug, say so in your final message.',
+    'You work in your own copy of the project, which already holds the merged change. Add or extend unit tests for the merged behaviour and keep them fast, then run the tests.',
+    // ADR-0038 §1, §3: a failing test is a finding for the lead, never a fix by the tester.
+    (state.run.ticketId ?? null) === null
+      ? 'Do not change product code; if a test shows a bug, say so in your final message.'
+      : TEST_RESULTS_LINE,
     (state.integration?.ticketBranch ?? null) === null
       ? 'The owner reviews and merges your change like the helpers’ changes, after the project’s checks.'
       : hasMergeChecks(state)
@@ -421,6 +501,17 @@ export function testerBrief(state: BriefView): string {
     .join('\n\n');
 }
 
+/**
+ * ADR-0038 §4 (amended 2026-11-14): the retest note after a merged fix. The failure context is the
+ * same quoted data the lead and the fixer got (test names and messages, file names).
+ */
+export function retestBlock(fix: EngineFix): string {
+  return [
+    `This is a retest: an earlier test run failed, and a fix for it (round ${fix.round} of ${fix.maxRounds}) is now merged into the ticket branch. Run the tests again, the earlier failing ones included, and report the result as usual.`,
+    fix.context,
+  ].join('\n\n');
+}
+
 /** The longest helper task quoted in a change reviewer's brief. */
 const BRIEF_TASK_MAX_CHARS = 2000;
 
@@ -433,8 +524,14 @@ export function changeReviewerBrief(
   helper: Pick<EngineAgent, 'role' | 'task'>,
   round: number,
   direct = false,
+  reviewers = 1,
 ): string {
   const task = helper.task ?? '(no task text)';
+  // ADR-0037 §5: one of several review agents of the change.
+  const fanOut =
+    reviewers > 1
+      ? `You are one of ${reviewers} review agents of this change; the decision waits for all of you, any "rework" verdict sends it back${direct ? ' to the helper' : ''}, and the lead sees every verdict.`
+      : null;
   return [
     `Review one helper’s change for "${state.run.title}"${round > 0 ? ` (after rework round ${round})` : ''}.`,
     `The helper "${helper.role}" was asked to: ${task.length <= BRIEF_TASK_MAX_CHARS ? task : `${task.slice(0, BRIEF_TASK_MAX_CHARS - 1)}…`}`,
@@ -443,5 +540,8 @@ export function changeReviewerBrief(
     direct
       ? 'When you are done, call submit_review once with your verdict ("approve" or "rework") and your findings as plain text. They become a comment on the ticket. "rework" sends the change straight back to the helper with your findings (while rework rounds are left); "approve" passes it to the lead, who merges or decides. You never merge anything. Then you are done.'
       : 'When you are done, call submit_review once with your verdict ("approve" or "rework") and your findings as plain text. They go to the lead, who decides, and become a comment on the ticket. Your verdict is advice; it does not merge or block anything. Then you are done.',
-  ].join('\n\n');
+    fanOut,
+  ]
+    .filter((l) => l !== null)
+    .join('\n\n');
 }

@@ -1,4 +1,8 @@
 import type {
+  AgentMessageKind,
+  CodeMapErrorCode,
+  CodeMapSkipReason,
+  AgentMessageState,
   AgentRunStatus,
   RunStatus,
   SessionStatus,
@@ -11,8 +15,9 @@ import type {
   ChangeState,
   ChangeVerdict,
   TicketBranchState,
+  ManagedProviderId,
 } from '@acp/core';
-import type { EventDto } from '@acp/core/api';
+import type { CodeMapStatus, EventDto } from '@acp/core/api';
 import { formatCount } from './format';
 import type { TokenCategory } from './tokens';
 
@@ -658,7 +663,13 @@ export const HEALTH_COPY = {
     title: 'What this app can see',
     description: 'What each source of sessions provides, and what it cannot tell this app.',
     providerName: (p: string) =>
-      p === 'claude-code' ? 'Claude Code' : p === 'demo' ? 'Sample data' : p,
+      p === 'claude-code'
+        ? 'Claude Code'
+        : p === 'codex'
+          ? 'Codex'
+          : p === 'demo'
+            ? 'Sample data'
+            : p,
     observation: {
       transcripts: 'Session files (messages, tools, tokens)',
       lifecycleHooks: 'Live updates through hooks',
@@ -1345,6 +1356,16 @@ export const BOARD_COPY = {
     descriptionField: 'Description',
     descriptionHint:
       'Optional. What should change and why. The lead agent reads this when it plans the ticket.',
+    attachmentsField: 'Attachments',
+    attachmentsHint:
+      'Optional. Uploaded once the ticket is created; agents can read them, they never commit them.',
+    attachmentsUploading: 'Attaching files…',
+    attachmentsPartial: (n: number) =>
+      `Ticket created, but ${n === 1 ? '1 file' : `${n} files`} could not be attached. Add ${
+        n === 1 ? 'it' : 'them'
+      } on the ticket page.`,
+    attachmentsNotAttached: (names: string) => `Not attached: ${names}.`,
+    openTicket: 'Open the ticket',
     create: 'Create ticket',
     creating: 'Creating…',
     cancel: 'Cancel',
@@ -1587,6 +1608,23 @@ export const PROJECT_SETUP_COPY = {
       description: 'Where the project lives, and how its tickets are numbered.',
       name: 'Name',
       folder: 'Folder',
+      folderHint:
+        'The full path of the project’s folder, starting with /. Change it if you moved the folder.',
+      folderPlaceholder: '/Users/me/code/my-app',
+      folderPathMissing: 'Enter the folder path.',
+      folderNotAbsolute:
+        'Use the full folder path, starting with / (for example /Users/me/code/my-app).',
+      folderSave: 'Save folder',
+      folderSaving: 'Saving…',
+      folderSaved: 'Folder updated.',
+      folderFailed: "The folder couldn't be changed.",
+      folderErrors: {
+        invalid_root: 'Folder not found. Point the project at its new location.',
+        conflict: 'Another project already uses this folder.',
+        project_busy:
+          'Runs or checks are still working in this project. Wait for them to finish, or stop the runs, then change the folder.',
+        not_found: 'This project was not found. It may have been removed.',
+      } as Readonly<Record<string, string>>,
       boardKey: 'Board key',
       boardKeyHint: 'Starts every ticket number on this project’s board, for example WEB-12.',
       model: 'Default model',
@@ -1607,9 +1645,50 @@ export const PROJECT_SETUP_COPY = {
     unsaved: 'You have unsaved changes.',
     reset: 'Undo changes',
     saveFailed: "Your changes couldn't be saved.",
+    missingFolder: {
+      title: 'The project folder was not found',
+      text: 'Folder not found. Point the project at its new location.',
+      link: 'Update the folder',
+    },
     danger: 'Danger zone',
     dangerText:
-      'Removing a project from this app isn’t available yet. When it is, it will never delete the folder or its git history, and it won’t be possible while the project has tickets or runs.',
+      'Removing the project deletes its tickets and runs from this app. The folder and its git repository stay exactly as they are.',
+    remove: {
+      button: 'Remove from ACP',
+      title: (name: string) => `Remove ${name} from ACP?`,
+      description: 'This can’t be undone.',
+      loading: 'Counting what this removes…',
+      loadFailed: 'Couldn’t check what removing this project would delete.',
+      deletedTitle: 'Deleted from ACP',
+      deleted: (n: { tickets: number; runs: number; attachments: number }) => [
+        `${n.tickets} ${n.tickets === 1 ? 'ticket' : 'tickets'}, with their comments and plans`,
+        `${n.runs} agent ${n.runs === 1 ? 'run' : 'runs'}, with their reviews and branch records`,
+        `${n.attachments} ${n.attachments === 1 ? 'attachment' : 'attachments'}`,
+        'The workflow, settings, check history and code map',
+        'ACP’s own copies of the project (agent worktrees and checkouts)',
+      ],
+      keptTitle: 'Kept',
+      kept: (rootPath: string) => [
+        `The folder ${rootPath} and everything in it`,
+        'Its git repository and every branch, the acp/ branches included',
+        'Claude Code sessions and token usage (they show with no project)',
+      ],
+      folderMissing: (rootPath: string) =>
+        `The folder ${rootPath} was not found; it may have been moved or deleted. Removing clears ACP’s records for this project only.`,
+      keptMissing: 'Claude Code sessions and token usage (they show with no project)',
+      pruneNote:
+        'Git may list the removed agent worktrees as prunable; run git worktree prune in the repository to clear them.',
+      busyTitle: 'Stop these runs first',
+      busy: 'This project has runs that haven’t ended. Stop them, then remove the project.',
+      checksBusy: 'Checks or setup steps are running for this project. Wait for them to finish.',
+      runLabel: (key: string | null, title: string | null) =>
+        key !== null && title !== null ? `${key} ${title}` : 'A run without a ticket',
+      confirmLabel: (name: string) => `Type ${name} to confirm`,
+      cancel: 'Cancel',
+      confirm: 'Remove project',
+      removing: 'Removing…',
+      failed: 'The project wasn’t removed.',
+    },
   },
 } as const;
 
@@ -1735,6 +1814,10 @@ export const TICKET_COPY = {
     tester: {
       term: 'Tester agent',
       tip: 'An agent that writes unit tests for the merged change in its own copy. You review and merge them like any change.',
+    },
+    researcher: {
+      term: 'Researcher agent',
+      tip: 'A read-only agent that investigates the project before others plan or work, and reports its findings with file paths. It never edits files.',
     },
   },
   speaker: {
@@ -1893,6 +1976,9 @@ export const TICKET_COPY = {
     version: (n: number) => `Version ${formatCount(n)}`,
     helpers: (n: number) => `${formatCount(n)} helper ${n === 1 ? 'agent' : 'agents'} planned`,
     stepRole: 'Done by',
+    /** CM-3: a step's starting points (the lead's files and notes for its helper). */
+    stepFiles: 'Files to start from',
+    stepNotes: "Lead's notes",
     intro:
       'An agent read the code and proposes this plan. No helper agent starts until you approve it.',
     approve: 'Approve plan',
@@ -1909,6 +1995,18 @@ export const TICKET_COPY = {
     earlier: (n: number) => `Earlier versions (${formatCount(n)})`,
     yourComment: 'Your comment',
     waitingNewVersion: 'A new version of the plan is being written.',
+    // ADR-0037 §4: several planners' plans, side by side.
+    optionsTitle: 'Plans',
+    optionsIntro: (n: number) =>
+      n === 1
+        ? 'The other planners ended without a plan. No helper agent starts until you approve this one.'
+        : `${formatCount(n)} planners each wrote a plan. Approve the one the lead should carry out; the others are kept as not chosen. No helper agent starts until you approve one.`,
+    optionsLabel: 'Plans to choose from',
+    optionBy: (label: string) => `By ${label}`,
+    approveThis: 'Approve this plan',
+    approveThisLabel: (label: string) => `Approve the plan by ${label}`,
+    optionsCommentHint:
+      'Required when you request changes. Every planner gets it and writes a new plan.',
   },
   ticket: {
     title: 'Ticket',
@@ -2074,6 +2172,7 @@ export const SHELL_COPY = {
       workflow: 'Workflow',
       skills: 'Skills & Agents',
       harness: 'Harness',
+      'code-map': 'Code map',
       tokens: 'Tokens',
       sessions: 'Sessions',
       settings: 'Settings',
@@ -2204,6 +2303,20 @@ export const HARNESS_PAGE_COPY = {
       ready: 'Checks are set up, and the required ones must pass before a plain merge.',
     },
     problems: 'What needs fixing',
+    where: {
+      title: 'Where things run',
+      checks: 'Checks and setup',
+      agents: 'Agents',
+      host: 'Host',
+      docker: 'Docker',
+      vm: 'Project VM',
+      hostTip: 'On this computer, outside any container or VM.',
+      dockerTip:
+        'Each setup step and check runs in its own throwaway Docker container, from the image named here.',
+      vmTip:
+        'Every agent of this project runs inside its project VM. Checks and setup steps still run outside it, on the host or in Docker.',
+      notReady: (problem: string) => `Not ready: ${problem}`,
+    },
     readAt: 'Read from the repository',
     refresh: 'Check again',
     refreshing: 'Checking…',
@@ -2309,7 +2422,8 @@ export const HARNESS_PAGE_COPY = {
 // --- Project Tokens page (redesign R-F, wp/r-f-tokens) -------------------------------------------
 
 export type TokensBreakdownWord = 'session' | 'ticket' | 'role' | 'model';
-export type TokensRoleWord = 'planner' | 'lead' | 'worker' | 'reviewer' | 'tester' | 'external';
+export type TokensRoleWord =
+  'researcher' | 'planner' | 'lead' | 'worker' | 'reviewer' | 'tester' | 'external';
 
 /** "94%"; below 1% keeps one decimal so a small share never reads as 0%. */
 export function formatShare(share: number): string {
@@ -2400,6 +2514,22 @@ export const TOKENS_COPY = {
     ticketNote:
       "A ticket's tokens are its agents' sessions. A ticket whose agents haven't reported usage yet reads \"Not reported\".",
     roleNote: 'Sessions you started yourself in Claude Code count as "Outside the app".',
+    /** CX-6b (ADR-0032 §6): each provider's own tokens. Dollars are never added across them. */
+    providers: {
+      label: 'Tokens by provider',
+      newWork: 'new work',
+      total: 'total processed',
+      cost: 'Estimated cost',
+      perSession: 'Per session',
+      perSessionTip:
+        'This provider reports a running cost for each session, shown in the session table. Costs are never added up, across sessions or across providers.',
+      notReportedTip: 'This provider reported no cost, so none is shown. It is not $0.',
+      unknown: 'Unknown',
+      unknownTip:
+        'This usage came from an older version of the app, which did not record the provider.',
+      demo: 'Demo',
+      demoTip: 'Demo data, from the built-in sample provider.',
+    },
   },
   roles: {
     planner: { word: 'Planner', tip: 'Writes the plan for a ticket.' },
@@ -2407,6 +2537,7 @@ export const TOKENS_COPY = {
     worker: { word: 'Helpers', tip: 'Do parts of the work, each in its own copy of the project.' },
     reviewer: { word: 'Reviewer', tip: 'Reviews the merged change.' },
     tester: { word: 'Tester', tip: 'Writes unit tests for the change.' },
+    researcher: { word: 'Researcher', tip: 'Investigates the project and reports findings.' },
     external: {
       word: 'Outside the app',
       tip: 'Sessions you started yourself in Claude Code, not by an agent run.',
@@ -3244,6 +3375,7 @@ export const REVIEW_LOOP_COPY = {
 
 /** What a block is called by its kind on the live graph; a reviewer's word depends on its scope. */
 type LiveBlockKind =
+  | 'researcher'
   | 'planner'
   | 'lead'
   | 'helper-pool'
@@ -3256,7 +3388,12 @@ type LiveBlockKind =
   | 'checks'
   | 'ticket-merge'
   | 'owner-merge'
-  | 'done';
+  | 'done'
+  // ADR-0038: the Author block, a routing block with no agent of its own.
+  | 'author'
+  // ADR-0037: an agent block without one role; a run's validated graph never has one.
+  | 'agent'
+  | 'mixed';
 
 export const WORKFLOW_LIVE_COPY = {
   graph: {
@@ -3264,6 +3401,7 @@ export const WORKFLOW_LIVE_COPY = {
     tip: 'The blocks and links are this run’s workflow as it was when the run started, with the models, skills and approval modes it runs with. Click a block, or an agent on it, to show that agent in the side panel.',
     label: 'This run’s workflow',
     kinds: {
+      researcher: 'Researcher',
       planner: 'Planner',
       lead: 'Lead',
       'helper-pool': 'Helper pool',
@@ -3277,6 +3415,9 @@ export const WORKFLOW_LIVE_COPY = {
       'ticket-merge': 'Ticket branch',
       'owner-merge': 'You',
       done: 'Done',
+      author: 'Author',
+      agent: 'Agent',
+      mixed: 'Agent',
     } satisfies Record<LiveBlockKind, string>,
     gateTitle: {
       'plan-approval': 'Approve the plan',
@@ -3306,15 +3447,27 @@ export const WORKFLOW_LIVE_COPY = {
     selectAgent: (role: string) => `Show the ${role} in the side panel`,
     rework: (n: number) => (n > 0 ? `Rework ×${formatCount(n)}` : 'Rework'),
     directRework: (n: number) => (n > 0 ? `Direct rework ×${formatCount(n)}` : 'Direct rework'),
+    /** ADR-0038 §4: a When link's events and rounds, and the Author block's fixer. */
+    when: (names: readonly string[], rounds: number) => `${names.join(', ')} ×${rounds}`,
+    /** ADR-0038 §4 (amended 2026-11-14): the fix rounds a When link used in this run. */
+    whenUsed: (used: number, max: number) => `round ${used} of ${max}`,
+    authorWaiting: 'Found when a fix runs',
+    authorFixing: (role: string) => `Fixing: ${role}`,
     links: {
       flow: 'Next step',
-      assigns: 'Assigns work',
+      implement: 'Assigns work',
       review: 'Sends its change for review',
       findings: 'Sends its findings',
       rework: 'Sends the change back for rework',
       merge: 'Merges through',
+      plan: 'Sends its plan for approval',
+      test: 'Next step',
+      research: 'Sends its research',
+      custom: 'Hands over its work',
+      when: 'Sends failures to',
     },
-    linkName: (kind: string, from: string, to: string) => `${kind}: from ${from} to ${to}`,
+    linkName: (kind: string, from: string, to: string, purpose: string | null = null) =>
+      `${kind}: from ${from} to ${to}${purpose === null ? '' : `. Why: ${purpose}`}`,
     changes: 'Changes',
   },
   ceiling: {
@@ -3950,7 +4103,12 @@ export type PaletteItemKey =
   'planner' | 'helper' | 'helper-pool' | 'change-reviewer' | 'final-reviewer' | 'tester';
 
 /** What a block is called by its kind; a reviewer's word depends on its scope. */
-type BlockKindKey = Exclude<WorkflowNodeType, 'reviewer'> | 'reviewer-change' | 'reviewer-final';
+type BlockKindKey =
+  | Exclude<WorkflowNodeType, 'reviewer'>
+  | 'reviewer-change'
+  | 'reviewer-final'
+  // ADR-0038: the version 3 Author block (the editor offers it from FR-6).
+  | 'author';
 
 export const WORKFLOW_GRAPH_COPY = {
   description:
@@ -3975,6 +4133,7 @@ export const WORKFLOW_GRAPH_COPY = {
     'ticket-merge': 'Ticket branch',
     'owner-merge': 'You',
     done: 'Done',
+    author: 'Author',
   } satisfies Record<BlockKindKey, string>,
   kindText: {
     planner: 'Reads the ticket and the project and writes the plan. It never changes a file.',
@@ -3997,6 +4156,8 @@ export const WORKFLOW_GRAPH_COPY = {
     'owner-merge':
       'You merge the ticket branch into its target or open a pull request, once, for the whole ticket.',
     done: 'The ticket is finished.',
+    author:
+      'Whoever wrote the failing code: ACP finds the helper whose change touched the failing files. Only a When link points to it.',
   } satisfies Record<BlockKindKey, string>,
   gateTitle: {
     'plan-approval': 'Approve the plan',
@@ -4005,6 +4166,9 @@ export const WORKFLOW_GRAPH_COPY = {
   readOnly: 'Read-only',
   ownCopy: 'Own copy',
   model: 'Model',
+  /** ADR-0039: a block that runs only for some ticket types, e.g. "Feature only". */
+  runsForChip: (words: readonly string[]) => `${words.join(', ')} only`,
+  runsForChipTip: 'Runs only for these ticket types; other tickets run the workflow without it.',
   projectModel: 'Project default',
   projectModelNamed: (model: string) => `${model} (default)`,
   fileModel: (model: string) => `${model} (agent file)`,
@@ -4100,6 +4264,7 @@ export const WORKFLOW_GRAPH_COPY = {
     nameProblem: (label: string) => `A block needs a name of 1 to 40 characters (“${label}”).`,
     modelHint: 'Leave empty to use the agent file’s model, else the project default.',
     modelDefault: 'Claude Code’s default',
+    modelDefaultOf: (provider: string) => `${provider}’s default`,
     modelFromFile: (model: string) => `From agent file: ${model}`,
     modelTooLong: 'Use a shorter model name (at most 100 characters).',
     skills: 'Skills',
@@ -4123,12 +4288,21 @@ export const WORKFLOW_GRAPH_COPY = {
       'Ticket and run settings can only make this block more careful, never less. A block set to Full auto keeps the sandbox for its commands even then.',
     readOnlyMode:
       'This block never changes a file, so it never asks for approvals: it has no approval mode.',
-    description: 'What this helper is for',
-    descriptionHint: 'The lead and the planner read this when they hand out the plan’s steps.',
+    description: 'When to use',
+    descriptionHint:
+      'The lead and the planner read this when they pick a helper for a plan step, e.g. "UI changes and their tests".',
+    /** ADR-0040: a block that starts on its own; `trigger` is what starts it. */
+    descriptionHintAuto: (trigger: string) =>
+      `This block starts on its own: ${trigger}. Add when it matters most; the lead reads it.`,
+    descriptionHintNoRole: 'once its arrows give it a role',
     maxInstances: 'Helpers of this block at once',
     maxInstancesHint: (limit: number) =>
       `The project’s helper limit (${formatCount(limit)}) still applies on top.`,
     maxInstancesValue: (n: number) => countOf(n, 'helper', 'helpers'),
+    runsFor: 'Runs for',
+    runsForHint:
+      'The ticket types this block runs for. A ticket of another type runs the workflow without it; every type must still leave a workflow that works.',
+    runsForLast: 'A block runs for at least one ticket type.',
     canStartHelpers: 'May start its own helpers',
     canStartHelpersHint:
       'Helpers from this block may start helpers of their own, within the project’s helper depth.',
@@ -4196,6 +4370,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'todays-setup': 'A reviewer checks, the lead decides.',
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
+      bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
@@ -4477,6 +4652,15 @@ export const HARNESS_BLOCKS_COPY = {
         `${countOf(n, 'setup step')} ${n === 1 ? 'uses' : 'use'} the network and won’t run while this is off.`,
       noneUses: 'No setup step uses the network.',
     },
+    depCache: {
+      label: 'Cache dependencies between setup runs',
+      hint: 'Setup steps keep their downloaded packages in a Docker volume for this project, so the next setup run does not download them again. The volume is named after the project’s lockfiles, and only the newest two are kept. Checks never use the cache.',
+      runsIn: (image: string) => `Setup steps and checks run in Docker, in the image ${image}.`,
+      on: 'On',
+      off: 'Off',
+      saving: 'Saving…',
+      failed: 'The switch wasn’t saved.',
+    },
     latestSetup: {
       title: 'Latest setup on the main branch',
       none: 'No setup has run on the main branch yet.',
@@ -4700,4 +4884,442 @@ export const AUTOMATION_COPY = {
   saved: 'Saved',
   reset: 'Reset to the safe defaults',
   invalid: 'Check the values: patterns must be repository-relative and targets valid branch names.',
+} as const;
+
+/**
+ * ADR-0043 (proposed): "Where this project runs" on a project's Settings page: whether its agents
+ * run on this computer or in the project's own VM (one Docker Sandboxes microVM), the owner's
+ * Create, Start, Stop and Remove, and the VM's network allowlist. Errors say what to do next; the
+ * server's own sentence is shown when it has no entry here.
+ */
+export const PROJECT_VM_COPY = {
+  title: 'Where this project runs',
+  description:
+    'Agents run on this computer, or inside a virtual machine (VM) made for this project.',
+  tip: 'A VM keeps the agents of this project away from the rest of your computer. It is one Docker Sandboxes microVM per project, and you decide when it is created, started, stopped and removed.',
+  /** The server has no project VMs (a version before ADR-0043). */
+  noVms: 'This version of the app has no project VMs, so agents always run on this computer.',
+  whatIsAVm:
+    'A VM here is one Docker Sandboxes microVM for this project. Only the project’s folder is inside it, and once it exists, every agent of this project runs in it.',
+  /** Shown with the Create explanation only when the server has the policy routes. */
+  networkNote:
+    'The network allowlist below is saved with the project. It limits the VM’s network only while this computer’s Docker Sandboxes network policy is deny-all; until then the VM can reach whatever that policy allows. If the list cannot be applied or checked, agents of this project do not start.',
+  host: {
+    headline: 'On this computer',
+    text: 'This project has no VM, so its agents run on this computer.',
+  },
+  vm: {
+    headline: 'In a VM',
+    text: 'Every agent of this project runs in its VM, never on this computer.',
+  },
+  sbxProblem: (problem: string | null) =>
+    problem ?? 'Docker Sandboxes (sbx) is not available on this computer.',
+  memory: {
+    label: 'Memory (MiB)',
+    hint: 'From 512 to 32,768. The default, 3,072 (3 GiB), is sized for three agents working at once.',
+    invalid: 'Enter a whole number from 512 to 32,768.',
+  },
+  create: 'Create VM',
+  creating: 'Creating…',
+  creatingNote:
+    'The VM is being made. The first one can take a minute or more; you can leave this page.',
+  start: 'Start',
+  starting: 'Starting…',
+  stop: 'Stop',
+  stopping: 'Stopping…',
+  stopNote: 'Stopping the VM ends any agent still working in it.',
+  remove: 'Remove VM',
+  removing: 'Removing…',
+  removeQuestion:
+    'Remove this project’s VM? This deletes the VM only, not the project or its repository. Agents of this project run on this computer again until you create a new VM.',
+  removeConfirm: 'Remove the VM',
+  removeKeep: 'Keep it',
+  busy: 'An action on this VM is running. The buttons come back when it ends.',
+  facts: { status: 'Status', memory: 'Memory', created: 'Created', name: 'VM name' },
+  memoryValue: (mib: number) => `${mib.toLocaleString('en-US')} MiB`,
+  status: {
+    absent: 'Missing',
+    creating: 'Being created',
+    running: 'Running',
+    stopped: 'Stopped',
+    unavailable: 'Unknown',
+  },
+  statusText: {
+    absent:
+      'The app has a record of this VM, but Docker Sandboxes does not list it any more. Remove it here to clear the record, then create a new one.',
+    creating: 'The VM is being created.',
+    running: 'The VM is running.',
+    stopped: 'The VM is stopped. Start it, or let the next agent start it.',
+    unavailable: 'The VM’s state cannot be read right now.',
+  },
+  lastError: 'The last action failed:',
+  failed: {
+    create: 'The VM could not be created.',
+    start: 'The VM could not be started.',
+    stop: 'The VM could not be stopped.',
+    remove: 'The VM could not be removed.',
+  },
+  // The server's 409 refusals, in plain words.
+  conflicts: {
+    vm_in_use:
+      'Another project’s agents are using the VM that is running, and only one VM runs at a time. Wait until they finish, then try again.',
+    project_busy:
+      'This project has agents running or starting, or a run still open for your review. Stop its runs first, then try again.',
+    vm_busy: 'Another action on a VM is already running. Wait until it ends, then try again.',
+  },
+  allowlist: {
+    title: 'Network allowlist',
+    /** What the list means, by how it stands: "allowed" is claimed only once it is applied. */
+    text: {
+      applied:
+        'ACP added an allow rule to the VM for each of these hosts. Besides them, the VM can reach the model and sign-in hosts Claude needs, the few hosts Docker Sandboxes allows every VM (such as its package mirrors), and any rule added to this VM outside ACP.',
+      unenforced:
+        'This list is saved, but it is not enforced: the VM can reach whatever this computer’s Docker Sandboxes network policy allows. Agents still start.',
+      pending:
+        'This list is saved, but it is not enforced yet. It is added to the VM when the VM is created or started, and before an agent starts.',
+      failed:
+        'This list is saved, but the VM did not take it, so it is not enforced and agents of this project will not start until it is.',
+      'no-vm':
+        'This list is saved, but it is not enforced: this project has no VM yet. It is added when a VM is created, and only if this computer’s Docker Sandboxes network policy is deny-all.',
+    },
+    /** The `failed` state refuses every agent start; saving again is the owner's way to retry. */
+    failedHelp:
+      'Agents of this project are not started while this is so. Save again to try once more; if the message says an earlier attempt has an unknown outcome, saving again is also what clears it.',
+    saveAgain: 'Save again',
+    commandsIntro: 'To enforce it, run these two commands in a terminal on this computer:',
+    commands: ['sbx policy reset', 'sbx policy init deny-all'],
+    unavailable: 'This version of the app has no network allowlist to edit yet.',
+    loadFailed: 'The allowlist could not be read.',
+    empty: {
+      applied:
+        'No hosts. The VM can still reach the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
+      draft: 'No hosts in this draft. Nothing changes until you save.',
+      other:
+        'No hosts saved. Once the list is enforced, the VM can reach only the model and sign-in hosts Claude needs and the few hosts Docker Sandboxes allows every VM.',
+    },
+    listLabel: 'Allowed hosts',
+    addLabel: 'Add a host',
+    addPlaceholder: 'registry.npmjs.org:443',
+    add: 'Add',
+    remove: (host: string) => `Remove ${host}`,
+    duplicate: 'That host is already in the list.',
+    full: (max: number) => `The list holds at most ${max} hosts.`,
+    save: 'Save allowlist',
+    saving: 'Saving…',
+    saved: 'Saved',
+    reset: 'Discard changes',
+    unsaved: 'You have unsaved changes.',
+    saveFailed: 'The allowlist could not be saved.',
+    wideningDuringRun: 'A run is active, so you can only remove hosts now.',
+    version: 'Policy version',
+    versionTip:
+      'The first characters of the SHA-256 of the saved allowlist. Two lists with the same hosts have the same value.',
+    notSaved: 'Not saved yet',
+    apply: {
+      applied: 'Applied to the VM.',
+      pending: 'Saved, not applied yet.',
+      failed: 'The VM did not take the allowlist.',
+      'no-vm': 'Saved. This project has no VM yet.',
+      unenforced: 'Saved, but not enforced.',
+    },
+    /** Another editor saved while this draft was open (or a save was refused as stale). */
+    changed: {
+      title: 'This allowlist was changed elsewhere',
+      text: 'A different list was saved while you were editing. Reload to drop your changes and start from the saved list, or keep editing: saving then asks again.',
+      reload: 'Reload',
+      keep: 'Keep editing',
+    },
+    applyLabel: 'State',
+  },
+  badge: {
+    text: 'VM',
+    label: 'Runs in the project’s VM',
+    tip: 'This agent runs in the project’s VM, not on this computer.',
+  },
+} as const;
+
+/**
+ * ADR-0031 (CX-6): Codex as a second provider that runs managed agents. Its name on blocks, in the
+ * agent's details, in project settings and on Data health. The provider is only ever shown as
+ * the API reports it or as the owner chose it; nothing is guessed from a model name.
+ */
+export const PROVIDER_COPY = {
+  /** The full name: settings, details, Data health. */
+  name: {
+    'claude-code': 'Claude Code',
+    codex: 'Codex',
+  } satisfies Record<ManagedProviderId, string>,
+  /** The short word on a block's chip. */
+  chip: {
+    'claude-code': 'Claude',
+    codex: 'Codex',
+  } satisfies Record<ManagedProviderId, string>,
+  chipTip: (name: string) => `Runs on ${name}.`,
+  /** The workflow block's picker. */
+  picker: {
+    label: 'Provider',
+    projectDefault: (name: string) => `Project default (${name})`,
+    hint: 'Which program runs this block’s agents. Change the project default in Settings.',
+  },
+  /** The model field's suggestions, named for the provider. */
+  suggestions: (name: string) => `${name} models`,
+  /** Project settings: next to the default model. */
+  settings: {
+    label: 'Default provider',
+    hint: 'Runs every agent whose workflow block names no provider.',
+  },
+  /** The agent's Details row. */
+  detail: 'Provider',
+  /** Data health: can each provider start agents? */
+  health: {
+    title: 'Agent providers',
+    description: 'Whether each provider could start agents when this app last checked.',
+    available: 'Available',
+    unavailable: 'Not available',
+    notChecked: 'Not checked yet',
+    notCheckedText: 'Checked when its first agent starts.',
+    checked: 'Checked',
+    none: 'Managed agents are off, so no provider is checked.',
+  },
+} as const;
+
+/**
+ * ADR-0033 §7: the lead's and agents' messages in a run, as metadata only. The text is never kept
+ * (ADR-0009), so the list shows who, when, what kind, where it stands and how long it was.
+ */
+export const OUTBOX_COPY = {
+  title: (n: number) => `Messages (${formatCount(n)})`,
+  tip: 'Messages between the lead and the agents in this run. Only who, when and how long are kept, never the text.',
+  label: 'Messages between agents',
+  engine: 'The app',
+  unknownAgent: 'An earlier agent',
+  arrow: '→',
+  to: 'to',
+  kind: {
+    message: 'Message',
+    question: 'Question',
+    notice: 'Notice',
+  } satisfies Record<AgentMessageKind, string>,
+  state: {
+    delivered: 'Delivered',
+    queued: 'Queued',
+    held: 'Held',
+    dropped: 'Dropped',
+  } satisfies Record<AgentMessageState, string>,
+  stateTip: {
+    delivered: 'Handed to the agent.',
+    queued: 'The agent is starting; it gets the message once it runs.',
+    held: 'The agent can’t take input now; it gets the message when it can.',
+    dropped: 'The agent ended, so the message never arrived.',
+  } satisfies Record<AgentMessageState, string>,
+  length: (n: number) => countOf(n, 'character', 'characters'),
+} as const;
+
+/*
+ * The Code map page (ADR-0034 §5, CM-4): the files, symbols and imports ACP indexed for agents,
+ * as a graph by folder with search and a file panel. Paths and names shown there are repository
+ * data, rendered as text only.
+ */
+export const CODE_MAP_COPY = {
+  title: 'Code map',
+  description: 'The files of this project, grouped by folder, with the imports between them.',
+  tip: 'ACP builds this map on your computer from the project’s git repository, without an AI model and without the network. It keeps file paths, symbol names, line numbers and imports, never the source text. Agents use the same map to find code faster.',
+  loading: 'Loading the code map…',
+  status: {
+    label: 'Map status',
+    words: {
+      none: 'Not built',
+      building: 'Building',
+      ready: 'Ready',
+      failed: 'Failed',
+    } satisfies Record<CodeMapStatus, string>,
+    commit: 'Commit',
+    commitTip: (sha: string) => `The map describes commit ${sha}.`,
+    built: 'Built',
+    files: 'Files',
+    indexed: 'Indexed',
+    skipped: 'Skipped',
+    symbols: 'Symbols',
+    unresolved: 'Unresolved imports',
+    unresolvedTip: 'Imports that name no file in the repository, such as packages from a registry.',
+    skippedTip: 'Files too large, binary, generated or over the file limit are not read.',
+    building: 'Building the map. This page checks again every 2 seconds.',
+    buildingSlow: 'The build is taking longer than 5 minutes. Refresh the page to check again.',
+    lastGood: 'Showing the last map that was built.',
+  },
+  refresh: 'Refresh',
+  refreshing: 'Building…',
+  refreshTip: 'Build the map again from the project’s current commit.',
+  empty: {
+    title: 'No code map yet',
+    text: 'The code map is the files, symbols and imports ACP indexed for agents, built on your computer, with no source text stored.',
+    build: 'Build the map',
+  },
+  failed: {
+    title: 'The map could not be built',
+    retry: 'Try again',
+    codes: {
+      git_failed: 'Git could not read the project’s repository.',
+      commit_not_found: 'The commit to map was not found in the project’s repository.',
+      index_failed: 'Reading the project’s files failed.',
+    } satisfies Record<CodeMapErrorCode, string>,
+  },
+  refreshErrors: {
+    no_commits: 'The project folder has no git commit yet. Commit once, then build the map.',
+    fallback: 'The build could not be started.',
+  } as Record<string, string>,
+  graph: {
+    title: 'Files and imports',
+    label: 'Code map graph',
+    minimap: 'Overview of the map',
+    root: 'All files',
+    breadcrumbs: 'Folder',
+    rootGroup: 'Project root',
+    folderLevel:
+      'This view has too many files to draw one by one, so it shows folders. Open a folder to see its files.',
+    truncated: (shown: number, edges: number, total: number) =>
+      `Too large to draw in full: showing ${countOf(shown, 'node')} and ${formatCount(edges)} of ${countOf(total, 'import link')}.`,
+    files: (n: number) => countOf(n, 'file'),
+    openFolder: (path: string) => `Open folder ${path}`,
+    openFile: (path: string) => `Show details for ${path}`,
+    noNodes: 'No files match these filters.',
+    noFiles: 'This folder has no indexed files.',
+    shown: (n: number, total: number) =>
+      n === total ? countOf(total, 'node') : `${formatCount(n)} of ${countOf(total, 'node')}`,
+    test: 'Test',
+  },
+  filters: {
+    label: 'Filters',
+    language: 'Language',
+    allLanguages: 'All languages',
+    hideTests: 'Hide tests',
+    linkedOnly: 'Only files with imports',
+    linkedOnlyTip: 'Hide files that import nothing in the repository and that nothing imports.',
+  },
+  search: {
+    label: 'Search files and symbols',
+    placeholder: 'Search files and symbols…',
+    results: 'Search results',
+    searching: 'Searching…',
+    none: 'Nothing matches.',
+    more: (shown: number, total: number) =>
+      `Showing ${formatCount(shown)} of ${formatCount(total)}.`,
+    clear: 'Clear search',
+    symbol: 'Symbol',
+    file: 'File',
+  },
+  file: {
+    label: 'File details',
+    close: 'Close file details',
+    loading: 'Loading the file…',
+    notFound: 'This file is not in the map.',
+    language: 'Language',
+    size: 'Size',
+    lines: 'Lines',
+    test: 'Test file',
+    skipped: 'Not read',
+    skipReasons: {
+      'too-large': 'Larger than 512 KiB, so it was not read.',
+      binary: 'A binary file, so it was not read.',
+      generated: 'A generated or vendored file, so it was not read.',
+      'file-cap': 'Over the limit of 20,000 files, so it was not read.',
+    } satisfies Record<CodeMapSkipReason, string>,
+    symbols: 'Symbols',
+    noSymbols: 'No top-level symbols.',
+    exported: 'Exported',
+    line: (n: number) => `line ${formatCount(n)}`,
+    imports: 'Imports',
+    noImports: 'No imports of files in the repository.',
+    unresolved: (n: number) =>
+      `${countOf(n, 'import')} that name${n === 1 ? 's' : ''} no file in the repository:`,
+    importedBy: 'Imported by',
+    noImportedBy: 'No file imports this one.',
+    tests: 'Tests',
+    noTests: 'No test imports this file.',
+    showAll: (n: number) => `Show all ${formatCount(n)}`,
+    open: (path: string) => `Show details for ${path}`,
+  },
+} as const;
+
+// --- The project assistant (ADR-0035, AS-2) -----------------------------------------------------
+
+import type { AssistantMode, AssistantProposalKind, AssistantProposalState } from '@acp/core/api';
+
+/** The floating project assistant: its button, panel, chat and proposal cards. */
+export const ASSISTANT_COPY = {
+  open: 'Open the project assistant',
+  close: 'Close the project assistant',
+  title: 'Project assistant',
+  dialog: (project: string) => `Project assistant for ${project}`,
+  provider: 'Provider',
+  model: 'Model',
+  modelDefault: 'Provider default',
+  effort: 'Effort',
+  efforts: { low: 'Low', medium: 'Medium', high: 'High' } satisfies Record<AgentEffort, string>,
+  modeLabel: 'Mode',
+  modes: { approve: 'Approve', auto: 'Auto' } satisfies Record<AssistantMode, string>,
+  modeTips: {
+    approve: 'Shows each skill or agent file for you to apply or discard.',
+    auto: 'Writes skills and agent files without asking.',
+  } satisfies Record<AssistantMode, string>,
+  budget: (used: string, limit: string) => `${used} of ${limit} tokens`,
+  budgetLabel: 'Budget used',
+  newChat: 'New chat',
+  end: 'End',
+  restart: {
+    question: 'Start a new chat?',
+    text: 'Changing the provider, model or effort ends this chat.',
+    confirm: 'Start a new chat',
+    cancel: 'Cancel',
+  },
+  empty:
+    'Ask about your tickets and this project, or describe what you need and the assistant drafts skills and agent files for you.',
+  /** Example prompts: a click puts the prompt in the input to edit, never sends it. */
+  suggestions: [
+    {
+      label: 'Ticket status',
+      prompt: 'What’s the status of my tickets? Start with anything waiting for me.',
+    },
+    {
+      label: 'Configure agents and skills',
+      prompt:
+        'Look at this project and suggest skills and agents for it. Ask me what you need to know before you draft any file.',
+    },
+    {
+      label: 'Generate from my project’s needs',
+      prompt:
+        'Here are my project’s needs. Please generate skills and agents for them.\n\nWhat the project is:\n\nHow we work (languages, tests, reviews):\n\nWhat I want the agents to do:\n',
+    },
+  ],
+  suggestionsLabel: 'Example prompts',
+  suggestionsHint: 'Pick one to start from. You can edit it before you send.',
+  you: 'You',
+  assistant: 'Assistant',
+  working: 'Working…',
+  input: 'Message the assistant',
+  placeholder: 'Ask a question… (Enter sends, Shift+Enter adds a line)',
+  send: 'Send',
+  messages: 'Chat',
+  unavailable: (reason: string) => `The provider is not available: ${reason}`,
+  codexHint: 'Run codex login in a terminal, then try again.',
+  failed: (reason: string) => `The assistant stopped: ${reason}`,
+  badEvent: 'An update from the server could not be read.',
+  ended: 'This chat has ended.',
+  startNew: 'Start a new chat',
+  proposal: {
+    kinds: { skill: 'Skill', agent: 'Agent' } satisfies Record<AssistantProposalKind, string>,
+    replaces: 'Replaces existing file',
+    preview: 'Preview',
+    apply: 'Apply',
+    discard: 'Discard',
+    applyLabel: (path: string) => `Apply ${path}`,
+    discardLabel: (path: string) => `Discard ${path}`,
+    states: {
+      pending: 'Waiting for you',
+      applied: 'Applied',
+      discarded: 'Discarded',
+      written: 'Written (Auto)',
+      failed: 'Failed',
+    } satisfies Record<AssistantProposalState, string>,
+  },
 } as const;

@@ -2,20 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import {
   APPROVAL_TIMEOUT_MS,
   HARD_MAX_DEPTH,
+  type AgentVmSpec,
+  isEmptyStartingPoints,
   isPathInside,
+  renderStartingPoints,
+  type StartingPoints,
   LeadToolInputs,
   type AgentEffort,
-  type AgentRoleKind,
+  type RunAgentKind,
   type Attachment,
   type FullAutoSpec,
   type ManagedAgentEvent,
   type ManagedAgentSpec,
   type ManagedAgentHandle,
   type ManagedExecutionAdapter,
+  type ManagedFailureCode,
+  type ManagedProviderId,
+  type NormalizedEvent,
   type PermissionDecision,
   type PermissionRequest,
   type CompileContext,
@@ -25,9 +32,10 @@ import {
   type RegisteredRoot,
   type RunBudget,
   type RunStatus,
+  type AnyWorkflowGraph,
   type TicketPlan,
-  type WorkflowGraph,
 } from '@acp/core';
+import { failureRoutedComment } from './failure-routing.js';
 import {
   ApprovalDecisionRequestSchema,
   ChatRequestSchema,
@@ -38,6 +46,7 @@ import {
   type ChatMessageDto,
   type ConflictResolutionDto,
   type ConflictResolutionViewDto,
+  type ManagedProviderAvailabilityDto,
   type ReviewDto,
   type RunDetailDto,
   type RunSummaryDto,
@@ -51,6 +60,7 @@ import {
   MAX_PAGE_SIZE,
   withTransaction,
   type AcpDatabase,
+  type AgentRunsIn,
   type Repositories,
   type WorkspaceRow,
 } from '@acp/db';
@@ -68,6 +78,7 @@ import {
   createRun,
   decideApproval,
   decidePlan,
+  decidePlanOption,
   deriveRunWorkflow,
   deriveRunWorkflowGraph,
   effectiveMode,
@@ -75,10 +86,8 @@ import {
   followUpChat,
   followUpEvent,
   followUpView,
-  isAgentOverBudget,
   isActiveAgentStatus,
   isApprovalOverdue,
-  isLiveAgentStatus,
   isRunOverdue,
   leadHasEnded,
   leadToolCall,
@@ -90,7 +99,7 @@ import {
   recordReview,
   recoverAfterRestart,
   requestPermission,
-  runGraphOf,
+  runGraphV3Of,
   runLimits,
   stopAgent,
   stopFollowUp,
@@ -98,11 +107,11 @@ import {
   viewChangeReply,
   type AllowlistTarget,
   type AllowlistVerdict,
-  type EngineAgent,
   type EngineContext,
   type EngineEffect,
   type EngineResult,
   type CreateRunInput,
+  type PlanOption,
   type FollowUpFacts,
   type PlanDecision,
   type Refusal,
@@ -115,21 +124,48 @@ import { HttpError, notFound } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import {
   WorkspaceError,
+  createGitBroker,
   type GitRunner,
   type LineCounts,
+  type VmFolderReach,
   type Workspace,
   type WorkspaceManager,
 } from '../workspace/index.js';
-import { createSkillsPlugins, type SkillsPlugins } from '../workflow/skills-plugin.js';
+import { createGitTools, createViewLookups } from './git-tools.js';
+import { STOP_UNCONFIRMED_REASON, VM_CHANGED_REASON, type VmAgentRuntime } from '../vm/types.js';
+import {
+  createSkillsPlugins,
+  type SkillsPluginTarget,
+  type SkillsPlugins,
+} from '../workflow/skills-plugin.js';
 import {
   createAgentProfiles,
   type AgentProfile,
   type AgentProfiles,
 } from '../workflow/agent-profile.js';
 import { allowlistVerdict, type AllowlistContext } from './allowlist.js';
+import {
+  DENY_READ_UNAVAILABLE_LINE,
+  MANAGED_PROVIDER_NAMES,
+  capabilityRefusal,
+  dropsSkills,
+  skillsIgnoredLine,
+  vmProviderLine,
+  type CapabilityRefusal,
+} from './capabilities.js';
+import { SELF_RECORDED_USAGE, managedSessionEvents, managedUsageEvent } from './managed-usage.js';
 import { createFullAutoPaths, FULL_AUTO_DENIED_MESSAGE, type FullAutoPaths } from './full-auto.js';
 import { createCsrfToken } from './csrf.js';
+import {
+  CODE_MAP_WAIT_MS,
+  codeMapToolReply,
+  repoMapText,
+  startRunCodeMap,
+  type RunCodeMap,
+  type RunCodeMapSource,
+} from './code-map.js';
 import { createConflictResolution } from './conflict-resolution.js';
+import { createMailbox, deliveryLine, emptyMail, type RunMail } from './mailbox.js';
 import { refusalError, workspaceError } from './errors.js';
 import {
   summaryOf,
@@ -166,6 +202,11 @@ import {
   placeAgentCopies,
 } from '../attachments/agent-copies.js';
 import { agentName } from './session-names.js';
+import {
+  createSessionScheduler,
+  type SessionScheduler,
+  type SessionSlot,
+} from './session-scheduler.js';
 import { createRunStore, type RunStore } from './store.js';
 import { workspaceFromRow } from './workspaces.js';
 
@@ -207,6 +248,12 @@ export const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_SWEEP_INTERVAL_MS = 15_000;
 /** Stop all: abort, then give the processes this long before the run is marked cancelled anyway. */
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
+/** CX-4: a provider found unavailable is asked again at most this often (the injected clock). */
+export const AVAILABILITY_RECHECK_MS = 60_000;
+/** CX-4: the reason given when `checkAvailable` itself failed (it should never throw). */
+export const AVAILABILITY_CHECK_FAILED = 'The provider could not be checked.';
+
+export type Availability = { ok: true } | { ok: false; reason: string };
 
 export const LEAD_READ_ONLY_MESSAGE =
   'The lead agent works read-only in the project. Start a worker agent to change files or run commands.';
@@ -214,6 +261,9 @@ export const PLANNER_READ_ONLY_MESSAGE =
   'The planner works read-only in the project. Write the plan with submit_plan; helpers make the changes after approval.';
 export const REVIEWER_READ_ONLY_MESSAGE =
   'The reviewer only reads the merged result. Post your findings with post_review.';
+/** ADR-0037 §3: a researcher's tool use the adapter's gate did not settle: denied, never asked. */
+export const RESEARCHER_READ_ONLY_MESSAGE =
+  'The researcher works read-only in the project. Report what you found with report_findings.';
 /** A follow-up turn's tool use the adapter's gate did not settle (ADR-0020): denied, never asked. */
 export const FOLLOW_UP_READ_ONLY_MESSAGE =
   'This run has ended: you can only read the project and answer. New work needs a new run.';
@@ -295,6 +345,8 @@ export interface TicketRunInput {
   leadPrompt: string;
   /** Separate planner mode (ADR-0019): the planner's brief (`ticketRunPrompts`). */
   plannerPrompt?: string;
+  /** ADR-0037 §3: the ticket part of every researcher's brief (`ticketResearcherPrompt`). */
+  researcherPrompt?: string;
   /** The project's workflow, snapshotted with the run (ADR-0019). */
   workflow?: ProjectWorkflow;
   limits: RunLimits;
@@ -305,9 +357,10 @@ export interface TicketRunInput {
   approvals?: ProjectApprovals;
   /**
    * ADR-0023: the project's workflow graph, validated, snapshotted with the run and compiled with
-   * `graphContext` (both or neither). Absent: the version 1 `workflow` (legacy test runs).
+   * `graphContext` (both or neither); version 3 from the board (ADR-0037). Absent: the version 1
+   * `workflow` (legacy test runs).
    */
-  graph?: WorkflowGraph;
+  graph?: AnyWorkflowGraph;
   graphContext?: CompileContext;
   /** Runs in the same transaction as the new run's insert (the ticket's status and current run). */
   inTransaction?: (runId: string) => void;
@@ -316,8 +369,11 @@ export interface TicketRunInput {
 export interface ControlServiceDeps {
   db: AcpDatabase;
   repos: Repositories;
-  /** The managed adapter; undefined when managed execution is off. */
-  adapter: ManagedExecutionAdapter | undefined;
+  /**
+   * The managed adapters by provider (ADR-0031 §2); empty when managed execution is off. An agent
+   * runs only on its own provider's adapter, never on another.
+   */
+  adapters: ReadonlyMap<ManagedProviderId, ManagedExecutionAdapter>;
   workspaces: WorkspaceManager;
   /** Used only to re-derive a stored workspace's repository root after a restart. */
   git: GitRunner;
@@ -330,10 +386,21 @@ export interface ControlServiceDeps {
   runTimeoutMs?: number;
   approvalTimeoutMs?: number;
   cancelGraceMs?: number;
+  /**
+   * ADR-0033 §6: how long a change's merge may wait for its required checks. Default 10 minutes;
+   * tests pass a short one.
+   */
+  mergeTimeoutMs?: number;
   /** Interval of the approval-expiry / run-timeout sweep; null disables the timer (tests). */
   sweepIntervalMs?: number | null;
   /** Ingests what is on disk now; awaited before a worker's worktree is removed. */
   flushIngestion?: () => Promise<void>;
+  /**
+   * ADR-0032 §5: ingests the session and usage events of a managed provider ACP does not observe
+   * from files (Codex) through the ingestion pipeline. Omitted: that usage reaches only the run's
+   * budget, as before CX-4.
+   */
+  ingestManaged?: (events: readonly NormalizedEvent[]) => void;
   newId?: () => string;
   csrfToken?: string;
   /** Phase 4 board wiring; omitted for the Phase 3 control panel alone. */
@@ -342,6 +409,32 @@ export interface ControlServiceDeps {
   codeHost?: CodeHostService;
   /** The reviewer's temporary checkouts (ADR-0019); defaults to `<dataDir>/review-checkouts`. */
   reviewCheckouts?: ReviewCheckouts;
+  /**
+   * ADR-0043: a project's VM workspace, or undefined when it has no VM. Used by the default
+   * reviewer checkouts to place a VM project's checkouts in its VM folder.
+   */
+  projectRootOf?: (projectId: string) => string | undefined;
+  /** ADR-0043 §6: how the default reviewer checkouts reach a VM folder (`sbx exec`). */
+  vmReach?: VmFolderReach | undefined;
+  /**
+   * ADR-0043: before start-up removes anything in a project's VM folder, its VM is stopped (an
+   * agent from before a crash may still run there). `prepare` stops them; `sweepable` then says
+   * which project folders may be swept (those whose VM is stopped or gone). Absent: no VM.
+   */
+  vmSweep?: { prepare(): Promise<void>; sweepable(projectId: string): boolean };
+  /**
+   * ADR-0043 (proposed): runs every agent of a project that has a VM inside it (the lead, the
+   * planner, the researcher, helpers, the tester, reviewers, follow-up and rework turns). Omitted
+   * (demo mode, no `sbx`): no project has a VM, so every agent runs on the host as before.
+   */
+  vmRuntime?: VmAgentRuntime;
+  /**
+   * ADR-0044 §8 step 3: the one place every managed session of the machine takes a slot (the
+   * assistant's chats too, so the composition root passes the same one to both). Omitted: this
+   * service makes its own, with the default cap, which is only right when nothing else starts
+   * sessions.
+   */
+  sessions?: SessionScheduler;
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
   /** Reads a stage's project agent file (ADR-0019 §6); injected so tests use a temp home. */
@@ -353,10 +446,20 @@ export interface ControlServiceDeps {
   homeDir?: string;
   /** Claude Code's config folder, also denied to Full auto's sandboxed commands. */
   claudeDir?: string;
+  /** Codex's home (`CODEX_HOME`, else `~/.codex`), also denied to them (CX-4). */
+  codexHome?: string;
   /** Full auto's per-run temp folders and deny-read list; defaults to `<dataDir>/sandbox-tmp`. */
   fullAutoPaths?: FullAutoPaths;
   /** ADR-0026 §4: the attachments' bytes; defaults to `<dataDir>/attachments`. */
   attachmentFiles?: AttachmentFiles;
+  /**
+   * ADR-0034 §4 (CM-2): the project code map. A ticket run builds its base commit's map in the
+   * background; agents get the repository map and the `code_map` tool from it. Omitted: no map,
+   * and `code_map` refuses.
+   */
+  codeMap?: RunCodeMapSource;
+  /** How long the first launches wait for the run's map; default `CODE_MAP_WAIT_MS` (15 s). */
+  codeMapWaitMs?: number;
 }
 
 export interface ControlCounters {
@@ -441,6 +544,16 @@ export interface ControlService {
   runWorkflowGraph(runId: string): RunWorkflowGraphDto;
   /** The owner's decision on the plan waiting in PLAN_REVIEW; returns the decided plan. */
   decidePlan(runId: string, planId: string, decision: PlanDecision, comment?: string): TicketPlan;
+  /**
+   * ADR-0037 §4: the owner's decision on the plan options of a run with several planners
+   * (`decidePlanOption`): approve one (`planOptionId`, required when two or more wait) or ask
+   * every planner for changes (a comment is required). Returns the chosen option, or null.
+   */
+  decidePlanOption(
+    runId: string,
+    decision: PlanDecision,
+    input: { planOptionId?: string; comment?: string },
+  ): PlanOption | null;
   /** The run's engine state if this process holds it (live or loaded); never loads it. */
   peek(runId: string): RunState | undefined;
   /** A worker's worktree, when it has one that still exists. */
@@ -449,11 +562,34 @@ export interface ControlService {
   extraRoots(): RegisteredRoot[];
   /** True for paths under the managed worktrees directory (never offered as a new project). */
   isManagedPath(cwd: string): boolean;
+  /**
+   * ADR-0043: whether agents of the project are running, or starting, in its VM. Another
+   * project's VM start refuses while this is true, and never stops this VM.
+   */
+  vmInUse(projectId: string): boolean;
   /** Expires overdue approvals, times out runs and finishes stuck cancellations. */
   sweep(): void;
   /** Tests: resolves when no worker start, send or pump step is in flight. */
   idle(): Promise<void>;
   counters(): ControlCounters;
+  /** ADR-0031 (CX-4): each registered managed provider's last availability check. */
+  providerAvailability(): ManagedProviderAvailabilityDto[];
+  /**
+   * ADR-0035: whether a registered provider can start an agent now, through the same cache and
+   * check as a run's agents (CX-4). Unregistered: not available.
+   */
+  checkProvider(provider: ManagedProviderId): Promise<Availability>;
+  /**
+   * ADR-0036: the project's runs that keep it from being removed, oldest first: a run that has not
+   * ended (database or memory), one whose agents, follow-up turn or merges are still at work in
+   * this process, or one with a conflict resolution under way.
+   */
+  activeRuns(projectId: string): { runId: string; status: RunStatus }[];
+  /**
+   * ADR-0036: drops what this process holds in memory for runs whose rows were deleted (a removed
+   * project). Only call it for runs `activeRuns` did not list.
+   */
+  forgetRuns(runIds: readonly string[]): void;
 }
 
 interface LiveRun {
@@ -461,8 +597,11 @@ interface LiveRun {
   handles: Map<string, ManagedAgentHandle>;
   /** Workers whose worktree is being created. */
   starting: Set<string>;
-  /** Messages for workers that are still starting. */
-  pendingSends: Map<string, string[]>;
+  /**
+   * ADR-0033: messages queued for agents that are starting, held for agents that cannot take
+   * input now, and the run's metadata-only outbox. In memory only.
+   */
+  mail: RunMail;
   /** Workspaces created by this process. */
   workspaces: Map<string, Workspace>;
   cancellingSince: number | null;
@@ -481,10 +620,34 @@ interface LiveRun {
   mergeChain: Promise<unknown>;
   /** ADR-0021: the latest commit whose checks were started per agent. */
   checkTargets: Map<string, string>;
+  /**
+   * ADR-0034 (CM-2): the run's code map, started when the ticket run was created in this process;
+   * a run loaded after a restart has only the cached repository map (its commit comes from the
+   * ticket branch record).
+   */
+  codeMap?: RunCodeMap;
+  repoMap?: { commit: string; text: string };
 }
+
+/** A code map source with no maps: `code_map` then refuses (no `deps.codeMap`). */
+const NO_MAP_SOURCE: RunCodeMapSource = {
+  ensureForCommit: () => Promise.reject(new Error('no code map')),
+  mapAt: () => undefined,
+};
 
 /** The most checks an editing agent's brief lists by name and command (ADR-0027 §4). */
 const BRIEF_MAX_CHECKS = 10;
+
+/**
+ * ADR-0033 §2: messages held for the ended lead, put before the owner's message of its next
+ * follow-up turn. Sent, never stored.
+ */
+function heldBlock(texts: readonly string[]): string {
+  return [
+    'Messages that arrived for you after your own work ended, oldest first (for your information; this chat has no control tools):',
+    ...texts.map((t, i) => `${i + 1}. ${t}`),
+  ].join('\n\n');
+}
 
 /** One argument list as the agent would type it (arguments with spaces or quotes are quoted). */
 function commandLine(argv: readonly string[]): string {
@@ -526,7 +689,7 @@ function withBriefLines(prompt: string, lines: readonly string[]): string {
 /** What `launch` needs from a `start-agent` effect. */
 interface LaunchInput {
   agentRunId: string;
-  kind: AgentRoleKind;
+  kind: RunAgentKind;
   cwd: string;
   prompt: string;
   setup: AgentSetup;
@@ -549,6 +712,44 @@ interface LaunchInput {
    * Full auto) or without (a Full auto block a ticket or run tightened).
    */
   protection?: AgentProtection | undefined;
+  /** ADR-0034 §4 (CM-3): a helper's starting points, rendered with the run's map at launch. */
+  startingPoints?: StartingPoints | undefined;
+  /** ADR-0043: the agent runs in its project's VM (`ManagedAgentSpec.vm`), never on the host. */
+  vm?: AgentVmSpec | undefined;
+}
+
+/** The VM an agent holds from `prepare` until it ends, so it is stopped exactly once. */
+interface VmHold {
+  vm: AgentVmSpec;
+  projectId: string;
+  runId: string;
+}
+
+/** An agent's read checkout of the project inside its project's VM folder (ADR-0043). */
+interface ReadHold {
+  projectId: string;
+  projectRoot: string;
+  runId: string;
+}
+
+/** What `vmFor` answers: nothing for a project without a VM, else the VM or why there is none. */
+type VmPlacement = { ok: true; vm: AgentVmSpec } | { ok: false; reason: string } | undefined;
+
+/** The temp folder of an agent inside its VM (`/tmp`); there is no host temp folder there. */
+const VM_TEMP_DIR = '/tmp';
+
+/** What a pump needs to record a self-recorded provider's usage (`usageRecorder`). */
+interface UsageSource {
+  provider: ManagedProviderId;
+  cwd: string;
+  /** The model the server asked for; the `started` event's reported model replaces it. */
+  model: string | null;
+  /**
+   * ADR-0043 §6: the agent runs in its project's VM. The host reads no file of its config folder
+   * (an agent there can swap any folder for a link), so its usage is recorded from the stream,
+   * as for Codex.
+   */
+  inVm: boolean;
 }
 
 /** How a helper or tester is protected at launch (`ManagedAgentSpec.fullAuto` or `.sandbox`). */
@@ -573,7 +774,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   const hooks: ControlWorkspaceHooks = deps.workspace ?? {};
   const store: RunStore = createRunStore({ db: deps.db, now: deps.now });
   const reviewCheckouts =
-    deps.reviewCheckouts ?? createReviewCheckouts({ dataDir: deps.dataDir, git: deps.git, logger });
+    deps.reviewCheckouts ??
+    createReviewCheckouts({
+      dataDir: deps.dataDir,
+      git: deps.git,
+      logger,
+      ...(deps.projectRootOf !== undefined && { projectRootOf: deps.projectRootOf }),
+      ownerRootOf: (projectId) => deps.repos.projects.getById(projectId)?.rootPath,
+      ...(deps.vmReach !== undefined && { vmReach: deps.vmReach }),
+      ...(deps.vmSweep !== undefined && {
+        sweepable: (projectId: string) => deps.vmSweep?.sweepable(projectId) === true,
+      }),
+    });
   const skillsPlugins = deps.skillsPlugins ?? createSkillsPlugins({ dataDir: deps.dataDir });
   const agentProfiles = deps.agentProfiles ?? createAgentProfiles();
   const attachmentFiles =
@@ -584,9 +796,72 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       homeDir: deps.homeDir ?? homedir(),
       dataDir: deps.dataDir,
       ...(deps.claudeDir !== undefined && { claudeDir: deps.claudeDir }),
+      ...(deps.codexHome !== undefined && { codexHome: deps.codexHome }),
     });
   /** Reviewer checkouts in use, for the observation pipeline's roots (by agent run id). */
   const activeCheckouts = new Map<string, { projectId: string; checkout: ReviewCheckout }>();
+  /** ADR-0043: each agent's VM, by agent run id, so it is stopped exactly once. */
+  const vms = new Map<string, VmHold>();
+  /**
+   * ADR-0043: the git broker's tools for the agents of a VM project. Each agent's view comes from
+   * the run's own records (`git-tools.ts`); no tool input names one.
+   */
+  const gitTools = createGitTools({
+    createBroker: (views) =>
+      createGitBroker({
+        dataDir: deps.dataDir,
+        git: deps.git,
+        manager: deps.workspaces,
+        views,
+        logger,
+      }),
+    runOf: (runId) => {
+      const live = runs.get(runId);
+      return live === undefined
+        ? undefined
+        : {
+            runId,
+            projectId: live.state.run.projectId,
+            agents: live.state.agents,
+            workspaces: live.workspaces,
+          };
+    },
+    ticketBranchOf: (runId) => {
+      const row = store.loopRepos.ticketBranches.getByRun(runId);
+      const live = runs.get(runId);
+      const project =
+        live === undefined ? undefined : deps.repos.projects.getById(live.state.run.projectId);
+      return row === undefined || project === undefined
+        ? undefined
+        : {
+            projectRoot: project.rootPath,
+            branch: row.branch,
+            baseBranch: row.baseBranch,
+            baseCommit: row.baseCommit,
+          };
+    },
+    lookups: createViewLookups(deps.git),
+  });
+  /** ADR-0043: each lead, planner, researcher or follow-up's read checkout, by agent run id. */
+  const readCheckouts = new Map<string, ReadHold>();
+  /**
+   * ADR-0043: each agent's release in progress, by agent run id. The next turn of the same agent
+   * starts only after it (its VM identity, its read checkout and its stop never overlap), and a
+   * forced cancellation waits for it to say the agent is gone. Never rejects.
+   */
+  const releases = new Map<string, Promise<boolean>>();
+  /**
+   * ADR-0043: agents whose stop was not confirmed, by agent run id, with their project. Each keeps
+   * its VM hold and its read checkout; no agent of the project is prepared while one is here, and
+   * every sweep asks again until the stop is confirmed.
+   */
+  const unconfirmed = new Map<string, string>();
+  const sessions = deps.sessions ?? createSessionScheduler({ logger });
+  /**
+   * ADR-0044 §8 step 3: the slots of sessions that ended but whose stop is not confirmed (a VM
+   * agent), by agent run id. Each stays counted until the stop is confirmed (`releaseAndConfirm`).
+   */
+  const slotsAwaitingStop = new Map<string, SessionSlot[]>();
   const newId = deps.newId ?? (() => randomUUID());
   const csrfToken = deps.csrfToken ?? createCsrfToken();
   const runTimeoutMs = deps.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -605,11 +880,16 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   const counters: ControlCounters = { diagnostics: {}, leadToolUsesDenied: 0, costWarnings: 0 };
   let closed = false;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  /** CX-4: each provider's last `checkAvailable` result, kept for the server's lifetime. */
+  const availability = new Map<ManagedProviderId, { result: Availability; checkedAt: Date }>();
+  /** CX-4: the check under way per provider, so concurrent starts share one. */
+  const availabilityChecks = new Map<ManagedProviderId, Promise<Availability>>();
 
   /** Agent folders under the data dir: helpers' worktrees and reviewers' checkouts. */
   const worktreesDirs = (() => {
     const dirs: string[] = [];
-    for (const name of ['worktrees', 'review-checkouts', 'ticket-checkouts']) {
+    // ADR-0043: `projects` holds the agent folders of projects with a VM.
+    for (const name of ['worktrees', 'review-checkouts', 'ticket-checkouts', 'projects']) {
       const dir = join(deps.dataDir, name);
       dirs.push(dir);
       try {
@@ -623,6 +903,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   })();
 
   const ctx = (): EngineContext => ({ now: deps.now(), newId });
+
+  /** ADR-0033: lead/agent message delivery, held messages and the metadata-only outbox. */
+  const mailbox = createMailbox({
+    now: () => deps.now(),
+    newId,
+    logger,
+    countDiagnostic: (code) => countDiagnostic(code),
+    track: (promise) => track(promise),
+    followUpOpen: (live) => {
+      const view = followUpView(live.state, followUpFacts(live as LiveRun));
+      return view !== undefined && view.state !== 'unavailable';
+    },
+  });
 
   /** ADR-0021: the review loop's git effects and the owner's loop actions. */
   const loop = createReviewLoop({
@@ -640,6 +933,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     track,
     countDiagnostic: (code) => countDiagnostic(code),
     tipGate: (runId, tip) => resolution.tipGateOverride(runId, tip),
+    ...(deps.mergeTimeoutMs !== undefined && { mergeTimeoutMs: deps.mergeTimeoutMs }),
   });
 
   /** ADR-0030: "Update target / Resolve conflicts" operations (server-owned git, policy gate). */
@@ -798,7 +1092,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       state,
       handles: new Map(),
       starting: new Set(),
-      pendingSends: new Map(),
+      mail: emptyMail(),
       workspaces: new Map(),
       cancellingSince: state.run.status === 'CANCELLING' ? deps.now().getTime() : null,
       reviewCheckouts: new Map(),
@@ -933,7 +1227,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           startAgent(live, effect);
           break;
         case 'send-to-agent':
-          sendTo(live, effect.agentRunId, effect.text);
+          mailbox.send(live, effect.agentRunId, effect.text, effect.message);
           break;
         case 'interrupt-agent': {
           const handle = live.handles.get(effect.agentRunId);
@@ -942,7 +1236,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           break;
         }
         case 'abort-agent': {
-          live.pendingSends.delete(effect.agentRunId);
+          mailbox.discardQueued(live, effect.agentRunId);
+          // A launch still waiting for a session slot never starts (ADR-0044 §8 step 3).
+          sessions.cancel(effect.agentRunId);
           live.handles.get(effect.agentRunId)?.abort();
           break;
         }
@@ -969,6 +1265,28 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           // ADR-0026 §3: stored in the same transaction (RunStore.commit); no text is logged.
           logger.log('info', 'agent note stored', { runId, agentRunId: effect.agentRunId });
           break;
+        case 'record-findings':
+          // ADR-0037 §3: stored in the same transaction (RunStore.commit); no text is logged.
+          logger.log('info', 'research findings stored', { runId, agentRunId: effect.agentRunId });
+          break;
+        case 'failure-routed':
+          // ADR-0038 §4 (FR-5): a one-line app comment from the app's own records; ids and the
+          // kind only in the log.
+          appComment(live, failureRoutedComment(live.state, effect));
+          logger.log('info', 'failure routed', {
+            runId,
+            ...(effect.fixerAgentRunId !== null ? { agentRunId: effect.fixerAgentRunId } : {}),
+            code: effect.kind,
+          });
+          break;
+        case 'record-test-results':
+          // ADR-0038 §1: stored in the same transaction (RunStore.commit); no text is logged.
+          logger.log('info', 'test results stored', {
+            runId,
+            agentRunId: effect.agentRunId,
+            code: effect.status,
+          });
+          break;
         // ADR-0030: the resolver's report, seal and end go to its conflict-resolution operation.
         case 'helper-outcome':
           resolution.onHelperOutcome(effect.agentRunId, effect.outcome, effect.assessment);
@@ -983,6 +1301,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           startFollowUp(live, effect);
           break;
         case 'abort-follow-up':
+          sessions.cancel(followUpKey(live));
           live.followUp?.abort();
           break;
         case 'create-review-checkout':
@@ -1026,6 +1345,25 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           logger.log('info', effect.type === 'plan-submitted' ? 'plan submitted' : 'plan decided', {
             runId,
             planId: effect.planId,
+          });
+          break;
+        // ADR-0037 §4: several planners' plan options. The options live with the run until AR-4
+        // stores the drafts; the chosen plan is stored like any approved plan (`plan-decided`).
+        case 'plan-option-submitted':
+          logger.log('info', 'plan option submitted', {
+            runId,
+            planOptionId: effect.planOptionId,
+          });
+          break;
+        case 'plan-options-ready':
+          logger.log('info', 'plan options ready', { runId, count: effect.planOptionIds.length });
+          break;
+        case 'plan-option-decided':
+          logger.log('info', 'plan option decided', {
+            runId,
+            status: effect.status,
+            planId: effect.planId,
+            notChosen: effect.notChosen.length,
           });
           break;
         case 'budget-overshoot':
@@ -1072,8 +1410,16 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       }
     }
     if (TERMINAL.includes(status) && !TERMINAL.includes(prev.run.status)) {
-      removeSkillsPlugin(live.state.run.id);
+      removeSkillsPlugin(live.state.run.projectId, live.state.run.id);
       removeSandboxTemp(live.state.run.id);
+      // ADR-0043: nothing of an ended run stays in its VM: any agent still held (a start that
+      // never finished, say) is stopped, and its read checkout goes.
+      for (const [agentRunId, hold] of [...vms]) {
+        if (hold.runId === live.state.run.id) releaseVm(agentRunId);
+      }
+      for (const [agentRunId, hold] of [...readCheckouts]) {
+        if (hold.runId === live.state.run.id) releaseVm(agentRunId);
+      }
     }
     if (status !== prev.run.status) {
       logger.log('info', 'run status changed', { runId: live.state.run.id, status });
@@ -1082,58 +1428,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // reaches review). The handover's own comes from its effect.
     const ended = endTrigger(prev, live.state);
     if (ended !== null) summaries.schedule(live, ended);
-    const before = new Map(prev.agents.map((a) => [a.id, a]));
-    for (const agent of live.state.agents) {
-      const was = before.get(agent.id);
-      // ADR-0021: a helper whose turn ended (AWAITING_REVIEW) has stopped working too.
-      if (
-        was === undefined ||
-        !isActiveAgentStatus(was.status) ||
-        isActiveAgentStatus(agent.status)
-      ) {
-        continue;
-      }
-      const parent = live.state.agents.find((a) => a.id === agent.parentAgentRunId);
-      if (parent?.kind === 'worker') notifyParent(live, parent, agent);
-    }
+    // ADR-0033 §2: messages held for an agent go to it once it can take input again (the engine
+    // sends each finish notice itself, ADR-0033 §4).
+    mailbox.flush(live);
   }
 
   function countDiagnostic(code: string): void {
     counters.diagnostics[code] = (counters.diagnostics[code] ?? 0) + 1;
-  }
-
-  /**
-   * Depth 2: tells a parent helper that one of its helpers ended. Server text (role and status
-   * only), sent to the agent and never stored. A parent whose own query already ended (held as
-   * `awaitingHelpers`) has no input left to receive it; that is counted, not hidden.
-   */
-  function notifyParent(live: LiveRun, parent: EngineAgent, child: EngineAgent): void {
-    const runId = live.state.run.id;
-    const reachable =
-      isLiveAgentStatus(parent.status) &&
-      parent.awaitingHelpers !== true &&
-      !isAgentOverBudget(parent) &&
-      (live.handles.has(parent.id) || live.starting.has(parent.id));
-    if (!reachable) {
-      countDiagnostic('parent-not-notified');
-      logger.log('info', 'parent helper not notified', {
-        runId,
-        agentRunId: parent.id,
-        childAgentRunId: child.id,
-      });
-      return;
-    }
-    const outcome =
-      child.status === 'SUCCEEDED' || child.status === 'AWAITING_REVIEW'
-        ? 'finished'
-        : child.status === 'CANCELLED'
-          ? 'was stopped'
-          : 'ended without finishing';
-    sendTo(
-      live,
-      parent.id,
-      `Your helper "${child.role}" (${child.id}) ${outcome}. Use agent_status to see where it stands.`,
-    );
   }
 
   function maybeCompleteCancellation(live: LiveRun): void {
@@ -1154,11 +1455,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
   }
 
-  function endWithError(live: LiveRun, agentRunId: string): void {
+  function endWithError(live: LiveRun, agentRunId: string, failure?: ManagedFailureCode): void {
     const finished: ManagedAgentEvent = {
       type: 'finished',
       outcome: 'error',
       reportedCostUsd: null,
+      ...(failure !== undefined && { failure }),
     };
     defer(() => {
       apply(live, (s, c) => agentEvent(s, agentRunId, finished, c));
@@ -1174,7 +1476,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function stillStarting(live: LiveRun, agentRunId: string): boolean {
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     if (!closed && agent?.status === 'STARTING') return true;
-    live.pendingSends.delete(agentRunId);
+    mailbox.discardQueued(live, agentRunId);
     defer(() => maybeCompleteCancellation(live));
     return false;
   }
@@ -1188,9 +1490,14 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     const runId = live.state.run.id;
     const agentRunId = effect.agentRunId;
     const project = deps.repos.projects.getById(live.state.run.projectId);
-    if (project === undefined || deps.adapter === undefined) {
+    if (project === undefined) {
       logger.log('warn', 'agent start failed', { runId, agentRunId, code: 'unavailable' });
       endWithError(live, agentRunId);
+      return;
+    }
+    // ADR-0031 §2: before any folder is made, an agent whose provider has no adapter ends.
+    if (adapterOf(live, agentRunId) === undefined) {
+      refuseNoAdapter(live, agentRunId);
       return;
     }
     const kind = effect.kind;
@@ -1201,8 +1508,14 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       model: effect.model,
       effort: effect.effort,
     };
-    if (kind === 'lead' || kind === 'planner') {
+    // ADR-0043: a project with a VM runs every agent in it; its folders are read from there.
+    const inVm = projectUsesVm(project.id);
+    // ADR-0037 §3: a researcher reads the owner's tree like the planner, with no worktree.
+    // With a VM (ADR-0043) all three read a checkout in the project's VM folder instead, since the
+    // VM cannot see the owner's checkout.
+    if (kind === 'lead' || kind === 'planner' || kind === 'researcher') {
       if (
+        !inVm &&
         hooks.agentSetup === undefined &&
         effect.skills === undefined &&
         effect.agent === undefined &&
@@ -1215,7 +1528,17 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       track(
         (async () => {
           const setup = await setupFor(live);
-          const plugin = await pluginFor(live, project.rootPath, effect);
+          let cwd = project.rootPath;
+          if (inVm) {
+            const checkout = await readCheckoutFor(live, project, agentRunId);
+            if ('reason' in checkout) {
+              live.starting.delete(agentRunId);
+              refuseVm(live, agentRunId, checkout.reason);
+              return;
+            }
+            cwd = checkout.cwd;
+          }
+          const plugin = await pluginFor(live, project.rootPath, effect, inVm);
           const agentFile = await agentFileFor(live, project.rootPath, effect);
           // ADR-0026 §4: the lead's and planner's copies are outside the owner's checkout (the
           // run's folder), readable without asking (`readOnlyDirs`).
@@ -1223,20 +1546,30 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             live,
             agentRunId,
             kind,
-            project.rootPath,
+            cwd,
             project.rootPath,
             base.prompt,
+            inVm,
           );
+          const placed = await vmFor(live, agentRunId, cwd, inVm);
           live.starting.delete(agentRunId);
-          if (!stillStarting(live, agentRunId)) return;
+          if (!stillStarting(live, agentRunId)) {
+            releaseVm(agentRunId);
+            return;
+          }
+          if (placed !== undefined && !placed.ok) {
+            refuseVm(live, agentRunId, placed.reason);
+            return;
+          }
           launch(live, {
             ...base,
             prompt: copies.prompt,
             readOnlyDirs: copies.readOnlyDirs,
-            cwd: project.rootPath,
+            cwd,
             setup,
             plugin,
             agentFile,
+            ...(placed?.ok === true && { vm: placed.vm }),
           });
         })(),
       );
@@ -1249,13 +1582,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           const checkout = await (live.reviewCheckouts.get(agentRunId) ?? Promise.resolve(null));
           if (checkout === null) {
             live.starting.delete(agentRunId);
-            live.pendingSends.delete(agentRunId);
+            mailbox.discardQueued(live, agentRunId);
             logger.log('warn', 'agent start failed', { runId, agentRunId, code: 'no-checkout' });
             endWithError(live, agentRunId);
             return;
           }
           const setup = await setupFor(live);
-          const plugin = await pluginFor(live, project.rootPath, effect);
+          const plugin = await pluginFor(live, project.rootPath, effect, inVm);
           const agentFile = await agentFileFor(live, project.rootPath, effect);
           const brief =
             effect.reviewScope === 'change'
@@ -1268,9 +1601,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             checkout.cwd,
             project.rootPath,
             brief,
+            inVm,
           );
+          const placed = await vmFor(live, agentRunId, checkout.cwd, inVm);
           live.starting.delete(agentRunId);
-          if (!stillStarting(live, agentRunId)) return;
+          if (!stillStarting(live, agentRunId)) {
+            releaseVm(agentRunId);
+            return;
+          }
+          if (placed !== undefined && !placed.ok) {
+            refuseVm(live, agentRunId, placed.reason);
+            return;
+          }
           launch(live, {
             ...base,
             prompt,
@@ -1279,6 +1621,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             plugin,
             agentFile,
             reviewScope: effect.reviewScope,
+            ...(placed?.ok === true && { vm: placed.vm }),
           });
         })(),
       );
@@ -1314,10 +1657,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             }
             options = prepared;
           }
-          ws = await deps.workspaces.create(project.rootPath, runId, agentRunId, options);
+          ws = await deps.workspaces.create(project.rootPath, runId, agentRunId, {
+            ...options,
+            projectId: project.id,
+          });
         } catch (error) {
           live.starting.delete(agentRunId);
-          live.pendingSends.delete(agentRunId);
+          mailbox.discardQueued(live, agentRunId);
           logger.log('warn', 'agent start failed', {
             runId,
             agentRunId,
@@ -1344,7 +1690,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           });
           await deps.workspaces.discard(ws).catch(() => undefined);
           live.starting.delete(agentRunId);
-          live.pendingSends.delete(agentRunId);
+          mailbox.discardQueued(live, agentRunId);
           endWithError(live, agentRunId);
           return;
         }
@@ -1370,7 +1716,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             });
           if (!prepared.ok) {
             live.starting.delete(agentRunId);
-            live.pendingSends.delete(agentRunId);
+            mailbox.discardQueued(live, agentRunId);
             const role = live.state.agents.find((a) => a.id === agentRunId)?.role ?? 'A helper';
             logger.log('info', 'agent not started: setup did not pass', { runId, agentRunId });
             defer(() => {
@@ -1388,19 +1734,32 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           briefLines = setupBriefLines(prepared);
         }
         const setup = await setupFor(live);
-        const plugin = await pluginFor(live, project.rootPath, effect);
+        const plugin = await pluginFor(live, project.rootPath, effect, inVm);
         // From the owner's checkout (`project.rootPath`), never the helper's own worktree.
         const agentFile = await agentFileFor(live, project.rootPath, effect);
-        const protection = await protectionFor(live, agentRunId, ws);
+        const placed = await vmFor(live, agentRunId, ws.cwd, inVm);
+        // ADR-0043: in a VM there is no OS sandbox (the VM is the boundary), so no sandbox paths
+        // are prepared; the block's Full auto still picks the permission mode.
+        const protection =
+          placed === undefined
+            ? await protectionFor(live, agentRunId, ws)
+            : vmProtectionFor(live, agentRunId);
         const briefed = withBriefLines(prompt, briefLines);
         const withCopies = (
-          await withAttachments(live, agentRunId, kind, ws.cwd, project.rootPath, briefed)
+          await withAttachments(live, agentRunId, kind, ws.cwd, project.rootPath, briefed, inVm)
         ).prompt;
         live.starting.delete(agentRunId);
         // Stopped while its worktree was being made: the worktree stays for review or discard.
-        if (!stillStarting(live, agentRunId)) return;
+        if (!stillStarting(live, agentRunId)) {
+          releaseVm(agentRunId);
+          return;
+        }
+        if (placed !== undefined && !placed.ok) {
+          refuseVm(live, agentRunId, placed.reason);
+          return;
+        }
         if (protection === null) {
-          live.pendingSends.delete(agentRunId);
+          mailbox.discardQueued(live, agentRunId);
           endWithError(live, agentRunId);
           return;
         }
@@ -1413,6 +1772,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           agentFile,
           canStartHelpers,
           protection,
+          startingPoints: effect.startingPoints,
+          ...(placed?.ok === true && { vm: placed.vm }),
         });
       })(),
     );
@@ -1443,19 +1804,22 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   async function withAttachments(
     live: LiveRun,
     agentRunId: string,
-    kind: AgentRoleKind,
+    kind: RunAgentKind,
     cwd: string,
     projectRoot: string,
     prompt: string,
+    inVm = false,
   ): Promise<{ prompt: string; readOnlyDirs?: string[] }> {
     const list = ticketAttachments(live);
     if (list.length === 0) return { prompt };
-    const inRunFolder = kind === 'lead' || kind === 'planner';
-    const dir = inRunFolder
-      ? runAttachmentsDir(live.state.run.id, agentRunId)
-      : join(cwd, AGENT_ATTACHMENTS_DIR);
-    if (isPathInside(projectRoot, dir)) return { prompt };
+    const inRunFolder = kind === 'lead' || kind === 'planner' || kind === 'researcher';
     try {
+      // ADR-0043: a VM project's copies are placed in its VM folder (see `vmAttachments`).
+      if (inVm) return await vmAttachments(live, agentRunId, cwd, prompt, list, inRunFolder);
+      const dir = inRunFolder
+        ? runAttachmentsDir(live.state.run.id, agentRunId)
+        : join(cwd, AGENT_ATTACHMENTS_DIR);
+      if (isPathInside(projectRoot, dir)) return { prompt };
       const copies = await placeAgentCopies(attachmentFiles, list, dir, {
         gitignore: !inRunFolder,
       });
@@ -1474,6 +1838,54 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       });
       return { prompt };
     }
+  }
+
+  /**
+   * ADR-0043: a VM project's attachment copies. The VM sees only its project folder, and its
+   * agents can change any folder there at any moment, so the copies are made in a host-only stage
+   * folder and moved, in one checked rename, to a new randomly named folder:
+   * `<vm folder>/runs/<run>/attachments/<agent>/<uuid>` for the lead, planner and researcher
+   * (read without asking), `<cwd>/.acp-attachments/<uuid>` for the others (never sealed).
+   */
+  async function vmAttachments(
+    live: LiveRun,
+    agentRunId: string,
+    cwd: string,
+    prompt: string,
+    list: readonly Attachment[],
+    inRunFolder: boolean,
+  ): Promise<{ prompt: string; readOnlyDirs?: string[] }> {
+    const { projectId, id: runId } = live.state.run;
+    const placer = await deps.workspaces.vmPlacer(projectId);
+    if (placer === undefined) {
+      throw new WorkspaceError('invalid-workspace', 'The project has no VM folder');
+    }
+    let parent: string;
+    if (inRunFolder) {
+      const folder = await deps.workspaces.vmRunFolder(projectId, runId, [
+        RUN_ATTACHMENTS_DIR,
+        agentRunId,
+      ]);
+      if (folder === undefined) {
+        throw new WorkspaceError('invalid-workspace', 'The project has no VM folder');
+      }
+      parent = folder.path;
+    } else {
+      parent = await placer.childDir(cwd, AGENT_ATTACHMENTS_DIR);
+    }
+    const staged = join(await placer.stage(), 'copies');
+    const copies = await placeAgentCopies(attachmentFiles, list, staged, {
+      gitignore: !inRunFolder,
+    });
+    if (copies.length === 0) return { prompt };
+    const dir = await placer.place(staged, parent, randomUUID());
+    const brief = attachmentsBrief(
+      copies.map((c) => ({ ...c, path: join(dir, relative(staged, c.path)) })),
+    );
+    return {
+      prompt: `${prompt}\n\n${brief}`,
+      ...(inRunFolder && { readOnlyDirs: [dir] }),
+    };
   }
 
   /**
@@ -1537,15 +1949,39 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         }
         if (ws === undefined) {
           live.starting.delete(agentRunId);
-          live.pendingSends.delete(agentRunId);
+          mailbox.discardQueued(live, agentRunId);
           logger.log('warn', 'agent start failed', { runId, agentRunId, code: 'no-worktree' });
           endWithError(live, agentRunId);
           return;
         }
+        // ADR-0043: a rework turn runs in the VM like the first turn did, in the same folder.
+        const inVm = projectUsesVm(live.state.run.projectId);
+        if (inVm) {
+          try {
+            // A tree left behind its branch by a failed write-back is written again first.
+            await deps.workspaces.syncVmTree(ws);
+          } catch (error) {
+            live.starting.delete(agentRunId);
+            mailbox.discardQueued(live, agentRunId);
+            countDiagnostic('vm-tree-behind');
+            logger.log('warn', 'agent start failed', {
+              runId,
+              agentRunId,
+              code: 'vm-tree-behind',
+              ...errorFields(error),
+            });
+            endWithError(live, agentRunId);
+            return;
+          }
+        }
         const setup = await setupFor(live);
-        const plugin = await pluginFor(live, projectRoot, effect);
+        const plugin = await pluginFor(live, projectRoot, effect, inVm);
         const agentFile = await agentFileFor(live, projectRoot, effect);
-        const protection = await protectionFor(live, agentRunId, ws);
+        const placed = await vmFor(live, agentRunId, ws.cwd, inVm);
+        const protection =
+          placed === undefined
+            ? await protectionFor(live, agentRunId, ws)
+            : vmProtectionFor(live, agentRunId);
         const { prompt } = await withAttachments(
           live,
           agentRunId,
@@ -1553,11 +1989,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           ws.cwd,
           projectRoot,
           effect.prompt,
+          inVm,
         );
         live.starting.delete(agentRunId);
-        if (!stillStarting(live, agentRunId)) return;
+        if (!stillStarting(live, agentRunId)) {
+          releaseVm(agentRunId);
+          return;
+        }
+        if (placed !== undefined && !placed.ok) {
+          refuseVm(live, agentRunId, placed.reason);
+          return;
+        }
         if (protection === null) {
-          live.pendingSends.delete(agentRunId);
+          mailbox.discardQueued(live, agentRunId);
           endWithError(live, agentRunId);
           return;
         }
@@ -1573,6 +2017,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           agentFile,
           rework: effect.rework,
           protection,
+          startingPoints: effect.startingPoints,
+          ...(placed?.ok === true && { vm: placed.vm }),
         });
       })(),
     );
@@ -1606,12 +2052,27 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     live: LiveRun,
     projectRoot: string,
     effect: Extract<EngineEffect, { type: 'start-agent' }>,
+    inVm = false,
   ): Promise<{ path: string; skills: readonly string[] } | undefined> {
     const wanted = effect.skills ?? [];
     if (wanted.length === 0) return undefined;
     const runId = live.state.run.id;
     try {
-      const built = await skillsPlugins.build({ runId, projectRoot, skills: wanted });
+      // ADR-0043: a VM project's plugin goes in its VM folder, where the VM can read it.
+      let into: SkillsPluginTarget | undefined;
+      if (inVm) {
+        const folder = await deps.workspaces.vmRunFolder(live.state.run.projectId, runId);
+        if (folder === undefined) {
+          throw new WorkspaceError('invalid-workspace', 'The project has no VM folder');
+        }
+        into = { dir: folder.path, stage: folder.stage, place: folder.place };
+      }
+      const built = await skillsPlugins.build({
+        runId,
+        projectRoot,
+        skills: wanted,
+        ...(into !== undefined && { into }),
+      });
       if (built.refused.length > 0) {
         counters.diagnostics['skill-unavailable'] =
           (counters.diagnostics['skill-unavailable'] ?? 0) + built.refused.length;
@@ -1679,9 +2140,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         ? undefined
         : store.repos.agentRunSessions
             .listForAgentRun(lead.id)
-            .find((l) => l.provider === 'claude-code' && l.relation === 'primary');
+            // ADR-0031 §7: only a session of the lead's own provider can be resumed.
+            .find((l) => l.provider === lead.provider && l.relation === 'primary');
     return {
-      managed: deps.enabled && deps.adapter !== undefined,
+      // ADR-0031 §7: a follow-up runs only on the lead's own provider.
+      managed: deps.enabled && lead !== undefined && deps.adapters.has(lead.provider),
       leadSessionId: link?.providerSessionId ?? null,
       leadProcessActive:
         lead !== undefined && (live.handles.has(lead.id) || live.starting.has(lead.id)),
@@ -1690,6 +2153,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
   function hasFollowUpTurn(live: LiveRun): boolean {
     return (live.state.followUp?.turn ?? null) !== null;
+  }
+
+  /** The scheduler key of the run's follow-up turn, which waits for a slot like an agent. */
+  function followUpKey(live: LiveRun): string {
+    return `follow-up:${live.state.run.id}`;
   }
 
   /** Ends the turn under way when it could not start at all: not a gone session. */
@@ -1704,6 +2172,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     });
   }
 
+  /** ADR-0043: a follow-up turn that could not be placed in its VM ends; the ticket says why. */
+  function refuseFollowUpVm(live: LiveRun, agentRunId: string, reason: string): void {
+    countDiagnostic('vm-unavailable');
+    logger.log('warn', 'follow-up start failed', {
+      runId: live.state.run.id,
+      code: 'vm-unavailable',
+    });
+    releaseVm(agentRunId);
+    appComment(live, `The lead's follow-up answer did not start: ${reason}`);
+    endFollowUp(live);
+  }
+
   /**
    * `start-follow-up` (ADR-0020): resumes the ended lead's saved session in the project root, where
    * the lead ran, with the lead's project context and stage agent file (whose tools only narrow
@@ -1716,59 +2196,172 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   ): void {
     const runId = live.state.run.id;
     const project = deps.repos.projects.getById(live.state.run.projectId);
-    const adapter = deps.adapter;
+    // ADR-0031 §7: the lead's own provider resumes its session; never another one.
+    const adapter = deps.adapters.get(effect.provider);
     if (project === undefined || adapter === undefined) {
-      logger.log('warn', 'follow-up start failed', { runId, code: 'unavailable' });
+      logger.log('warn', 'follow-up start failed', {
+        runId,
+        code: adapter === undefined ? 'provider-unavailable' : 'unavailable',
+        provider: effect.provider,
+      });
       endFollowUp(live);
       return;
     }
     track(
       (async () => {
+        const available = await checkAvailability(adapter);
+        if (!available.ok) {
+          logger.log('warn', 'follow-up start failed', {
+            runId,
+            code: 'provider-unavailable',
+            provider: effect.provider,
+          });
+          endFollowUp(live);
+          return;
+        }
         const setup = await setupFor(live);
         const agentFile = await agentFileFor(live, project.rootPath, effect);
+        // CX-3b: the follow-up turn is denied the same reads as the lead's own turns.
+        const denied = adapter.capabilities.denyRead ? await loadDenyReadList() : null;
         const turn = live.state.followUp?.turn ?? null;
         if (closed || turn === null) return;
         if (turn.aborting) {
           endFollowUp(live);
           return;
         }
+        // ADR-0043: a project with a VM answers in it too, in a fresh read checkout of the project
+        // in its VM folder (always the same folder for this agent, so its session resumes).
+        const inVm = projectUsesVm(project.id);
+        let cwd = project.rootPath;
+        if (inVm) {
+          const checkout = await readCheckoutFor(live, project, effect.agentRunId);
+          if ('reason' in checkout) {
+            refuseFollowUpVm(live, effect.agentRunId, checkout.reason);
+            return;
+          }
+          cwd = checkout.cwd;
+        }
+        const placed = await vmFor(live, effect.agentRunId, cwd, inVm);
+        // Stopped, or the app closed, while the VM was being made.
+        if (closed || (live.state.followUp?.turn ?? null) === null) {
+          releaseVm(effect.agentRunId);
+          return;
+        }
+        if (live.state.followUp?.turn?.aborting === true) {
+          releaseVm(effect.agentRunId);
+          endFollowUp(live);
+          return;
+        }
+        if (placed !== undefined && !placed.ok) {
+          refuseFollowUpVm(live, effect.agentRunId, placed.reason);
+          return;
+        }
+        // ADR-0033 §2: what was held for the ended lead comes with this turn, oldest first.
+        const held = mailbox.takeHeld(live, effect.agentRunId);
         const spec: ManagedAgentSpec = {
           agentRunId: effect.agentRunId,
           kind: 'lead',
-          cwd: project.rootPath,
-          prompt: effect.prompt,
+          cwd,
+          prompt: held.length === 0 ? effect.prompt : `${heldBlock(held)}\n\n${effect.prompt}`,
           model: resolveAgentModel({
             stage: effect.model,
             agentFile: agentFile?.model,
             project: setup.model,
+            provider: effect.provider,
           }),
           followUp: { resumeSessionId: effect.resumeSessionId },
         };
+        if (placed?.ok === true) spec.vm = placed.vm;
         if (setup.context.trim() !== '') spec.context = setup.context;
+        const repoMap = repoMapFor(live);
+        if (repoMap !== undefined) spec.repoMap = repoMap;
+        // ADR-0034 §4: a follow-up turn's one control-plane tool is the read-only code map; the
+        // handler refuses anything else, whatever the adapter offers.
+        // Only for a provider that can offer tools (else the turn would be refused for it).
+        const leadId = effect.agentRunId;
+        if (adapter.capabilities.leadTools) {
+          spec.leadTools = (name, toolInput) =>
+            name === 'code_map'
+              ? leadTool(live, leadId, name, toolInput)
+              : Promise.reject(new Error(FOLLOW_UP_READ_ONLY_MESSAGE));
+        }
         // ADR-0028 §1: the lead node's effort, as for its own turns.
         if (effect.effort !== undefined) spec.effort = effect.effort;
         if (agentFile !== undefined) spec.profile = agentFile.profile;
-        let handle: ManagedAgentHandle;
-        try {
-          handle = adapter.start(spec, {
-            requestPermission: () => {
-              countDiagnostic('follow-up-tool-denied');
-              logger.log('info', 'follow-up tool use denied', { runId });
-              return Promise.resolve({ allow: false, message: FOLLOW_UP_READ_ONLY_MESSAGE });
-            },
-          });
-        } catch (error) {
-          logger.log('warn', 'follow-up start failed', { runId, ...errorFields(error) });
+        if (denied === undefined) {
+          logger.log('warn', 'follow-up start failed', { runId, code: 'deny-read' });
+          releaseVm(effect.agentRunId);
           endFollowUp(live);
           return;
         }
-        live.followUp = handle;
-        logger.log('info', 'follow-up turn started', { runId, agentRunId: effect.agentRunId });
-        const pumping = pumpFollowUp(live, handle).catch((error: unknown) => {
-          logger.log('error', 'follow-up pump failed', errorFields(error));
+        if (denied !== null) spec.denyRead = [...denied];
+        const refusal = capabilityRefusal(spec, adapter.capabilities, effect.provider);
+        if (refusal !== null) {
+          countDiagnostic(`capability-refused-${refusal.code}`);
+          logger.log('warn', 'follow-up start failed', { runId, code: refusal.code });
+          releaseVm(effect.agentRunId);
+          endFollowUp(live);
+          return;
+        }
+        if (vmPlacementChanged(project.id, placed?.ok === true)) {
+          refuseFollowUpVm(live, effect.agentRunId, VM_CHANGED_REASON);
+          return;
+        }
+        // ADR-0044 §8 step 3: the turn takes a session slot like any other launch. A turn that
+        // waits is not a task in flight (`idle` does not wait for it); a stop ends the wait.
+        const begin = (slot: SessionSlot | null): void => {
+          const waiting = live.state.followUp?.turn ?? null;
+          if (slot === null || closed || waiting === null || waiting.aborting) {
+            slot?.release();
+            releaseVm(effect.agentRunId);
+            if (!closed) endFollowUp(live);
+            return;
+          }
+          let handle: ManagedAgentHandle;
+          try {
+            handle = adapter.start(spec, {
+              requestPermission: () => {
+                countDiagnostic('follow-up-tool-denied');
+                logger.log('info', 'follow-up tool use denied', { runId });
+                return Promise.resolve({ allow: false, message: FOLLOW_UP_READ_ONLY_MESSAGE });
+              },
+            });
+          } catch (error) {
+            logger.log('warn', 'follow-up start failed', { runId, ...errorFields(error) });
+            releaseVm(effect.agentRunId);
+            endSession(slot, effect.agentRunId);
+            endFollowUp(live);
+            return;
+          }
+          live.followUp = handle;
+          logger.log('info', 'follow-up turn started', { runId, agentRunId: effect.agentRunId });
+          const usage = {
+            provider: effect.provider,
+            cwd: spec.cwd,
+            model: spec.model,
+            inVm: spec.vm !== undefined,
+          };
+          const pumping = pumpFollowUp(live, handle, usage, effect.agentRunId, slot).catch(
+            (error: unknown) => {
+              logger.log('error', 'follow-up pump failed', errorFields(error));
+            },
+          );
+          pumps.add(pumping);
+          void pumping.finally(() => pumps.delete(pumping));
+        };
+        const ticket = sessions.acquire({
+          class: 'root',
+          key: followUpKey(live),
+          group: runId,
         });
-        pumps.add(pumping);
-        void pumping.finally(() => pumps.delete(pumping));
+        if (ticket.slot !== undefined) {
+          begin(ticket.slot);
+        } else {
+          countDiagnostic('session-slot-wait');
+          ticket.granted.then(begin).catch((error: unknown) => {
+            logger.log('error', 'follow-up start failed', { runId, ...errorFields(error) });
+          });
+        }
       })(),
     );
   }
@@ -1778,11 +2371,19 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
    * lead's agent record stays as it ended. A stream that ends without `finished` (or throws) ended
    * in an error, which before any answer means the resume failed (the session is gone).
    */
-  async function pumpFollowUp(live: LiveRun, handle: ManagedAgentHandle): Promise<void> {
+  async function pumpFollowUp(
+    live: LiveRun,
+    handle: ManagedAgentHandle,
+    usage: UsageSource,
+    agentRunId: string,
+    slot: SessionSlot,
+  ): Promise<void> {
     const runId = live.state.run.id;
+    const record = usageRecorder(runId, usage);
     try {
       for await (const event of handle.events) {
         if (closed) break;
+        record(event);
         const result = apply(live, (s, c) => followUpEvent(s, event, c));
         if (!result.ok) {
           logger.log('warn', 'follow-up event refused', { runId, code: result.refusal.code });
@@ -1791,7 +2392,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     } catch (error) {
       logger.log('warn', 'follow-up stream failed', { runId, ...errorFields(error) });
     }
-    if (live.followUp === handle) live.followUp = undefined;
+    if (live.followUp === handle) {
+      live.followUp = undefined;
+      // ADR-0043: the turn is over; its VM process group and read checkout go.
+      releaseVm(agentRunId);
+    }
+    endSession(slot, agentRunId);
     if (closed) return;
     if (hasFollowUpTurn(live)) {
       apply(live, (s, c) =>
@@ -1846,11 +2452,285 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
   }
 
-  function removeSkillsPlugin(runId: string): void {
+  /**
+   * ADR-0043: whether the project runs its agents in a VM. An answer that cannot be read counts as
+   * yes: the agent then goes through the VM steps and is refused there, never run on the host.
+   */
+  function projectUsesVm(projectId: string): boolean {
+    const runtime = deps.vmRuntime;
+    if (runtime === undefined) return false;
+    try {
+      return runtime.usesVm(projectId);
+    } catch (error) {
+      countDiagnostic('vm-unavailable');
+      logger.log('warn', 'project vm unreadable', { projectId, ...errorFields(error) });
+      return true;
+    }
+  }
+
+  /**
+   * ADR-0043: the VM an agent of a VM project runs in, for every role and every turn.
+   * - Undefined: the project has no VM (`inVm` false); the agent runs as before.
+   * - `{ ok: false }`: the agent does not start (`vm-unavailable`), never on the host instead.
+   *   The reasons are the app's own sentences.
+   * - `{ ok: true }`: the VM is running and the agent's own config folder is made; the agent holds
+   *   it until it ends (`releaseVm`).
+   * The provider is checked before anything is prepared, and the agent's folder must be inside the
+   * project's VM folder (a folder made before the VM existed is not visible there).
+   */
+  async function vmFor(
+    live: LiveRun,
+    agentRunId: string,
+    cwd: string,
+    inVm: boolean,
+  ): Promise<VmPlacement> {
+    if (!inVm) return undefined;
+    const runtime = deps.vmRuntime;
+    if (runtime === undefined) {
+      return { ok: false, reason: 'Project VMs are not set up in this app.' };
+    }
+    if (adapterOf(live, agentRunId)?.capabilities.projectVm !== true) {
+      return { ok: false, reason: vmProviderLine(providerOf(live, agentRunId)) };
+    }
+    const projectId = live.state.run.projectId;
+    const folder = deps.projectRootOf?.(projectId);
+    if (folder === undefined || !isPathInside(folder, cwd)) {
+      return { ok: false, reason: "The agent's folder is outside the project's VM folder." };
+    }
+    // The agent's earlier turn is stopped before this one starts: one turn's late stop never
+    // reaches the next, and its cleanup never removes what this turn makes.
+    await settleRelease(agentRunId, 'vm');
+    // An earlier agent of the project that is not confirmed gone may still use the VM: nothing new
+    // is prepared (this agent's own earlier turn included, whose stop was just asked again).
+    if (stopUnconfirmedIn(projectId)) {
+      retryUnconfirmed();
+      return { ok: false, reason: STOP_UNCONFIRMED_REASON };
+    }
+    let result: Awaited<ReturnType<VmAgentRuntime['prepare']>>;
+    try {
+      result = await runtime.prepare({ projectId, agentRunId });
+    } catch (error) {
+      logger.log('warn', 'project vm prepare failed', {
+        runId: live.state.run.id,
+        agentRunId,
+        ...errorFields(error),
+      });
+      return { ok: false, reason: "The project's VM could not be prepared." };
+    }
+    if (!result.ok) return result;
+    // ADR-0043 §7: the policy hash the run's first agent started under, only when the VM's rules
+    // matched the policy (a policy that was not enforced has no hash). A failure to record it
+    // never stops the agent.
+    if (typeof result.policySha256 === 'string') {
+      try {
+        store.repos.runs.setPolicySha256(live.state.run.id, result.policySha256);
+      } catch (error) {
+        logger.log('warn', 'run policy hash not recorded', {
+          runId: live.state.run.id,
+          ...errorFields(error),
+        });
+      }
+    }
+    // Registered as held before the start's lease on the VM ends: the VM is never unprotected.
+    vms.set(agentRunId, { vm: result.vm, projectId, runId: live.state.run.id });
+    result.release();
+    return { ok: true, vm: result.vm };
+  }
+
+  /**
+   * ADR-0043: waits for the agent's release in progress, and first starts one for a hold of its
+   * earlier turn that nobody ended (`what`: the VM hold or the read checkout the caller is about
+   * to replace; never the other, which the same turn may have just made).
+   */
+  async function settleRelease(agentRunId: string, what: 'vm' | 'read'): Promise<void> {
+    if ((what === 'vm' ? vms : readCheckouts).has(agentRunId)) releaseVm(agentRunId, what);
+    await releases.get(agentRunId);
+  }
+
+  /**
+   * ADR-0043: the agent has ended (or never started), so its VM process group is stopped, once,
+   * and then its read checkout is removed. Never throws; the next start replaces both. `only`
+   * limits it to one of the two holds. The answer says whether the agent is confirmed gone
+   * (`VmAgentRuntime.stop`); when it is not, the hold goes back, so the VM still counts as in
+   * use, and a forced cancellation tries again.
+   */
+  function releaseAndConfirm(agentRunId: string, limitTo?: 'vm' | 'read'): Promise<boolean> {
+    // An agent not confirmed gone keeps both holds: its checkout is never dropped under it.
+    const only = unconfirmed.has(agentRunId) ? undefined : limitTo;
+    const hold = only === 'read' ? undefined : vms.get(agentRunId);
+    const read = only === 'vm' ? undefined : readCheckouts.get(agentRunId);
+    if (hold !== undefined) vms.delete(agentRunId);
+    if (read !== undefined) readCheckouts.delete(agentRunId);
+    const earlier = releases.get(agentRunId);
+    if (hold === undefined && read === undefined) return earlier ?? Promise.resolve(true);
+    const runtime = deps.vmRuntime;
+    const done = (async (): Promise<boolean> => {
+      await earlier;
+      let stopped = true;
+      try {
+        if (hold !== undefined && runtime !== undefined) {
+          stopped = (await runtime.stop(hold.vm)).stopped;
+        }
+        // Files under an agent that may still run are left for the next start's cleanup.
+        if (read !== undefined && stopped) {
+          await deps.workspaces.dropReadCheckout({
+            projectId: read.projectId,
+            projectRoot: read.projectRoot,
+            runId: agentRunId,
+          });
+        }
+      } catch (error) {
+        logger.log('warn', 'agent vm release failed', { agentRunId, ...errorFields(error) });
+      }
+      if (stopped) {
+        unconfirmed.delete(agentRunId);
+        // ADR-0044 §8 step 3: sessions of this agent whose stop was not confirmed count no more.
+        for (const slot of slotsAwaitingStop.get(agentRunId) ?? []) slot.release();
+        slotsAwaitingStop.delete(agentRunId);
+      } else {
+        countDiagnostic('vm-agent-not-stopped');
+        logger.log('error', 'agent in its vm not confirmed stopped', { agentRunId });
+        const projectId = hold?.projectId ?? read?.projectId;
+        if (projectId !== undefined) unconfirmed.set(agentRunId, projectId);
+        if (hold !== undefined && !vms.has(agentRunId)) vms.set(agentRunId, hold);
+        if (read !== undefined && !readCheckouts.has(agentRunId))
+          readCheckouts.set(agentRunId, read);
+      }
+      return stopped;
+    })();
+    releases.set(agentRunId, done);
+    void done.finally(() => {
+      if (releases.get(agentRunId) === done) releases.delete(agentRunId);
+    });
+    track(done);
+    return done;
+  }
+
+  function releaseVm(agentRunId: string, only?: 'vm' | 'read'): void {
+    void releaseAndConfirm(agentRunId, only);
+  }
+
+  /**
+   * Whether an agent of the project was not confirmed stopped (ADR-0043): one of this service's,
+   * or any turn the VM runtime knows of (the assistant's included: one registry per project).
+   */
+  function stopUnconfirmedIn(projectId: string): boolean {
+    for (const id of unconfirmed.values()) if (id === projectId) return true;
+    return deps.vmRuntime?.stopUnconfirmed(projectId) === true;
+  }
+
+  /**
+   * Asks again for each agent not confirmed stopped, unless a release of it is under way. The
+   * retry itself is the VM runtime's (`retryUnconfirmed`, ending in `sbx stop`); a release here
+   * only learns its answer and then lets the holds go.
+   */
+  function retryUnconfirmed(): void {
+    deps.vmRuntime?.retryUnconfirmed();
+    for (const agentRunId of [...unconfirmed.keys()]) {
+      if (releases.has(agentRunId)) continue;
+      if (vms.has(agentRunId) || readCheckouts.has(agentRunId)) releaseVm(agentRunId);
+      else unconfirmed.delete(agentRunId);
+    }
+  }
+
+  /** Whether the project's VM placement is no longer what the agent was prepared for. */
+  function vmPlacementChanged(projectId: string, preparedInVm: boolean): boolean {
+    return projectUsesVm(projectId) !== preparedInVm;
+  }
+
+  /** ADR-0043: the agent could not be placed in its VM, so it runs nowhere. */
+  function refuseVm(live: LiveRun, agentRunId: string, reason: string): void {
+    countDiagnostic('vm-unavailable');
+    refuseStart(live, agentRunId, 'vm-unavailable', 'vm-unavailable', reason);
+  }
+
+  /**
+   * ADR-0043: a VM agent has no OS sandbox. A helper or tester whose block runs Full auto (or its
+   * tightened form) still gets the permission mode of that setting (`applyVm`), with no host
+   * paths: the VM is the boundary. Never null: nothing is prepared that could fail.
+   */
+  function vmProtectionFor(live: LiveRun, agentRunId: string): AgentProtection | undefined {
+    const agent = live.state.agents.find((a) => a.id === agentRunId);
+    if (agent === undefined || !hasReviewableChange(agent.kind)) return undefined;
+    const launch = agentLaunchMode(live.state, agent);
+    if (!launch.sandbox) return undefined;
+    return { autoMode: launch.autoMode, paths: { tempDir: VM_TEMP_DIR, denyRead: [] } };
+  }
+
+  /**
+   * ADR-0043: the commit a read-only role of a VM project reads: the merge commit once the ticket
+   * branch is merged, else the branch's tip while it is open, else where the run's branch starts
+   * (`runBaseCommit`, also for a discarded branch).
+   */
+  async function readCommitOf(live: LiveRun): Promise<string | null> {
+    const recorded = store.loopRepos.ticketBranches.getByRun(live.state.run.id);
+    // A merged branch's work is in the base branch at the merge commit: reading the run's base
+    // commit instead would hide it from a follow-up question.
+    if (recorded?.state === 'merged') return recorded.mergedCommit ?? recorded.headCommit;
+    if (recorded?.state === 'open') return recorded.headCommit;
+    return runBaseCommit(live);
+  }
+
+  /**
+   * ADR-0043: a fresh read checkout of the project for one lead, planner, researcher or follow-up
+   * turn, inside the project's VM folder (the VM cannot see the owner's checkout). One per agent
+   * run, so a planner starting beside the running lead never refreshes the lead's folder. The
+   * answer carries the app's sentence when it could not be made, or when an earlier agent of the
+   * project is not confirmed stopped: the agent then does not start (`vm-unavailable`).
+   */
+  async function readCheckoutFor(
+    live: LiveRun,
+    project: { id: string; rootPath: string },
+    agentRunId: string,
+  ): Promise<{ cwd: string } | { reason: string }> {
+    const runId = live.state.run.id;
+    // The agent's earlier turn has released this folder before it is made again (the path is the
+    // agent's own and stays the same, so a resumed session finds its transcripts by working dir).
+    await settleRelease(agentRunId, 'read');
+    if (stopUnconfirmedIn(project.id)) {
+      retryUnconfirmed();
+      return { reason: STOP_UNCONFIRMED_REASON };
+    }
+    try {
+      const commit = await readCommitOf(live);
+      if (commit === null) {
+        countDiagnostic('read-checkout-unavailable');
+        logger.log('warn', 'read checkout has no commit', { runId, agentRunId });
+        return { reason: READ_CHECKOUT_REASON };
+      }
+      const checkout = await deps.workspaces.readCheckout({
+        projectId: project.id,
+        projectRoot: project.rootPath,
+        runId: agentRunId,
+        commit,
+      });
+      readCheckouts.set(agentRunId, {
+        projectId: project.id,
+        projectRoot: project.rootPath,
+        runId,
+      });
+      return { cwd: checkout.cwd };
+    } catch (error) {
+      countDiagnostic('read-checkout-unavailable');
+      logger.log('warn', 'read checkout failed', {
+        runId,
+        agentRunId,
+        code: error instanceof WorkspaceError ? error.code : errorFields(error).errorName,
+      });
+      return { reason: READ_CHECKOUT_REASON };
+    }
+  }
+
+  /** ADR-0043: the lead's, planner's and researcher's checkout could not be made. */
+  const READ_CHECKOUT_REASON = "The project's files could not be prepared in its VM folder.";
+
+  function removeSkillsPlugin(projectId: string, runId: string): void {
     track(
       // ADR-0026 §4: the lead's and planner's copies go with the run's other temporary files.
       rm(runAttachmentsDir(runId), { recursive: true, force: true })
         .then(() => skillsPlugins.remove(runId))
+        // ADR-0043: a VM project keeps them in its VM folder (a no-op for any other project).
+        .then(() => deps.workspaces.removeVmRunFolder(projectId, runId))
         .catch((error: unknown) => {
           logger.log('warn', 'skills plugin removal failed', { runId, ...errorFields(error) });
         }),
@@ -1879,7 +2759,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     const made: Promise<ReviewCheckout | null> =
       project === undefined
         ? Promise.resolve(null)
-        : reviewCheckouts.create(project.rootPath, runId, agentRunId, commit).then(
+        : reviewCheckouts.create(project.rootPath, runId, agentRunId, commit, projectId).then(
             (checkout) => {
               activeCheckouts.set(agentRunId, { projectId, checkout });
               logger.log('info', 'review checkout created', { runId, agentRunId });
@@ -1924,6 +2804,117 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     );
   }
 
+  /**
+   * ADR-0034 (CM-2): builds the map of the run's base commit in the background. A failure is a
+   * diagnostic count and a log line with a short code, never a run failure.
+   */
+  function startCodeMap(live: LiveRun): void {
+    const source = deps.codeMap;
+    if (source === undefined) return;
+    const runId = live.state.run.id;
+    live.codeMap = startRunCodeMap({
+      source,
+      projectId: live.state.run.projectId,
+      baseCommit: () => runBaseCommit(live),
+      waitMs: deps.codeMapWaitMs ?? CODE_MAP_WAIT_MS,
+      onFailure: (code) => {
+        countDiagnostic('code-map-unavailable');
+        logger.log('warn', 'run code map not built', { runId, code });
+      },
+    });
+  }
+
+  /**
+   * The commit the run's ticket branch starts at: the recorded one once it exists, else where it
+   * would start now (`checkTicketBranchPlan`), else the project's HEAD. Null when none resolves.
+   */
+  async function runBaseCommit(live: LiveRun): Promise<string | null> {
+    const recorded = store.loopRepos.ticketBranches.getByRun(live.state.run.id);
+    if (recorded !== undefined) return recorded.baseCommit;
+    const project = deps.repos.projects.getById(live.state.run.projectId);
+    if (project === undefined) return null;
+    const key = ticketKeyOf(live.state);
+    if (key !== null) {
+      try {
+        const plan = loop.planFor(live, key);
+        return (await deps.workspaces.checkTicketBranchPlan(project.rootPath, plan)).commit;
+      } catch {
+        // A plan the manager refuses now is refused again at plan approval; the map uses HEAD.
+      }
+    }
+    try {
+      const head = await deps.git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+        cwd: project.rootPath,
+      });
+      const commit = head.stdout.trim();
+      return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) ? commit : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The commit whose map the run's agents use: the one built at run start, else the record's. */
+  function runMapCommit(live: LiveRun): string | null {
+    return (
+      live.codeMap?.commit ??
+      store.loopRepos.ticketBranches.getByRun(live.state.run.id)?.baseCommit ??
+      null
+    );
+  }
+
+  /** The repository map for an agent's context, when the run's map is ready. Never throws. */
+  function repoMapFor(live: LiveRun): string | undefined {
+    const source = deps.codeMap;
+    if (source === undefined) return undefined;
+    try {
+      return repoMapText(source, live.state.run.projectId, runMapCommit(live), live);
+    } catch (error) {
+      countDiagnostic('code-map-unavailable');
+      logger.log('warn', 'repository map unavailable', {
+        runId: live.state.run.id,
+        ...errorFields(error),
+      });
+      return undefined;
+    }
+  }
+
+  /**
+   * ADR-0034 §4 (CM-3): the prompt with the helper's starting points, rendered from the map of
+   * the run's base commit (paths, names and counts; never file content). Without a ready map,
+   * only the notes and the paths. Never throws: a failure leaves the plain paths.
+   */
+  function withStartingPoints(
+    live: LiveRun,
+    prompt: string,
+    points: StartingPoints | undefined,
+  ): string {
+    if (points === undefined || isEmptyStartingPoints(points)) return prompt;
+    let map: ReturnType<RunCodeMapSource['mapAt']>;
+    const source = deps.codeMap;
+    const commit = runMapCommit(live);
+    if (source !== undefined && commit !== null) {
+      try {
+        map = source.mapAt(live.state.run.projectId, commit);
+      } catch (error) {
+        countDiagnostic('code-map-unavailable');
+        logger.log('warn', 'starting points map unavailable', {
+          runId: live.state.run.id,
+          ...errorFields(error),
+        });
+      }
+    }
+    const section = renderStartingPoints(points, map);
+    return section === '' ? prompt : `${prompt}\n\n${section}`;
+  }
+
+  /** ADR-0034 §4: the `code_map` answer, or a thrown refusal the adapter returns to the model. */
+  function codeMapReply(live: LiveRun, input: unknown): string {
+    const source = deps.codeMap;
+    const commit = runMapCommit(live);
+    if (source === undefined) return codeMapToolReply(NO_MAP_SOURCE, '', null, input);
+    return codeMapToolReply(source, live.state.run.projectId, commit, input);
+  }
+
   /** Read once per run, so every agent of the run gets the same context. Never rejects. */
   function setupFor(live: LiveRun): Promise<AgentSetup> {
     const read = hooks.agentSetup;
@@ -1964,42 +2955,304 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     }
   }
 
+  /** The agent's provider (`EngineAgent.provider`, fixed when it was created). */
+  function providerOf(live: LiveRun, agentRunId: string): ManagedProviderId {
+    return live.state.agents.find((a) => a.id === agentRunId)?.provider ?? 'claude-code';
+  }
+
+  /**
+   * ADR-0031 §2: the adapter of the agent's own provider, or undefined when the server has none.
+   * Never another provider's: the run would record one provider while a different one did the work.
+   */
+  function adapterOf(live: LiveRun, agentRunId: string): ManagedExecutionAdapter | undefined {
+    return deps.adapters.get(providerOf(live, agentRunId));
+  }
+
+  function roleOf(live: LiveRun, agentRunId: string): string {
+    return live.state.agents.find((a) => a.id === agentRunId)?.role ?? 'An agent';
+  }
+
+  /** An agent whose provider has no adapter in this server ends with `provider-unavailable`. */
+  function refuseNoAdapter(live: LiveRun, agentRunId: string): void {
+    const provider = providerOf(live, agentRunId);
+    mailbox.discardQueued(live, agentRunId);
+    countDiagnostic('provider-unavailable');
+    logger.log('warn', 'agent provider has no adapter', {
+      runId: live.state.run.id,
+      agentRunId,
+      provider,
+    });
+    endWithError(live, agentRunId, 'provider-unavailable');
+    appComment(
+      live,
+      `${roleOf(live, agentRunId)} did not start: ${MANAGED_PROVIDER_NAMES[provider]} is not set up on this server.`,
+    );
+  }
+
+  /**
+   * CX-4: the agent ends without running (`failure`), and the ticket says why in one line of app
+   * copy (the adapter's fixed availability sentence, or a capability refusal's line).
+   */
+  function refuseStart(
+    live: LiveRun,
+    agentRunId: string,
+    failure: ManagedFailureCode,
+    code: string,
+    line: string,
+  ): void {
+    // ADR-0043: an agent refused after its VM was prepared never leaves its hold behind.
+    releaseVm(agentRunId);
+    mailbox.discardQueued(live, agentRunId);
+    logger.log('warn', 'agent start failed', { runId: live.state.run.id, agentRunId, code });
+    endWithError(live, agentRunId, failure);
+    appComment(live, `${roleOf(live, agentRunId)} did not start: ${line}`);
+  }
+
+  /**
+   * CX-4: the cached availability of a provider when it may be used without asking the adapter:
+   * always for an adapter without `checkAvailable`; an `ok` for the server's lifetime; a failure
+   * for `AVAILABILITY_RECHECK_MS`. Undefined: ask (`checkAvailability`).
+   */
+  function cachedAvailability(adapter: ManagedExecutionAdapter): Availability | undefined {
+    if (adapter.checkAvailable === undefined) return { ok: true };
+    const cached = availability.get(adapter.provider);
+    if (cached === undefined) return undefined;
+    if (cached.result.ok) return cached.result;
+    const age = deps.now().getTime() - cached.checkedAt.getTime();
+    return age < AVAILABILITY_RECHECK_MS ? cached.result : undefined;
+  }
+
+  /** CX-4: the provider's availability, asking the adapter when the cache cannot answer. */
+  function checkAvailability(adapter: ManagedExecutionAdapter): Promise<Availability> {
+    const cached = cachedAvailability(adapter);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const provider = adapter.provider;
+    const running = availabilityChecks.get(provider);
+    if (running !== undefined) return running;
+    const check = (async (): Promise<Availability> => {
+      let result: Availability;
+      try {
+        result = (await adapter.checkAvailable?.()) ?? { ok: true };
+      } catch (error) {
+        logger.log('warn', 'managed provider check failed', { provider, ...errorFields(error) });
+        result = { ok: false, reason: AVAILABILITY_CHECK_FAILED };
+      }
+      availability.set(provider, { result, checkedAt: deps.now() });
+      // The provider id only: never the reason's text or anything about the account.
+      if (result.ok) logger.log('info', 'managed provider available', { provider });
+      else {
+        countDiagnostic('provider-unavailable');
+        logger.log('warn', 'managed provider unavailable', { provider });
+      }
+      return result;
+    })().finally(() => availabilityChecks.delete(provider));
+    availabilityChecks.set(provider, check);
+    return check;
+  }
+
+  /**
+   * Starts the agent once its provider is known to be available (CX-4): at once when the cache
+   * says so, else after the check, holding its messages meanwhile (`starting`). An unavailable
+   * provider ends the agent with `provider-unavailable` and the adapter's reason on the ticket.
+   */
   function launch(live: LiveRun, input: LaunchInput): void {
+    // ADR-0034 (CM-2): while the run's map is being built, a launch waits for it at most until
+    // the run's wait window ends (15 s after the run started); then it goes on without it.
+    const waiting = live.codeMap?.waiting ?? null;
+    if (waiting === null) {
+      launchAvailable(live, input);
+      return;
+    }
+    const { agentRunId } = input;
+    live.starting.add(agentRunId);
+    track(
+      waiting.then(() => {
+        live.starting.delete(agentRunId);
+        if (!stillStarting(live, agentRunId)) {
+          releaseVm(agentRunId);
+          return;
+        }
+        launchAvailable(live, input);
+      }),
+    );
+  }
+
+  function launchAvailable(live: LiveRun, input: LaunchInput): void {
+    const { agentRunId } = input;
+    const adapter = adapterOf(live, agentRunId);
+    if (adapter === undefined) {
+      refuseNoAdapter(live, agentRunId);
+      return;
+    }
+    const refuse = (reason: string) =>
+      refuseStart(live, agentRunId, 'provider-unavailable', 'provider-unavailable', reason);
+    const cached = cachedAvailability(adapter);
+    // CX-3b: an adapter that denies reads for every agent waits for the deny list once.
+    const waitsForDenyList = adapter.capabilities.denyRead && denyReadList === undefined;
+    if (cached !== undefined && (!cached.ok || !waitsForDenyList)) {
+      if (cached.ok) admit(live, input, adapter);
+      else refuse(cached.reason);
+      return;
+    }
+    live.starting.add(agentRunId);
+    track(
+      (async () => {
+        const result = cached ?? (await checkAvailability(adapter));
+        if (result.ok && adapter.capabilities.denyRead) await loadDenyReadList();
+        live.starting.delete(agentRunId);
+        if (!stillStarting(live, agentRunId)) {
+          releaseVm(agentRunId);
+          return;
+        }
+        if (result.ok) admit(live, input, adapter);
+        else refuse(result.reason);
+      })(),
+    );
+  }
+
+  /**
+   * CX-3b: the deny-read list every agent of a `denyRead` adapter gets (`spec.denyRead`), the same
+   * list Full auto uses (`fullAutoDenyRead`). Loaded once; a failure leaves it unset, so the agent
+   * is refused (`launchOn`) and the next start tries again.
+   */
+  let denyReadList: readonly string[] | undefined;
+  async function loadDenyReadList(): Promise<readonly string[] | undefined> {
+    if (denyReadList !== undefined) return denyReadList;
+    try {
+      denyReadList = await fullAutoPaths.denyRead();
+    } catch (error) {
+      countDiagnostic('deny-read-unavailable');
+      logger.log('warn', 'deny-read list failed', errorFields(error));
+    }
+    return denyReadList;
+  }
+
+  /**
+   * ADR-0043: where the agent started, kept for the owner's page (`AgentRunDto.runsIn`). Written
+   * on the managed `started` event, not when `adapter.start` returns a handle: a launch that
+   * fails before the agent starts (the gateway, the spawn) stays unrecorded. A failed
+   * write is counted and logged; the agent is not stopped for it.
+   */
+  function recordPlacement(agentRunId: string, runsIn: AgentRunsIn): void {
+    try {
+      store.repos.agentRuns.setRunsIn(agentRunId, runsIn);
+    } catch (error) {
+      countDiagnostic('runs-in-unrecorded');
+      logger.log('warn', 'agent placement not recorded', { agentRunId, ...errorFields(error) });
+    }
+  }
+
+  /**
+   * ADR-0044 §8 step 3 and §9: only a run's lead is a root that may wait for a slot, `starting`,
+   * behind older launches; every other agent of a run is a child and is admitted at once, so a
+   * running run is never held back by the cap. A stop, a cancelled run or a closing app ends a
+   * wait (`sessions.cancel`); a launch is never dropped otherwise. The VM and the folders were prepared before this, and stay held while it
+   * waits, so a waiting launch is also an agent in use of its VM.
+   */
+  function admit(live: LiveRun, input: LaunchInput, adapter: ManagedExecutionAdapter): void {
+    const { agentRunId } = input;
+    const ticket = sessions.acquire({
+      class: input.kind === 'lead' ? 'root' : 'child',
+      key: agentRunId,
+      group: live.state.run.id,
+    });
+    if (ticket.slot !== undefined) {
+      startInSlot(live, input, adapter, ticket.slot);
+      return;
+    }
+    countDiagnostic('session-slot-wait');
+    live.starting.add(agentRunId);
+    // Not `track`ed: a launch that waits for a slot is not work in flight (`idle` and `close` do
+    // not wait for it); a stop or `close` ends the wait.
+    ticket.granted
+      .then((slot) => {
+        live.starting.delete(agentRunId);
+        // Also when cancelled: its queued messages go and a pending cancellation may finish.
+        const starting = stillStarting(live, agentRunId);
+        if (slot === null || !starting) {
+          slot?.release();
+          releaseVm(agentRunId);
+          return;
+        }
+        startInSlot(live, input, adapter, slot);
+      })
+      .catch((error: unknown) => {
+        logger.log('error', 'agent start failed', { agentRunId, ...errorFields(error) });
+      });
+  }
+
+  function startInSlot(
+    live: LiveRun,
+    input: LaunchInput,
+    adapter: ManagedExecutionAdapter,
+    slot: SessionSlot,
+  ): void {
+    // A launch that does not reach `adapter.start` ends here; a started one holds its slot until
+    // its stream ends (`pump`).
+    if (!launchOn(live, input, adapter, slot)) endSession(slot, input.agentRunId);
+  }
+
+  /**
+   * The session is over (or never started): its slot frees once its stop is confirmed (ADR-0043),
+   * never earlier, so a VM agent that may still run keeps counting. Call after `releaseVm`, which
+   * records the release this waits for.
+   */
+  function endSession(slot: SessionSlot, agentRunId: string): void {
+    const gone = releases.get(agentRunId);
+    if (gone === undefined) {
+      slot.release();
+      return;
+    }
+    void gone.then((stopped) => {
+      if (stopped || !unconfirmed.has(agentRunId)) {
+        slot.release();
+        return;
+      }
+      const held = slotsAwaitingStop.get(agentRunId) ?? [];
+      held.push(slot);
+      slotsAwaitingStop.set(agentRunId, held);
+    });
+  }
+
+  function launchOn(
+    live: LiveRun,
+    input: LaunchInput,
+    adapter: ManagedExecutionAdapter,
+    slot: SessionSlot,
+  ): boolean {
     const runId = live.state.run.id;
     const { agentRunId, kind, setup } = input;
     const canStartHelpers = input.canStartHelpers === true;
-    const adapter = deps.adapter;
-    if (adapter === undefined) {
-      endWithError(live, agentRunId);
-      return;
-    }
+    const provider = adapter.provider;
     const spec: ManagedAgentSpec = {
       agentRunId,
       kind,
       cwd: input.cwd,
-      prompt: input.prompt,
-      // ADR-0019 §6: the stage's model, else the agent file's, else the project's (Phase 4).
+      prompt: withStartingPoints(live, input.prompt, input.startingPoints),
+      // ADR-0019 §6: the stage's model, else the agent file's, else the project's (Phase 4); an
+      // inherited model of another provider is skipped (ADR-0031).
       model: resolveAgentModel({
         stage: input.model,
         agentFile: input.agentFile?.model,
         project: setup.model,
+        provider,
       }),
     };
     if (setup.context.trim() !== '') spec.context = setup.context;
+    const repoMap = repoMapFor(live);
+    if (repoMap !== undefined) spec.repoMap = repoMap;
     // ADR-0028 §1: only when the node sets one (absent: the model's default).
     if (input.effort !== undefined) spec.effort = input.effort;
     // ADR-0024 §1: named when it starts, from app data only (ticket key and block label).
     const title = sessionTitle(live, agentRunId);
     if (title !== undefined) spec.title = title;
-    // ADR-0026 §3: a ticket run's helpers and tester report their work (`report_work`).
-    const notes = (kind === 'worker' || kind === 'tester') && live.state.run.ticketId !== null;
-    if (kind === 'lead' || kind === 'planner' || kind === 'reviewer' || canStartHelpers || notes) {
-      // A refusal rejects the promise; the adapter returns it to the model as a tool error. The
-      // engine scopes each caller's calls (`leadToolCall`, `controlToolsFor`): a parent helper's
-      // to its own children, the planner's to submit_plan, the reviewer's to post_review, a
-      // helper's or tester's to report_work.
-      spec.leadTools = (name, input) => leadTool(live, agentRunId, name, input);
-    }
+    // Every role has control tools: since ADR-0033 §3 every helper, the tester and every reviewer
+    // can `ask_lead`, besides a ticket run's `report_work` (ADR-0026 §3). A refusal rejects the
+    // promise; the adapter returns it to the model as a tool error. The engine scopes each caller's
+    // calls (`leadToolCall`, `controlToolsFor`): a parent helper's to its own children, the
+    // planner's to submit_plan, the reviewer's to post_review (and ask_lead), a helper's or
+    // tester's to report_work and ask_lead (report_work only in a ticket run).
+    spec.leadTools = (name, input) => leadTool(live, agentRunId, name, input);
     // A rework turn never starts helpers (ADR-0021 §3).
     if (kind === 'worker' && canStartHelpers && input.rework === undefined) {
       spec.canStartHelpers = true;
@@ -2007,6 +3260,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     if (input.rework !== undefined) spec.rework = { ...input.rework };
     if (input.reviewScope !== undefined) spec.reviewScope = input.reviewScope;
     if (input.readOnlyDirs !== undefined) spec.readOnlyDirs = input.readOnlyDirs;
+    // ADR-0043: the VM, for every role; the capability check below refuses a provider without it.
+    if (input.vm !== undefined) spec.vm = input.vm;
     if (input.plugin !== undefined) spec.skillPlugin = input.plugin;
     if (input.agentFile !== undefined) spec.profile = input.agentFile.profile;
     // ADR-0022, ADR-0023 §5: only helpers and the tester are protected; the adapter ignores it
@@ -2024,6 +3279,53 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (protection.autoMode) spec.fullAuto = paths;
       else spec.sandbox = paths;
     }
+    // CX-3: the approval mode the gate decides by (`agentModeOf`, already tightened), for an
+    // adapter whose provider enforces it itself (Codex).
+    if (hasReviewableChange(kind)) {
+      const mode = agentModeOf(live, agentRunId);
+      if (mode !== undefined) spec.approvalMode = mode;
+    }
+    // CX-3b: a provider that can deny reads denies the Full auto list to every agent, whatever
+    // its role or mode. Without the list the agent does not start (ADR-0022 fail closed).
+    if (adapter.capabilities.denyRead) {
+      if (denyReadList === undefined) {
+        countDiagnostic('capability-refused-deny-read');
+        refuseStart(
+          live,
+          agentRunId,
+          'sandbox-unavailable',
+          'deny-read',
+          DENY_READ_UNAVAILABLE_LINE,
+        );
+        return false;
+      }
+      spec.denyRead = [...denyReadList];
+    }
+    // ADR-0031 §5: refuse what the provider cannot hold; strip only what merely helps.
+    const refusal: CapabilityRefusal | null = capabilityRefusal(
+      spec,
+      adapter.capabilities,
+      provider,
+    );
+    if (refusal !== null) {
+      countDiagnostic(`capability-refused-${refusal.code}`);
+      refuseStart(live, agentRunId, refusal.failure, refusal.code, refusal.line);
+      return false;
+    }
+    if (dropsSkills(spec, adapter.capabilities)) {
+      delete spec.skillPlugin;
+      countDiagnostic('skills-not-loaded');
+      logger.log('info', 'project skills not loaded', { runId, agentRunId, provider });
+      // Once per agent run: a rework turn of the same helper says nothing new.
+      if (input.rework === undefined)
+        appComment(live, skillsIgnoredLine(roleOf(live, agentRunId), provider));
+    }
+    // ADR-0043: where the agent runs was decided before several awaits. A VM created (or removed)
+    // meanwhile must not leave it on the host: it is refused instead.
+    if (vmPlacementChanged(live.state.run.projectId, input.vm !== undefined)) {
+      refuseVm(live, agentRunId, VM_CHANGED_REASON);
+      return false;
+    }
     let handle: ManagedAgentHandle;
     try {
       handle = adapter.start(spec, {
@@ -2031,26 +3333,89 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       });
     } catch (error) {
       logger.log('warn', 'agent start failed', { runId, agentRunId, ...errorFields(error) });
+      releaseVm(agentRunId);
       endWithError(live, agentRunId);
-      return;
+      return false;
     }
     live.handles.set(agentRunId, handle);
     logger.log('info', 'agent started', { runId, agentRunId, kind });
-    const queued = live.pendingSends.get(agentRunId);
-    live.pendingSends.delete(agentRunId);
-    for (const text of queued ?? []) sendTo(live, agentRunId, text);
-    const pumping = pump(live, agentRunId, handle).catch((error: unknown) => {
+    mailbox.started(live, agentRunId);
+    const usage = { provider, cwd: spec.cwd, model: spec.model, inVm: spec.vm !== undefined };
+    const pumping = pump(live, agentRunId, handle, usage, slot).catch((error: unknown) => {
       logger.log('error', 'agent pump failed', errorFields(error));
     });
     pumps.add(pumping);
     void pumping.finally(() => pumps.delete(pumping));
+    return true;
   }
 
-  async function pump(live: LiveRun, agentRunId: string, handle: ManagedAgentHandle) {
+  /**
+   * ADR-0032 §5: for a provider whose usage ACP does not read from files (Codex), records the
+   * agent's session (on `started`) and each `usage` event through the ingestion pipeline. Never
+   * throws: a failed write is counted and logged, and the run goes on (its budget still counts
+   * the usage).
+   */
+  function usageRecorder(runId: string, source: UsageSource): (event: ManagedAgentEvent) => void {
+    const ingest = deps.ingestManaged;
+    if (ingest === undefined || (!SELF_RECORDED_USAGE.has(source.provider) && !source.inVm)) {
+      return () => undefined;
+    }
+    let sessionId: string | null = null;
+    let model = source.model;
+    return (event) => {
+      if (event.type !== 'started' && event.type !== 'usage') return;
+      const observedAt = deps.now().toISOString();
+      let events: NormalizedEvent[];
+      if (event.type === 'started') {
+        sessionId = event.providerSessionId;
+        model = event.model ?? model;
+        events = managedSessionEvents({
+          provider: source.provider,
+          providerSessionId: sessionId,
+          observedAt,
+          cwd: source.cwd,
+          model,
+        });
+      } else {
+        if (sessionId === null) {
+          countDiagnostic('managed-usage-without-session');
+          return;
+        }
+        events = [
+          managedUsageEvent({
+            provider: source.provider,
+            providerSessionId: sessionId,
+            observedAt,
+            messageId: event.messageId,
+            model,
+            tokens: event.tokens,
+          }),
+        ];
+      }
+      try {
+        ingest(events);
+      } catch (error) {
+        countDiagnostic('managed-usage-not-recorded');
+        logger.log('error', 'managed usage not recorded', { runId, ...errorFields(error) });
+      }
+    };
+  }
+
+  async function pump(
+    live: LiveRun,
+    agentRunId: string,
+    handle: ManagedAgentHandle,
+    usage: UsageSource,
+    slot: SessionSlot,
+  ) {
     const runId = live.state.run.id;
+    const record = usageRecorder(runId, usage);
     try {
       for await (const event of handle.events) {
         if (closed) break;
+        // ADR-0043: the agent has really started (a returned handle may still fail before this).
+        if (event.type === 'started') recordPlacement(agentRunId, usage.inVm ? 'vm' : 'host');
+        record(event);
         const result = apply(live, (s, c) => agentEvent(s, agentRunId, event, c));
         if (!result.ok) {
           logger.log('warn', 'agent event refused', {
@@ -2065,7 +3430,14 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       logger.log('warn', 'agent stream failed', { runId, agentRunId, ...errorFields(error) });
     }
     // A rework turn's new process may already hold the slot; only drop this one.
-    if (live.handles.get(agentRunId) === handle) live.handles.delete(agentRunId);
+    if (live.handles.get(agentRunId) === handle) {
+      live.handles.delete(agentRunId);
+      // ADR-0043: the turn is over; its VM process group and read checkout go. A rework turn
+      // prepares its own again.
+      releaseVm(agentRunId);
+    }
+    // ADR-0044 §8 step 3: this turn's slot, whichever turn holds the handle now.
+    endSession(slot, agentRunId);
     if (closed) return;
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     // ADR-0021: AWAITING_REVIEW is live but has no process: its turn already ended.
@@ -2093,35 +3465,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     });
   }
 
-  function sendTo(live: LiveRun, agentRunId: string, text: string): void {
-    if (live.starting.has(agentRunId)) {
-      const queue = live.pendingSends.get(agentRunId) ?? [];
-      queue.push(text);
-      live.pendingSends.set(agentRunId, queue);
-      return;
-    }
-    const handle = live.handles.get(agentRunId);
-    const runId = live.state.run.id;
-    if (handle === undefined) {
-      logger.log('warn', 'agent message not delivered', { runId, agentRunId, code: 'no-process' });
-      return;
-    }
-    track(
-      handle.send(text).catch((error: unknown) => {
-        logger.log('warn', 'agent message not delivered', {
-          runId,
-          agentRunId,
-          ...errorFields(error),
-        });
-      }),
-    );
-  }
-
   /** The approval bridge (ADR-0013 §4): engine → approval row → SSE → owner decision → resolve. */
   function askOwner(
     live: LiveRun,
     agentRunId: string,
-    kind: AgentRoleKind,
+    kind: RunAgentKind,
     request: PermissionRequest,
   ): Promise<PermissionDecision> {
     const runId = live.state.run.id;
@@ -2132,12 +3480,18 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return Promise.resolve({ allow: false, message: LEAD_READ_ONLY_MESSAGE });
     }
     if (isReadOnlyRole(kind)) {
-      // ADR-0019: the planner and the reviewer only read; their tool uses are denied the same way.
+      // ADR-0019: the planner, the reviewer and the researcher (ADR-0037 §3) only read; their
+      // tool uses are denied the same way.
       countDiagnostic('read-only-tool-denied');
       logger.log('info', 'read-only agent tool use denied', { runId, agentRunId, kind });
       return Promise.resolve({
         allow: false,
-        message: kind === 'planner' ? PLANNER_READ_ONLY_MESSAGE : REVIEWER_READ_ONLY_MESSAGE,
+        message:
+          kind === 'planner'
+            ? PLANNER_READ_ONLY_MESSAGE
+            : kind === 'researcher'
+              ? RESEARCHER_READ_ONLY_MESSAGE
+              : REVIEWER_READ_ONLY_MESSAGE,
       });
     }
     const target = allowlistTarget(request.toolName, toolInputOf(request));
@@ -2167,7 +3521,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   async function fullAutoGate(
     live: LiveRun,
     agentRunId: string,
-    kind: AgentRoleKind,
+    kind: RunAgentKind,
     request: PermissionRequest,
     target: AllowlistTarget | null,
     readAllowlist: ControlWorkspaceHooks['allowlist'],
@@ -2196,7 +3550,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   async function checkAllowlist(
     live: LiveRun,
     agentRunId: string,
-    agentKind: AgentRoleKind,
+    agentKind: RunAgentKind,
     target: AllowlistTarget,
     readAllowlist: NonNullable<ControlWorkspaceHooks['allowlist']>,
   ): Promise<AllowlistVerdict | undefined> {
@@ -2273,6 +3627,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
    * Lead tool calls: the engine validates (ADR-0013); a refusal is returned to the model as an
    * error. ADR-0021: `view_change` gets the change's diff appended (at most 32 KiB in all, sent
    * and never stored); `merge_change` answers once the server's merge is done or blocked.
+   * ADR-0033: `message_agent` and `ask_lead` answer with the message's delivery state;
+   * `get_review_findings` gets the change's stored findings appended (refused when none are).
    */
   async function leadTool(
     live: LiveRun,
@@ -2281,11 +3637,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     input: unknown,
   ): Promise<string> {
     const runId = live.state.run.id;
-    const result = apply(live, (s, c) =>
-      leadToolCall(
-        s,
-        { callerAgentRunId: agentRunId, name, input, registeredProjectIds: projectIds() },
-        c,
+    const [result, sends] = mailbox.capture(() =>
+      apply(live, (s, c) =>
+        leadToolCall(
+          s,
+          { callerAgentRunId: agentRunId, name, input, registeredProjectIds: projectIds() },
+          c,
+        ),
       ),
     );
     if (!result.ok) {
@@ -2293,6 +3651,30 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       throw new Error(result.refusal.message);
     }
     logger.log('info', 'lead tool called', { runId, tool: name });
+    if (name === 'code_map') return codeMapReply(live, input);
+    if (gitTools.handles(name)) {
+      // ADR-0043: the engine checked the role and the input; the broker answers from the caller's
+      // own view, and only for an agent that holds its project's VM. Nothing it read is logged.
+      const hold = vms.get(agentRunId);
+      try {
+        return await gitTools.reply(
+          runId,
+          agentRunId,
+          hold === undefined
+            ? undefined
+            : {
+                runId: hold.runId,
+                projectId: hold.projectId,
+                generation: deps.vmRuntime?.generationOf(hold.vm),
+              },
+          name,
+          input,
+        );
+      } catch (error) {
+        logger.log('info', 'lead tool refused', { runId, tool: name, code: 'git-broker' });
+        throw error;
+      }
+    }
     if (name === 'view_change') {
       const target = LeadToolInputs.view_change.safeParse(input);
       if (!target.success) return result.value;
@@ -2305,7 +3687,50 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (merging === undefined) return result.value;
       return (await merging).reply;
     }
+    if (name === 'message_agent' || name === 'ask_lead') {
+      const sent = sends.find((r) => r.entry?.from === agentRunId);
+      if (sent === undefined) return result.value;
+      return `${result.value.replace(/\.$/, '')}: ${deliveryLine(sent)}`;
+    }
+    if (name === 'get_review_findings') {
+      const target = LeadToolInputs.get_review_findings.safeParse(input);
+      const findings = target.success ? storedFindings(live, target.data.agentId) : null;
+      if (findings === null) {
+        logger.log('info', 'lead tool refused', { runId, tool: name, code: 'no-findings' });
+        throw new Error(
+          'No review findings are stored for that change yet (no review agent has reviewed it). Use view_change to see the change.',
+        );
+      }
+      return `${result.value}\n${findings}`;
+    }
     return result.value;
+  }
+
+  /**
+   * ADR-0033 §5: the latest review agent findings stored for a change (its round's row and the
+   * findings comment, ADR-0021 §6), for the lead; null when none are stored. Sent, never logged.
+   */
+  function storedFindings(live: LiveRun, agentRunId: string): string | null {
+    const rows = store.loopRepos.changeReviews
+      .listForAgentRun(agentRunId)
+      .filter(
+        (r) => r.runId === live.state.run.id && r.reviewer === 'agent' && r.commentId !== null,
+      );
+    const latest = rows
+      .map((r, i) => ({ r, i }))
+      .sort((x, y) => x.r.round - y.r.round || x.i - y.i)
+      .at(-1)?.r;
+    if (latest === undefined || latest.commentId === null) return null;
+    const comment = store.workspaceRepos.comments.getById(latest.commentId);
+    if (comment === undefined) return null;
+    const reviewer =
+      latest.reviewerAgentRunId === null
+        ? 'a review agent'
+        : `${roleOf(live, latest.reviewerAgentRunId)} (agentId ${latest.reviewerAgentRunId})`;
+    return [
+      `Review round ${latest.round}, by ${reviewer}. Verdict: ${latest.verdict ?? 'none'}.`,
+      `Findings:\n${comment.body}`,
+    ].join('\n');
   }
 
   async function workspaceFor(live: LiveRun, row: WorkspaceRow): Promise<Workspace> {
@@ -2326,6 +3751,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       messages: store.repos.messages.list(runId, { limit: MAX_PAGE_SIZE }),
       ...(followUp !== undefined && { followUp }),
     });
+    // ADR-0033 §7: metadata only, the latest entries; absent while the run has none.
+    if (live.mail.outbox.length > 0) dto.outbox = mailbox.outbox(live);
     // ADR-0021: absent for runs before it, so their detail is unchanged.
     const policy = live.state.approvalPolicy;
     if (policy !== undefined) dto.approvalMode = policy.mode;
@@ -2359,10 +3786,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   function agentDto(live: LiveRun, agentRunId: string): AgentRunDto {
     const agent = live.state.agents.find((a) => a.id === agentRunId);
     if (agent === undefined) throw notFound(`Agent ${agentRunId} not found`);
+    const stored = store.repos.agentRuns.getById(agentRunId);
     return toAgentDto(
       agent,
-      store.repos.agentRuns.getById(agentRunId)?.sessionId ?? null,
+      stored?.sessionId ?? null,
       store.repos.workspaces.getByAgentRun(agentRunId),
+      stored?.runsIn ?? null,
     );
   }
 
@@ -2507,6 +3936,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
   function sweep(): void {
     if (closed) return;
+    // ADR-0043: an agent not confirmed stopped is asked again, whatever run it belonged to.
+    retryUnconfirmed();
     const now = deps.now();
     for (const live of runs.values()) {
       const runId = live.state.run.id;
@@ -2527,8 +3958,28 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
           now.getTime() - live.cancellingSince >= cancelGraceMs
         ) {
           // The grace period is over: drop what is still running and finish the cancellation.
-          for (const handle of live.handles.values()) handle.abort();
-          live.handles.clear();
+          for (const [agentRunId, handle] of [...live.handles]) {
+            handle.abort();
+            // ADR-0043: an agent in a VM is gone only when its stop is confirmed (its client
+            // exited or the VM stopped). Until then its handle stays and the run keeps
+            // cancelling; the next sweep tries again.
+            // A release already under way (this sweep's retry of an unconfirmed stop, say) is the
+            // one waited for; its answer ends the handle.
+            const pending =
+              releases.get(agentRunId) ??
+              (vms.has(agentRunId) ? releaseAndConfirm(agentRunId) : undefined);
+            if (pending !== undefined) {
+              void pending.then((stopped) => {
+                if (!stopped || live.handles.get(agentRunId) !== handle) return;
+                live.handles.delete(agentRunId);
+                maybeCompleteCancellation(live);
+              });
+              continue;
+            }
+            // The pump's own release is skipped once its handle is gone.
+            releaseVm(agentRunId);
+            live.handles.delete(agentRunId);
+          }
           live.starting.clear();
           logger.log('warn', 'run cancellation forced', { runId });
           maybeCompleteCancellation(live);
@@ -2562,26 +4013,104 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     if (live.state.run.status === 'REVIEW') resolveEmptyReviews(live);
   }
 
+  const runExists = (runId: string) => store.repos.runs.getById(runId) !== undefined;
+
+  /**
+   * ADR-0043: the recovery below discards an interrupted resolver's worktree. In a VM project whose
+   * VM was not confirmed stopped at start-up (`vmSweep.sweepable`), an agent from before the crash
+   * may still run in that folder, so nothing in it is removed. The worktree's record ends here, so
+   * the folder is an orphan that the next start removes once the VM has stopped; the operation
+   * itself still ends as interrupted.
+   */
+  function holdUnsweptResolverWorktrees(): void {
+    const sweep = deps.vmSweep;
+    if (sweep === undefined) return;
+    for (const op of store.loopRepos.conflictResolutions.listActive()) {
+      if (op.resolverAgentRunId === null) continue;
+      try {
+        if (!projectUsesVm(op.projectId) || sweep.sweepable(op.projectId)) continue;
+        const row = store.repos.workspaces.getByAgentRun(op.resolverAgentRunId);
+        if (row === undefined || row.state !== 'active') continue;
+        store.repos.workspaces.markRemoved(row.id);
+        countDiagnostic('vm-folder-not-swept');
+        logger.log('warn', 'project vm not stopped; resolver worktree left for the next start', {
+          projectId: op.projectId,
+          runId: op.runId,
+          agentRunId: op.resolverAgentRunId,
+        });
+      } catch (error) {
+        logger.log('warn', 'resolver worktree hold failed', {
+          operationId: op.id,
+          ...errorFields(error),
+        });
+      }
+    }
+  }
+
   return {
     enabled: deps.enabled,
     csrfToken,
     attachmentFiles,
 
+    activeRuns(projectId) {
+      const active = new Map<string, RunStatus>();
+      for (const run of store.repos.runs.listByStatus(NON_TERMINAL)) {
+        if (run.projectId === projectId) active.set(run.id, run.status);
+      }
+      for (const live of runs.values()) {
+        const run = live.state.run;
+        if (run.projectId !== projectId) continue;
+        const working =
+          NON_TERMINAL.includes(run.status) ||
+          live.handles.size > 0 ||
+          live.starting.size > 0 ||
+          live.followUp !== undefined ||
+          live.merges.size > 0;
+        if (working) active.set(run.id, run.status);
+      }
+      for (const op of store.loopRepos.conflictResolutions.listActive()) {
+        if (op.projectId !== projectId || active.has(op.runId)) continue;
+        const status =
+          runs.get(op.runId)?.state.run.status ?? store.repos.runs.getById(op.runId)?.status;
+        if (status !== undefined) active.set(op.runId, status);
+      }
+      return [...active].map(([runId, status]) => ({ runId, status }));
+    },
+
+    forgetRuns(runIds) {
+      for (const runId of runIds) runs.delete(runId);
+    },
+
     async start() {
+      // ADR-0043: a VM's agents can outlive a crash of the app; each project VM is stopped before
+      // anything in its folder is removed, and a folder whose VM did not stop is left alone.
+      try {
+        await deps.vmSweep?.prepare();
+      } catch (error) {
+        logger.log('warn', 'project vms not stopped before cleanup', errorFields(error));
+      }
       // No agent survives a restart: reviewers' checkouts and skills plugins are temporary
       // (ADR-0019). Removed even with managed agents off, since nothing can use them.
       try {
-        const checkouts = await reviewCheckouts.cleanupOrphans();
+        // ADR-0036: a folder of a run whose row is gone (a removed project) is deleted with the
+        // file system only: no git command on the owner's repository, no branch deleted.
+        const checkouts = await reviewCheckouts.cleanupOrphans(runExists);
         const plugins = await skillsPlugins.cleanupAll();
         // ADR-0022: Full auto's per-run sandbox temp folders.
         const sandboxTemp = await fullAutoPaths.cleanupAll();
         // ADR-0021: temporary checkouts of ticket branch tips (checks, update from base).
-        const tipCheckouts = await deps.workspaces.cleanupCheckouts();
+        const tipCheckouts = await deps.workspaces.cleanupCheckouts(runExists);
+        // ADR-0043: a VM project's read checkouts and run folders (attachment copies, skills
+        // plugins) in its VM folder; no agent survives a restart, so none is needed.
+        const readCheckoutsRemoved = await deps.workspaces.cleanupReadCheckouts();
+        const vmRunFolders = await deps.workspaces.cleanupVmRunFolders();
         logger.log('info', 'temporary agent folders cleaned', {
           checkouts,
           plugins,
           tipCheckouts,
           sandboxTemp,
+          readCheckouts: readCheckoutsRemoved,
+          vmRunFolders,
         });
       } catch (error) {
         logger.log('warn', 'temporary agent folder cleanup failed', errorFields(error));
@@ -2589,13 +4118,14 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       if (!deps.enabled) return;
       // ADR-0030: interrupted conflict resolutions end (never relaunched or republished), and
       // their resolvers' half-done worktrees are discarded before the orphan cleanup.
+      holdUnsweptResolverWorktrees();
       await resolution.recover((runId) => runs.get(runId));
       // Worktrees the database still references stay, NEEDS_REVIEW ones included.
       const keep = store.repos.workspaces
         .listActive()
         .map((w) => ({ runId: w.runId, agentId: w.agentRunId }));
       try {
-        const result = await deps.workspaces.cleanupOrphans(keep);
+        const result = await deps.workspaces.cleanupOrphans(keep, runExists);
         logger.log('info', 'orphan worktrees cleaned', {
           removed: result.removed.length,
           kept: result.kept,
@@ -2612,6 +4142,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
     async close() {
       closed = true;
+      // A launch still waiting for a slot starts nothing (the next start recovers its agent). The
+      // scheduler may be shared with the assistant, so only this service's waits end.
+      for (const runId of runs.keys()) sessions.cancelGroup(runId);
       if (sweepTimer !== undefined) clearInterval(sweepTimer);
       for (const resolve of permissions.values()) {
         resolve({ allow: false, message: 'The control plane is shutting down.' });
@@ -2620,6 +4153,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       for (const live of runs.values()) {
         for (const handle of live.handles.values()) handle.abort();
         live.followUp?.abort();
+      }
+      // ADR-0043: no agent process outlives the app inside a VM (an agent that ignores abort
+      // included); a start after this one is released by the start itself.
+      for (const agentRunId of new Set([...vms.keys(), ...readCheckouts.keys()])) {
+        releaseVm(agentRunId);
       }
       // An agent stream that ignores abort must not hold up shutdown past the grace period;
       // nothing it emits is recorded any more (`closed`).
@@ -2867,6 +4405,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
             ticketId: input.ticketId,
             leadPrompt: input.leadPrompt,
             ...(input.plannerPrompt !== undefined && { plannerPrompt: input.plannerPrompt }),
+            ...(input.researcherPrompt !== undefined && {
+              researcherPrompt: input.researcherPrompt,
+            }),
           },
           ...(input.workflow !== undefined && { workflow: input.workflow }),
           ...(input.reviewLoop !== undefined && { reviewLoop: input.reviewLoop }),
@@ -2882,6 +4423,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       commit(null, result.state, result.effects, inTransaction && (() => inTransaction(runId)));
       const live = newLive(result.state);
       runs.set(runId, live);
+      startCodeMap(live);
       notify('runs-changed', live);
       perform(live, result.effects);
       afterCommit(null, live.state);
@@ -2906,7 +4448,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
     runWorkflowGraph(runId) {
       const state = get(runId).state;
-      return { runId, graph: runGraphOf(state), ...deriveRunWorkflowGraph(state) };
+      return { runId, graph: runGraphV3Of(state), ...deriveRunWorkflowGraph(state) };
     },
 
     ticketBranch(runId) {
@@ -2986,6 +4528,17 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return plan;
     },
 
+    decidePlanOption(runId, decision, input) {
+      const live = get(runId);
+      const option = applyOrThrow(live, (s, c) => decidePlanOption(s, decision, c, input));
+      logger.log('info', 'plan option decided by owner', {
+        runId,
+        planOptionId: option?.id ?? null,
+        decision,
+      });
+      return option;
+    },
+
     peek(runId) {
       return runs.get(runId)?.state;
     },
@@ -3004,7 +4557,27 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       for (const { projectId, checkout } of activeCheckouts.values()) {
         roots.push({ projectId, rootPath: checkout.path });
       }
+      // ADR-0043: the lead, planner, researcher, follow-up and assistant of a VM project read a
+      // checkout in `<vm folder>/read`; their sessions are the project's too.
+      if (deps.projectRootOf !== undefined) {
+        for (const project of deps.repos.projects.list()) {
+          const folder = deps.projectRootOf(project.id);
+          if (folder !== undefined)
+            roots.push({ projectId: project.id, rootPath: join(folder, 'read') });
+        }
+      }
       return roots;
+    },
+
+    vmInUse(projectId) {
+      for (const hold of vms.values()) if (hold.projectId === projectId) return true;
+      for (const live of runs.values()) {
+        if (live.state.run.projectId !== projectId) continue;
+        if (live.handles.size > 0 || live.starting.size > 0 || live.followUp !== undefined) {
+          return true;
+        }
+      }
+      return false;
     },
 
     isManagedPath(cwd) {
@@ -3025,5 +4598,34 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     },
 
     counters: () => ({ ...counters, diagnostics: { ...counters.diagnostics } }),
+
+    checkProvider(provider) {
+      const adapter = deps.adapters.get(provider);
+      if (adapter === undefined) {
+        return Promise.resolve({
+          ok: false,
+          reason: 'This provider is not set up on this server.',
+        });
+      }
+      return checkAvailability(adapter);
+    },
+
+    providerAvailability() {
+      return [...deps.adapters.values()].map((adapter) => {
+        if (adapter.checkAvailable === undefined) {
+          return { provider: adapter.provider, available: true, reason: null, checkedAt: null };
+        }
+        const cached = availability.get(adapter.provider);
+        if (cached === undefined) {
+          return { provider: adapter.provider, available: null, reason: null, checkedAt: null };
+        }
+        return {
+          provider: adapter.provider,
+          available: cached.result.ok,
+          reason: cached.result.ok ? null : cached.result.reason.slice(0, 300),
+          checkedAt: cached.checkedAt.toISOString(),
+        };
+      });
+    },
   };
 }

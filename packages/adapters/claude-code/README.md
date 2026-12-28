@@ -38,7 +38,7 @@ Code settings, and it copies no conversation content into events (ADR-0009).
 
 ## Managed mode (`src/managed/`)
 
-`createManagedClaudeCode({ query?, env? })` implements core's `ManagedExecutionAdapter` with one SDK
+`createManagedClaudeCode({ query?, env?, vmSpawner? })` implements core's `ManagedExecutionAdapter` with one SDK
 `query()` per agent and streaming input. It is the only code in the repo that imports
 `@anthropic-ai/claude-agent-sdk` (ADR-0012). `start(spec, callbacks)` returns a handle whose
 `events` yield `started`, `activity`, `usage`, `lead-text` and exactly one `finished`; `send`,
@@ -48,6 +48,14 @@ Code settings, and it copies no conversation content into events (ADR-0009).
   `settingSources: []` (no settings files, so no repository rules or hooks and no CLAUDE.md),
   `strictMcpConfig: true`, an explicit built-in tool set per role, Claude Code's own system prompt
   with the project context and the stage agent file appended, and the block's model and effort.
+- **Project VM** (`vm.ts`, ADR-0043, proposed): an agent whose spec has `vm` (`AgentVmSpec`, any
+  role, follow-ups and rework turns included) starts its CLI through the `vmSpawner` the server
+  passes (`spawnClaudeCodeProcess`), with `CLAUDE_CONFIG_DIR` set to the agent's own folder.
+  The OS sandbox is not used there (the VM is the boundary); `permissionMode` stays `default`, or
+  `auto` for Full auto, never `bypassPermissions`; the role tools, git deny rules, git-guard hooks
+  and `canUseTool` are the host's. Without a spawner the agent ends `vm-unavailable` and `query` is
+  never called. The capability is `projectVm: true`. The observation side never reads the VM
+  agents' config folders (ADR-0043 §6): the server records their usage from this stream.
 - **Permission bridge** (`permissions.ts`): `canUseTool` lets read-only tools inside the agent's
   folder and the agent's own control-plane tools run; everything else goes to the owner through
   `callbacks.requestPermission` with a redacted, content-free summary (`summary.ts`). Planners and
@@ -55,7 +63,8 @@ Code settings, and it copies no conversation content into events (ADR-0009).
 - **Control-plane tools** (`lead-tools.ts`): one in-process MCP server (`mcp__acp__*`) carrying
   the role's tools: the lead's set, the planner's `submit_plan`, a final reviewer's `post_review`,
   a change reviewer's `submit_review`, and `report_work` for helpers and the tester (plus child
-  management for a helper allowed to start helpers). The engine checks every call again.
+  management for a helper allowed to start helpers); `ask_lead` for helpers, the tester and both
+  reviewers (ADR-0033). The engine checks every call again.
 - **Branch guard** (`branch-guard.ts`): for helpers and the tester, in every approval mode, a
   PreToolUse hook, the gate and `GIT_DENY_RULES` refuse git commands that could change a ref,
   `HEAD` or history. The app owns branches and commits (ADR-0021, ADR-0025).
@@ -79,7 +88,7 @@ Code settings, and it copies no conversation content into events (ADR-0009).
 `diagnostics()`. `claudeDir` must be absolute; defaults are a 512 MiB size cap
 (`DEFAULT_MAX_FILE_BYTES`), 1 MiB chunks and the system clock. Also exported: `hookSettingsSnippet`,
 `HookPayloadError`, `SUBSCRIBED_HOOKS`, `SNIPPET_HOOKS`, `CLAUDE_CODE_LIMITATIONS`,
-`createManagedClaudeCode`, `ManagedAgentEndedError`, `ManagedFollowUpSendError`,
+`createManagedClaudeCode`, `VmSpawner`, `ManagedAgentEndedError`, `ManagedFollowUpSendError`,
 `LEAD_MCP_SERVER_NAME`, `READ_ONLY_TOOLS`, `summarizeToolUse`, `MAX_SUMMARY_LENGTH`, and the
 diagnostics types.
 

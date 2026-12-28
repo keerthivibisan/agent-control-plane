@@ -1,32 +1,37 @@
-import type { NodePosition, WorkflowGraph, WorkflowNode, WorkflowNodeId } from '@acp/core';
+import type { NodePosition, WorkflowGraphV3, WorkflowNodeId, WorkflowNodeV3 } from '@acp/core';
+import { playbookStages } from '@acp/core';
 import { checkPlaceOf, isChecksNode } from '../check-blocks';
 import { finishParts } from '../finish';
+import { graphRoles, kindIn, type GraphRoles } from './roles';
+
+type WorkflowGraph = WorkflowGraphV3;
+type WorkflowNode = WorkflowNodeV3;
 
 /**
  * Where the editor draws each block. A block the owner moved keeps its saved `position`; the
- * others are laid out automatically in three rows that read like lines of text (v0.3.0 D-C):
+ * others are laid out automatically in **stage columns**, left to right in the order a run follows
+ * them (ADR-0040; the stages are core's `playbookStages`, the same as the lead's playbook):
  *
- *   Ticket → (Planner →) Approve the plan                       the plan path
- *   Lead → helpers (stacked) → change checks → change reviewers (stacked)    the work
- *   Checks → final reviewers, testers, branch checks → Finish
+ *   Ticket, research | Planners | Lead and plan approval | Helpers | Change checks, reviewers |
+ *   Merge checks |
+ *   Testers, final reviewers, branch checks (chain order), Author | Finish
  *
- * The plan path and the work share columns, so the plan reaches the lead with one straight or
- * one-bend line. The merge chain starts under the lead (the lead's merge line goes straight down)
- * and runs left to right at the steps' own width. The Finish block (ADR-0028 §3) stands for the
- * ticket merge, your merge and Done (`finish.ts`): the two hidden steps take its position. A graph
- * without exactly one of each end step (never a valid one) draws them as separate steps, with Done
- * under your merge when the row would sprawl. The gaps between rows leave room for the links that go back
- * (over the top and underneath) and for the links between rows, each in its own lane
- * (`routing.ts`). Deterministic: the same graph is always drawn the same way, and a block added
- * from the menu lands in its kind's place without moving the blocks before it.
+ * Each column is a stack, centred on the tallest; the gaps between columns leave room for the
+ * lanes of the links between them and the loops of the links that go back (`routing.ts`). The
+ * Finish block (ADR-0028 §3) stands for the ticket merge, your merge and Done (`finish.ts`): the
+ * two hidden steps take its position. Deterministic: the same graph is always drawn the same way.
  */
 
-/** Every agent block is a card of one width; its height is fixed by its kind. */
+/** Every agent block is a card of one width. */
 export const AGENT_W = 216;
-/** Read-only agents: kind, name, model, skills and agent file. */
+/** The lead: kind, name, model, skills and agent file. */
 export const AGENT_H = 108;
-/** Agents that edit (helpers, the pool, the tester) have one more line: their approval mode. */
-export const EDIT_H = 132;
+/**
+ * An Agent block (ADR-0037) has two more lines: when the lead uses it, or what starts it
+ * (ADR-0040), and its approval mode when its role edits. Every agent block has the same size
+ * whatever its role, so drawing an arrow never moves the blocks around it.
+ */
+export const EDIT_H = 152;
 /** Steps are pills. */
 export const STEP_W = 172;
 export const STEP_H = 40;
@@ -37,12 +42,23 @@ export const CHECKS_H = 52;
 /** The Finish block: "Finish", "Merge into <target> or open a pull request", then Done. */
 export const FINISH_W = 320;
 export const FINISH_H = 64;
-const COL_GAP = 56;
-const CHAIN_GAP = 40;
-/** Room between rows for the back links and the lanes between rows (`routing.ts`). */
-export const ROW_GAP = 128;
+/** Room between stage columns for the lanes and loops of the links (`routing.ts`) and labels. */
+export const COLUMN_GAP = 112;
 const STACK_GAP = 44;
 const COL_W = AGENT_W;
+
+/** The canvas's columns: the playbook's stages, with the lead in its own column before its helpers. */
+export const LAYOUT_COLUMNS = [
+  'start',
+  'plan',
+  'lead',
+  'build',
+  'review',
+  'merge',
+  'final',
+  'finish',
+] as const;
+export type LayoutColumn = (typeof LAYOUT_COLUMNS)[number];
 
 export function isGateType(type: WorkflowNode['type']): boolean {
   return (
@@ -51,13 +67,10 @@ export function isGateType(type: WorkflowNode['type']): boolean {
     type === 'checks' ||
     type === 'ticket-merge' ||
     type === 'owner-merge' ||
-    type === 'done'
+    type === 'done' ||
+    // ADR-0038 §4: a routing block, drawn as a step (it runs no agent of its own).
+    type === 'author'
   );
-}
-
-/** Whether a block's agent changes files (and so has an approval mode line). */
-export function editsFiles(type: WorkflowNode['type']): boolean {
-  return type === 'helper' || type === 'helper-pool' || type === 'tester';
 }
 
 export function sizeOf(node: WorkflowNode): { width: number; height: number } {
@@ -66,15 +79,13 @@ export function sizeOf(node: WorkflowNode): { width: number; height: number } {
   if (node.type === 'checks') return { width: AGENT_W, height: CHECKS_H };
   if (node.type === 'owner-merge') return { width: FINISH_W, height: FINISH_H };
   if (isGateType(node.type)) return { width: STEP_W, height: STEP_H };
-  return { width: AGENT_W, height: editsFiles(node.type) ? EDIT_H : AGENT_H };
+  return { width: AGENT_W, height: node.type === 'agent' ? EDIT_H : AGENT_H };
 }
 
-function isFinalStage(node: WorkflowNode): boolean {
-  return (
-    (node.type === 'reviewer' && node.scope === 'final') ||
-    node.type === 'tester' ||
-    (isChecksNode(node) && checkPlaceOf(node) === 'branch')
-  );
+function isFinalStage(node: WorkflowNode, roles: GraphRoles): boolean {
+  if (isChecksNode(node)) return checkPlaceOf(node) === 'branch';
+  const kind = kindIn(roles, node);
+  return kind === 'reviewer-final' || kind === 'tester';
 }
 
 /** A Checks block on a change sits with the work, next to the helpers it checks (ADR-0027). */
@@ -83,31 +94,34 @@ function isChangeChecks(node: WorkflowNode): boolean {
 }
 
 /**
- * The row a block's kind belongs to: 0 the plan path, 1 the work, 2 the merge chain. Links are
+ * The row a block's kind belongs to: 0 the plan path (researchers and planners), 1 the work (the
+ * lead, helpers, change reviewers, and agents without one role), 2 the merge chain. Links are
  * routed by rows (not by where a moved block happens to be), so moving a block never flips a link
- * to the other side of the canvas.
+ * to the other side of the canvas. `roles` are the stored graph's (`graphRoles`).
  */
-export function rowOf(node: WorkflowNode): 0 | 1 | 2 {
-  switch (node.type) {
+export function rowOf(node: WorkflowNode, roles: GraphRoles): 0 | 1 | 2 {
+  if (isChecksNode(node)) return checkPlaceOf(node) === 'change' ? 1 : 2;
+  switch (kindIn(roles, node)) {
     case 'ticket':
+    case 'researcher':
     case 'planner':
     case 'plan-approval':
       return 0;
     case 'lead':
     case 'helper':
     case 'helper-pool':
+    case 'reviewer-change':
+    case 'agent':
+    case 'mixed':
+    case 'author':
       return 1;
-    case 'reviewer':
-      return node.scope === 'change' ? 1 : 2;
-    case 'checks':
-      return checkPlaceOf(node) === 'change' ? 1 : 2;
     default:
       return 2;
   }
 }
 
-/** The final stages in chain order (following flow links from the ticket merge), then the rest. */
-function finalOrder(graph: WorkflowGraph): WorkflowNode[] {
+/** The final stages in chain order (following chain links from the ticket merge), then the rest. */
+function finalOrder(graph: WorkflowGraph, roles: GraphRoles): WorkflowNode[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const out: WorkflowNode[] = [];
   const seen = new Set<WorkflowNodeId>();
@@ -115,107 +129,97 @@ function finalOrder(graph: WorkflowGraph): WorkflowNode[] {
   while (current !== undefined) {
     const from: WorkflowNode = current;
     const next = graph.edges
-      .filter((e) => e.type === 'flow' && e.from === from.id)
+      .filter((e) => (e.type === 'flow' || e.type === 'test') && e.from === from.id)
       .map((e) => byId.get(e.to))
-      .find((n): n is WorkflowNode => n !== undefined && isFinalStage(n) && !seen.has(n.id));
+      .find((n): n is WorkflowNode => n !== undefined && isFinalStage(n, roles) && !seen.has(n.id));
     if (next === undefined) break;
     seen.add(next.id);
     out.push(next);
     current = next;
   }
-  return [...out, ...graph.nodes.filter((n) => isFinalStage(n) && !seen.has(n.id))];
+  return [...out, ...graph.nodes.filter((n) => isFinalStage(n, roles) && !seen.has(n.id))];
 }
 
-/** The first two rows: columns of cells, each cell a stack of blocks. */
-function columnRows(graph: WorkflowGraph): WorkflowNode[][][] {
-  const of = (type: WorkflowNode['type']) => graph.nodes.filter((n) => n.type === type);
-  const planRow: WorkflowNode[][] = [of('ticket'), of('planner'), of('plan-approval')].filter(
-    (c) => c.length > 0,
-  );
-  const workRow: WorkflowNode[][] = [
-    of('lead'),
-    [...of('helper'), ...of('helper-pool')],
-    graph.nodes.filter(isChangeChecks),
-    graph.nodes.filter((n) => n.type === 'reviewer' && n.scope === 'change'),
-  ].filter((c) => c.length > 0);
-  return [planRow, workRow];
+/** Every block's column (ADR-0040): its playbook stage, the lead apart from its helpers. */
+export function columnOf(graph: WorkflowGraph): Map<WorkflowNodeId, LayoutColumn> {
+  const stages = playbookStages(graph);
+  const out = new Map<WorkflowNodeId, LayoutColumn>();
+  for (const node of graph.nodes) {
+    const stage = stages.get(node.id) ?? 'build';
+    // Plan approval stands with the lead, so the plan reaches it in one step either way.
+    out.set(node.id, node.type === 'lead' || node.type === 'plan-approval' ? 'lead' : stage);
+  }
+  return out;
+}
+
+/** The index of each block's column, for routing (the columns are its rows, turned on their side). */
+export function columnIndexOf(graph: WorkflowGraph): Map<WorkflowNodeId, number> {
+  const cols = columnOf(graph);
+  return new Map([...cols].map(([id, c]) => [id, LAYOUT_COLUMNS.indexOf(c)]));
+}
+
+/** The blocks of each column, top to bottom. */
+function columnCells(graph: WorkflowGraph, roles: GraphRoles): Map<LayoutColumn, WorkflowNode[]> {
+  const cols = columnOf(graph);
+  const finish = finishParts(graph);
+  // The steps the Finish block stands for are never drawn.
+  const hidden = new Set(finish === null ? [] : [finish.ticketMerge, finish.done]);
+  const cells = new Map<LayoutColumn, WorkflowNode[]>(LAYOUT_COLUMNS.map((c) => [c, []]));
+  for (const node of graph.nodes) {
+    if (hidden.has(node.id)) continue;
+    cells.get(cols.get(node.id) ?? 'build')?.push(node);
+  }
+  const first = (types: readonly WorkflowNode['type'][]) => (n: WorkflowNode) =>
+    types.includes(n.type) ? 0 : 1;
+  const order = (c: LayoutColumn, rank: (n: WorkflowNode) => number) =>
+    cells.set(
+      c,
+      (cells.get(c) ?? [])
+        .map((n, i) => ({ n, i }))
+        .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
+        .map((x) => x.n),
+    );
+  order('start', first(['ticket']));
+  // A planner's plan comes to the approval and then to the lead; the lead's own plan goes from it.
+  const planners = (cells.get('plan') ?? []).length > 0;
+  order('lead', (n) => (n.type === 'plan-approval' ? (planners ? -1 : 1) : 0));
+  order('review', (n) => (isChangeChecks(n) ? 0 : 1));
+  order('merge', first(['checks']));
+  // The final checks in chain order, then the Author block that fixes their failures.
+  const chain = finalOrder(graph, roles).map((n) => n.id);
+  order('final', (n) => (n.type === 'author' ? 1000 : chain.indexOf(n.id) + 1));
+  order('finish', first(['owner-merge']));
+  return cells;
 }
 
 /** Every block's position: its own when it has one, else the automatic one. */
 export function layoutGraph(graph: WorkflowGraph): Map<WorkflowNodeId, NodePosition> {
+  const roles = graphRoles(graph);
+  const cells = columnCells(graph, roles);
+  const columns = LAYOUT_COLUMNS.map((c) => cells.get(c) ?? []).filter((list) => list.length > 0);
+  const heightOf = (list: readonly WorkflowNode[]) =>
+    list.reduce((h, n, i) => h + sizeOf(n).height + (i > 0 ? STACK_GAP : 0), 0);
+  const tallest = Math.max(0, ...columns.map(heightOf));
   const auto = new Map<WorkflowNodeId, NodePosition>();
-  let top = 0;
-  let widest = 0;
-  for (const row of columnRows(graph)) {
-    // The first block of every cell sits on one line, centred on the tallest first block; a
-    // stack continues below its first block.
-    const lineH = Math.max(0, ...row.map((cell) => (cell[0] ? sizeOf(cell[0]).height : 0)));
-    let rowH = 0;
-    row.forEach((cell, c) => {
-      const first = cell[0];
-      let y = top + (first === undefined ? 0 : (lineH - sizeOf(first).height) / 2);
-      for (const node of cell) {
-        const { width, height } = sizeOf(node);
-        auto.set(node.id, { x: c * (COL_W + COL_GAP) + (COL_W - width) / 2, y });
-        rowH = Math.max(rowH, y + height - top);
-        y += height + STACK_GAP;
-      }
-    });
-    if (row.length > 0) {
-      widest = Math.max(widest, row.length * COL_W + (row.length - 1) * COL_GAP);
-      top += rowH + ROW_GAP;
+  let x = 0;
+  for (const list of columns) {
+    const width = Math.max(COL_W, ...list.map((n) => sizeOf(n).width));
+    let y = (tallest - heightOf(list)) / 2;
+    for (const node of list) {
+      const size = sizeOf(node);
+      auto.set(node.id, { x: x + (width - size.width) / 2, y });
+      y += size.height + STACK_GAP;
     }
+    x += width + COLUMN_GAP;
   }
 
-  // The merge chain, left to right from under the lead, each block at its own width.
-  const of = (type: WorkflowNode['type']) => graph.nodes.filter((n) => n.type === type);
   const finish = finishParts(graph);
-  const chain = [
-    ...of('checks').filter((n) => isChecksNode(n) && checkPlaceOf(n) === 'merge'),
-    ...(finish === null ? of('ticket-merge') : []),
-    ...finalOrder(graph),
-    ...of('owner-merge'),
-  ];
-  const done = finish === null ? of('done') : [];
-  const lineH = Math.max(0, ...[...chain, ...done].map((n) => sizeOf(n).height));
-  const startX = (COL_W - (chain[0] ? sizeOf(chain[0]).width : COL_W)) / 2;
-  const widthOf = (list: readonly WorkflowNode[]) =>
-    list.reduce((w, n, i) => w + sizeOf(n).width + (i > 0 ? CHAIN_GAP : 0), 0);
-  // A little wider than the rows above is fine: Done hangs below only when the row would sprawl.
-  const doneInRow = startX + widthOf([...chain, ...done]) <= Math.max(widest, COL_W) + CHAIN_GAP;
-  let x = startX;
-  const place = (node: WorkflowNode, at: NodePosition) => auto.set(node.id, at);
-  for (const node of doneInRow ? [...chain, ...done] : chain) {
-    const { width, height } = sizeOf(node);
-    place(node, { x, y: top + (lineH - height) / 2 });
-    x += width + CHAIN_GAP;
-  }
-  if (!doneInRow) {
-    // Done hangs under your merge (or under the chain's last block).
-    const last = chain[chain.length - 1];
-    const anchor = last === undefined ? undefined : auto.get(last.id);
-    for (const node of done) {
-      const { width } = sizeOf(node);
-      const lastSize = last === undefined ? { width, height: STEP_H } : sizeOf(last);
-      place(
-        node,
-        anchor === undefined
-          ? { x: startX, y: top }
-          : {
-              x: anchor.x + (lastSize.width - width) / 2,
-              y: anchor.y + lastSize.height + STACK_GAP,
-            },
-      );
-    }
-  }
-  if (chain.length > 0 || done.length > 0) top += lineH + ROW_GAP;
-
   const positions = new Map<WorkflowNodeId, NodePosition>();
   graph.nodes.forEach((node, i) => {
-    // Anything the rows don't place (none in a graph of known kinds) goes below them.
+    // Anything the columns don't place goes below them.
     positions.set(
       node.id,
-      node.position ?? auto.get(node.id) ?? { x: i * (COL_W + COL_GAP), y: top },
+      node.position ?? auto.get(node.id) ?? { x: i * (COL_W + COLUMN_GAP), y: tallest + STACK_GAP },
     );
   });
   if (finish !== null) {

@@ -11,7 +11,14 @@ On macOS or Linux, one script does it all:
 ./start.sh
 ```
 
-`./start.sh --demo` starts the same app with sample data.
+Usage: `./start.sh [--demo] [--restart] [-h|--help]`
+
+- `--demo` starts the same app with sample data.
+- `--restart` stops a copy of this app that is already running, then starts a new one. It only
+  stops processes on ports 7420 and 5173 whose working folder is this repository or a folder inside
+  it: it sends SIGTERM and waits up to about 10 seconds. Without it, the script stops with a message
+  naming the port and the process id (PID).
+- `-h` or `--help` prints the usage and exits.
 
 The script:
 
@@ -20,7 +27,9 @@ The script:
 2. installs pnpm 10.26.1 for that Node if an older pnpm is found;
 3. warns when the build tools for the SQLite driver or Claude Code are missing;
 4. installs the locked dependencies;
-5. stops if port 7420 or 5173 is already in use;
+5. checks ports 7420 and 5173: if one is in use, it stops with a message naming the port and PID,
+   or, with `--restart`, first stops this repository's own copy of the app (anything else on those
+   ports is left alone and the script still stops);
 6. runs `pnpm dev`.
 
 By hand, the same is:
@@ -90,17 +99,20 @@ ACP_MODE=demo ACP_DATA_DIR="$(mktemp -d)" ACP_PORT=7451 pnpm --filter @acp/serve
 Set these as environment variables when you start the server. Invalid values stop the server at
 start with a message naming the variable.
 
-| Variable               | Default                                | Meaning                                                                                                                      |
-| ---------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ACP_PORT`             | `7420`                                 | the server's port; it always binds `127.0.0.1`                                                                               |
-| `ACP_DATA_DIR`         | `~/.agent-control-plane`               | where the app keeps its database, hook token and agent workspaces                                                            |
-| `ACP_CLAUDE_DIR`       | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | the Claude Code data folder to read (read-only)                                                                              |
-| `ACP_MODE`             | `live`                                 | `live`, or `demo` for sample data                                                                                            |
-| `ACP_MANAGED`          | on in live mode, off in demo mode      | `off` turns managed agent runs off; the app then only observes sessions                                                      |
-| `ACP_POLL_INTERVAL_MS` | `5000`                                 | how often session files are checked for new records                                                                          |
-| `ACP_ACTIVE_WINDOW_MS` | `120000` (2 minutes)                   | a session with activity this recent counts as running                                                                        |
-| `ACP_STALE_AFTER_MS`   | `1800000` (30 minutes)                 | a session idle this long counts as inactive; must be at least `ACP_ACTIVE_WINDOW_MS`                                         |
-| `ACP_RUN_TIMEOUT_MS`   | `7200000` (2 hours)                    | a managed run still working after this long is stopped; time spent waiting only for your decision on a change is not counted |
+| Variable               | Default                                | Meaning                                                                                                                                                                           |
+| ---------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ACP_PORT`             | `7420`                                 | the server's port; it always binds `127.0.0.1`                                                                                                                                    |
+| `ACP_DATA_DIR`         | `~/.agent-control-plane`               | where the app keeps its database, hook token and agent workspaces                                                                                                                 |
+| `ACP_CLAUDE_DIR`       | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | the Claude Code data folder to read (read-only)                                                                                                                                   |
+| `ACP_MODE`             | `live`                                 | `live`, or `demo` for sample data                                                                                                                                                 |
+| `ACP_MANAGED`          | on in live mode, off in demo mode      | `off` turns managed agent runs off; the app then only observes sessions                                                                                                           |
+| `ACP_CODEX_BIN`        | `codex`                                | the program that runs a Codex agent block: a name on your `PATH` or a path to it; only needed when a workflow uses Codex                                                          |
+| `ACP_CODE_MAP`         | `on`                                   | `off` gives ticket runs no code map (for measured comparisons); the Code map page still works                                                                                     |
+| `ACP_MAX_SESSIONS`     | `3`                                    | the most runs, assistant chats and lead turns that run at once, from 2 to 16; a run's own helpers and reviewers are not counted against it; a bad value stops the app at start-up |
+| `ACP_POLL_INTERVAL_MS` | `5000`                                 | how often session files are checked for new records                                                                                                                               |
+| `ACP_ACTIVE_WINDOW_MS` | `120000` (2 minutes)                   | a session with activity this recent counts as running                                                                                                                             |
+| `ACP_STALE_AFTER_MS`   | `1800000` (30 minutes)                 | a session idle this long counts as inactive; must be at least `ACP_ACTIVE_WINDOW_MS`                                                                                              |
+| `ACP_RUN_TIMEOUT_MS`   | `7200000` (2 hours)                    | a managed run still working after this long is stopped; time spent waiting only for your decision on a change is not counted                                                      |
 
 ## Where your data lives
 
@@ -111,10 +123,35 @@ access for your user only):
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `acp.sqlite` (with `-wal` and `-shm`)                                     | the database: projects, sessions, token usage, tickets, runs             |
 | `demo.sqlite`                                                             | demo mode's database, rebuilt on every demo start                        |
+| `backups/`                                                                | copies of the database made before a migration (see below)               |
 | `hook-token`                                                              | the secret that Claude Code hooks must send (readable by your user only) |
 | `worktrees/`, `ticket-checkouts/`, `review-checkouts/`, `harness-checks/` | temporary git checkouts for agents and checks                            |
 
-The app makes no automatic backups.
+**Automatic backup before an upgrade.** When the app starts with a database that was made by an
+older version and needs a newer schema (a migration), it first writes a consistent copy to
+`backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` in `ACP_DATA_DIR`, where `NNNN` is the first
+migration it is about to apply and the time is UTC. The folder is readable by your user only
+(mode 0700, files 0600). It is made with SQLite's own online backup, so it is complete even while
+the database has unwritten changes in its `-wal` file.
+
+- No backup is made for a new database, for demo mode, or when nothing needs migrating (every
+  ordinary start).
+- The app keeps the newest 5 automatic backups and removes older ones. It never touches other
+  files in `backups/`, so copy anything you want to keep somewhere else.
+- If the backup cannot be made (the disk is too full, or the folder is not writable), the app does
+  not migrate and does not start. The message names the `backups` folder and the free space it
+  needs (the database size plus a margin); free some space and start again. Your database is
+  unchanged.
+- The log line `database backed up before migration` gives the file's path and size.
+
+**To go back** (for example to an older version of the app): stop the app, move `acp.sqlite`,
+`acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, copy the backup you want to
+`ACP_DATA_DIR/acp.sqlite`, and start the **previous** version of the app, the one you ran before
+the upgrade. The backup's name says which migration came next (`acp-before-0019-…` holds the
+schema up to 0018), so do not start the new version on it: it would apply the same migrations
+again. Work done after the
+backup is not in it. These are the only automatic backups: the app makes no other copy of your
+data, so back up the data folder yourself if you want more.
 
 **What it stores.** Ids, names, models, timestamps, statuses and token counts. It does not store
 your conversations with Claude Code. The exceptions are text you write in the app or that agents
@@ -195,10 +232,55 @@ run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
   on its ticket page.
 - **Upgrade:**
   1. Stop the app.
-  2. Back up the database: copy `acp.sqlite` and, if present, `acp.sqlite-wal` and `acp.sqlite-shm`
-     from `ACP_DATA_DIR` to a safe place.
+  2. Back up the database yourself: copy `acp.sqlite` and, if present, `acp.sqlite-wal` and
+     `acp.sqlite-shm` from `ACP_DATA_DIR` to a safe place. The app also writes its own backup
+     before a migration (see "Automatic backup before an upgrade" above), but it keeps only the
+     newest 5.
   3. Update the code (`git pull`), then run `pnpm install` and, for the built app, `pnpm build`.
   4. Start the app. Database migrations run automatically on start.
+
+### Upgrading to 0.5.0 from 0.4.0
+
+- **Migrations.** A database made by 0.4.0 gets migrations 0013 to 0023 on the first start (agent
+  provider, code map, tool counts, plan options, project execution, project VM, project policy
+  with its apply and enforcement journals, `runs_in`, standing lead). The app makes one backup,
+  before the first of them, as `backups/acp-before-0013-<YYYYMMDD-HHMMSS>.sqlite`. If it cannot make
+  the backup (disk too full or the folder is not writable), the app does not migrate and does not
+  start. Your database is unchanged. A database that already had some of these migrations gets a
+  backup named for its first pending one (for example `acp-before-0017-…`).
+- **Going back to 0.4.0.**
+  1. Stop the app.
+  2. Move `acp.sqlite`, `acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, and copy the
+     backup to `ACP_DATA_DIR/acp.sqlite`.
+  3. Check out 0.4.0 with `git switch --detach 18bde42`. This is the last 0.4.0 commit on `main`;
+     there is no `v0.4.0` tag.
+  4. Run `pnpm install` and `pnpm build`, and start the app.
+
+  Do not start 0.5.0 on the restored file: it would run the migrations again. Everything done
+  after the backup (tickets, runs, settings) is not in it. Project VMs and their allow rules live
+  in `sbx`, not in the database. Remove a VM you no longer want with `sbx rm acp-p-<project id>`,
+  and only those.
+
+- **Network allowlist for project VMs needs your global `sbx` deny-all.** It is only for project
+  VMs (Settings → Where this project runs); a project that runs on this computer is not affected.
+  ACP never changes your global `sbx` policy. To make the allowlist enforced, run this yourself:
+  `sbx policy reset`, then `sbx policy init deny-all`. This affects **every** sandbox on this
+  machine, not only ACP's, and `reset` clears your other global `sbx` policy rules first. To roll
+  it back: `sbx policy reset`, then `sbx policy init balanced` (or `allow-all`), and re-add any
+  global rule you had. Without deny-all the page shows that the allowlist is not enforced, and
+  agents still start. See [docs/security.md](docs/security.md), "VM network".
+- **Docker backend: dependency cache for setup steps.** When a project runs its setup steps in
+  Docker, each step now keeps downloaded packages in a Docker volume named
+  `acp-deps-<project id>-<key>`; the next setup run with the same lockfiles reuses it. Checks never
+  use it, and the app keeps the project's two newest volumes. To turn it off, clear "Cache
+  dependencies between setup runs" on the Harness page. To remove the volumes by hand:
+  `docker volume ls --filter label=acp.kind=deps`, then `docker volume rm <name>` for the
+  `acp-deps-*` ones. Projects on the host are unchanged.
+- **New setting.** `ACP_MAX_SESSIONS` (default 3, 2 to 16) limits how many runs, chats and lead
+  turns run at once. Before 0.5.0 nothing limited it, so a fourth ticket started at the same time
+  now waits for a free slot.
+- **Not in 0.5.0.** The standing project lead is stored state and a scheduler only. It starts no
+  session. The lead itself comes in 0.6.0.
 
 Before 1.0.0, features and data formats may still change between releases; see
 [CHANGELOG.md](CHANGELOG.md).

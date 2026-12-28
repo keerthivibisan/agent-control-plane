@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.4.0" src="https://img.shields.io/badge/version-0.4.0-171717">
+  <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-171717">
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-171717">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-171717">
   <img alt="Node 22" src="https://img.shields.io/badge/node-22-171717">
@@ -24,10 +24,11 @@ built around the Claude Agent SDK. Configure how a team of coding agents takes a
 planning, implementation, review and testing, with policy controls for permissions, approvals,
 branching and delivery. It also shows Claude Code sessions, their relationships and token usage.
 
-> **Experimental POC · v0.4.0.** The core ticket workflow works, but bugs, incomplete recovery
+> **Experimental POC · v0.5.0.** The core ticket workflow works, but bugs, incomplete recovery
 > paths and architectural questions remain. Use a disposable project or a backed-up repository
 > when evaluating it. Workflows are configured by you; ACP does not learn from past runs or
-> automatically improve them. Codex integration and a reusable codebase map remain planned.
+> automatically improve them. The standing project lead (a lead that keeps its own notes and works
+> across tickets) is not in this release: only its stored state and a session scheduler are.
 
 ACP's server and database run on your computer. Agent execution contacts Anthropic through Claude
 Code; optional GitHub delivery uses your own `git` and `gh` login. Local-first does not mean offline
@@ -129,6 +130,15 @@ allowed them.
 - Draw how a ticket flows on the Workflow page: a planner, named helpers such as "Frontend
   helper", a helper pool, change and final reviewers, a tester, Checks blocks and the Finish
   block. Start from a template or build your own.
+- Every agent is one Agent block whose role comes from its arrows. Add read-only researchers that
+  feed a planner or the lead, several planners whose plans you compare side by side and pick from,
+  several reviewers per change (any "rework" wins), and custom arrows that hand one agent's output
+  to another. Each arrow can carry a label and your reason, which agents get as quoted data.
+- Decide where failures go: draw a When arrow from a tester, a Checks block, a change reviewer or
+  the ticket merge to a helper, the lead or the Author block ("whoever wrote the failing code"),
+  with a number of fix rounds. The lead always gets the failure's context and can move a fix.
+  "Flow in words" beside the canvas reads the workflow back as sentences, the same ones the lead
+  gets.
 - Each agent block has its own model, effort (Low, Medium, High), skills, agent file and approval
   mode. A ticket's or run's mode can only make a block more careful, never less.
 - Links that make no sense are refused, and no workflow can switch off a safety rule: only helpers
@@ -152,6 +162,9 @@ allowed them.
   request and Delete branch. Conflict recovery can delegate push/PR delivery under explicit project
   policy; defaults remain manual. The app never reads or stores a token.
 - Attachments on tickets (up to 10 MB each); agents get read-only copies, never committed.
+- **Remove from ACP** (Settings, after you type the project's name): deletes the project's
+  tickets, runs and the app's own copies of it. The folder, its git repository and every branch,
+  and its sessions and token usage stay. Refused while a run has not ended.
 - Light, Dark or System theme.
 
 ## Quick start
@@ -244,7 +257,15 @@ automatically on start; back up your data folder before an upgrade). What works 
 
 - observing Claude Code sessions, their helper agents and token usage, live;
 - projects, the board, plan-first ticket runs with a lead, helpers, reviewers and a tester;
-- editable workflow graphs, approval modes up to Full auto, effort per agent;
+- editable workflow graphs (one Agent block with roles from its arrows, researchers, several
+  planners, review fan-out), approval modes up to Full auto, effort per agent;
+- structured test results and failure routing with When arrows, workflows by ticket type and a
+  behaviour-driven template, and a run map on the workflow canvas;
+- Codex as a second managed provider: each workflow block runs on Claude Code or Codex;
+- a code map of each project's repository, for agents and for you;
+- project VMs: agents of a project run in a VM, with a per-project network allowlist and read-only
+  git tools (these need the `sbx` command; ADR-0043 is still proposed);
+- an automatic database backup before a migration, and a dependency cache for Docker setup steps;
 - the harness (setup steps and checks), Checks blocks in the workflow;
 - the pull-request-like ticket page, attachments, agent notes and run summaries;
 - GitHub (create or connect a repository, push, open and merge pull requests) and branching
@@ -258,13 +279,17 @@ runs against Claude Code are written up in [docs/research/](docs/research/).
 
 Known limits:
 
-- **Repeated discovery.** Separate agents can read overlapping context. A project-wide codebase map
-  and task-specific retrieval are proposed, with no measured token savings yet.
+- **Repeated discovery.** Separate agents can read overlapping context. The code map gives each
+  agent a short repository map, but there are no measured token savings yet.
 - **Conflict recovery has limits.** It uses local target refs without fetching origin; a dedicated
   helper repairs content and policy determines verification. See the [current limits](docs/conflict-resolution/STATUS.md).
 - **Restart rework remains planned.** Interrupted work needs owner review; resuming a finished
   change for rework after restart is not implemented (ADR-0029).
-- **Claude Code only.** Codex and other agents are not supported yet.
+- **Claude Code and Codex only.** Codex runs only as a managed provider; ACP does not observe Codex
+  sessions yet. Other agents are not supported.
+- **The standing project lead is not in this release.** It is planned for 0.6.0.
+- **Project VMs are new.** They need `sbx`, and the network allowlist is enforced only with your
+  global `sbx` deny-all. See [CHANGELOG.md](CHANGELOG.md).
 - **Costs are estimates.** Token counts are exact where Claude Code reports them; there is no
   pricing table yet, and Claude Code's own cost figures are shown as estimated.
 - **Not tested on Windows.**
@@ -277,7 +302,8 @@ Planned, in rough order (details in [docs/roadmap.md](docs/roadmap.md)):
 - **Usage reliability:** a versioned pricing table and cost estimates with provenance, optional
   OpenTelemetry as a second usage source, retention and purge.
 - **Harness Lab:** compare agent setups with repeated runs, baseline vs harness-assisted.
-- **Codex adapter:** observe and run Codex through the same contracts.
+- **Codex observation:** observe Codex sessions through the same contracts (managed Codex runs exist
+  already).
 - **Recommendations:** suggestions backed by evidence, applied only after your approval (research).
 
 Ideas and help are welcome: see [Contributing](#contributing).

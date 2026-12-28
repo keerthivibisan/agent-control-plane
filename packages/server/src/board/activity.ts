@@ -1,6 +1,6 @@
 import { COMMENTS_TAB_KINDS } from '@acp/core';
 import type {
-  AgentRoleKind,
+  RunAgentKind,
   AgentRunStatus,
   ChangeDecider,
   ChangeDecision,
@@ -84,7 +84,7 @@ function namesOf(input: ActivityInput, entry: ActivityRun) {
     if (r.reviewerAgentRunId !== null) reviewed.set(r.reviewerAgentRunId, r.agentRunId);
   }
   const agents = new Map<string, EngineAgent>((state?.agents ?? []).map((a) => [a.id, a]));
-  const label = (agentRunId: string | null, fallback: AgentRoleKind): string => {
+  const label = (agentRunId: string | null, fallback: RunAgentKind): string => {
     if (agentRunId === null || state === undefined) return ROLE_WORDS[fallback];
     return (
       agentName({
@@ -95,7 +95,7 @@ function namesOf(input: ActivityInput, entry: ActivityRun) {
       })?.label ?? ROLE_WORDS[agents.get(agentRunId)?.kind ?? fallback]
     );
   };
-  const actor = (agentRunId: string | null, fallback: AgentRoleKind): Actor => {
+  const actor = (agentRunId: string | null, fallback: RunAgentKind): Actor => {
     const kind = (agentRunId === null ? undefined : agents.get(agentRunId)?.kind) ?? fallback;
     return { kind, label: label(agentRunId, kind), agentRunId };
   };
@@ -314,6 +314,39 @@ export function buildTicketActivity(input: ActivityInput): TicketActivityDto {
         type: 'agent-note',
         actor,
         title: title(`${actor.label} reported its work`),
+        body: body(comment.body),
+        link:
+          comment.agentRunId === null ? null : { kind: 'change', agentRunId: comment.agentRunId },
+      });
+    } else if (kind === 'research') {
+      // ADR-0037 §3: a researcher's findings (report_findings), shown like a review's findings.
+      const actor = names?.actor(comment.agentRunId, 'researcher') ?? {
+        kind: 'researcher' as const,
+        label: ROLE_WORDS.researcher,
+        agentRunId: comment.agentRunId,
+      };
+      items.push({
+        id: `research:${comment.id}`,
+        ...base,
+        type: 'research',
+        actor,
+        title: title(`${actor.label} reported research findings`),
+        body: body(comment.body),
+        link: null,
+      });
+    } else if (kind === 'test-results') {
+      // ADR-0038 §1: a tester's structured test results (report_test_results).
+      const actor = names?.actor(comment.agentRunId, 'tester') ?? {
+        kind: 'tester' as const,
+        label: ROLE_WORDS.tester,
+        agentRunId: comment.agentRunId,
+      };
+      items.push({
+        id: `test-results:${comment.id}`,
+        ...base,
+        type: 'test-results',
+        actor,
+        title: title(`${actor.label} reported test results`),
         body: body(comment.body),
         link:
           comment.agentRunId === null ? null : { kind: 'change', agentRunId: comment.agentRunId },
