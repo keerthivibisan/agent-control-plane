@@ -1,4 +1,4 @@
-import { DEFAULT_APPROVAL_MODE, type ApprovalMode } from '@acp/core';
+import { DEFAULT_APPROVAL_MODE, type ApprovalMode, type ManagedProviderId } from '@acp/core';
 import type { ProjectDto } from '@acp/core/api';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Button } from '../../components/Button';
@@ -9,25 +9,22 @@ import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import {
   isProjectSetupPath,
-  isWorkflowGraphPath,
+  paths,
   projectSetupPaths,
   projectSetupSchemas,
+  schemas,
   updateProjectSetup,
-  updateWorkflowGraph,
 } from '../../lib/api';
 import {
   BRANCHING_COPY,
   PROJECT_SETUP_COPY,
   REVIEW_LOOP_COPY,
   SETUP_COPY,
-  WORKFLOW_GRAPH_COPY,
+  SETUP_WIZARD_COPY,
 } from '../../lib/copy';
+import { effectiveProvider } from '../../lib/providers';
 import { useApiQuery } from '../../lib/query';
 import { href, navigate } from '../../lib/router';
-import { ActionError } from '../control/bits';
-import { useSetupAction } from './actions';
-import { HarnessCheckList, HarnessStatusView, HarnessTicketAction } from './HarnessPanel';
-import { ApprovalModeChoice, ModeWarning } from '../review-loop/ApprovalsEditor';
 import { BranchingFields } from '../branching/BranchingFields';
 import {
   draftFromStrategy,
@@ -37,6 +34,12 @@ import {
   validateBranching,
   type BranchingDraft,
 } from '../branching/strategy-form';
+import { ActionError } from '../control/bits';
+import { ApprovalModeChoice, ModeWarning } from '../review-loop/ApprovalsEditor';
+import { useSetupAction } from './actions';
+import { HarnessCheckList, HarnessStatusView, HarnessTicketAction } from './HarnessPanel';
+import { ProjectVmCard } from './ProjectVmCard';
+import { ProviderSelect } from './ProviderSelect';
 import { AgentFields, ContextPicker } from './SetupSections';
 import {
   draftFromSetup,
@@ -47,33 +50,45 @@ import {
   type SetupErrors,
 } from './setup-form';
 import { SourceDone, SourceStep, useSourceStep, type SourceMode } from './SourceStep';
-import {
-  DEFAULT_WORKFLOW_CHOICE,
-  WorkflowTemplateChoice,
-  choiceGraph,
-  isDefaultChoice,
-  type WorkflowChoice,
-} from './WorkflowTemplateChoice';
+import { useLeadStep } from './wizard/LeadStep';
+import { usePlaybooksStep } from './wizard/PlaybooksStep';
+import { TeamRoles } from './wizard/TeamRoles';
+import { emptyTeam, type RoleChoice, type Team, type TeamRole } from './wizard/team';
 
 const W = PROJECT_SETUP_COPY.wizard;
-const STEPS = ['source', 'agents', 'allowlist', 'context', 'harness'] as const;
+const V = SETUP_WIZARD_COPY;
+
+/** The steps of ADR-0046 §13, in the order the owner meets them. */
+const STEPS = [
+  'source',
+  'runs',
+  'harness',
+  'agents',
+  'allowlist',
+  'context',
+  'playbooks',
+  'lead',
+] as const;
 type StepKey = (typeof STEPS)[number];
 
 const STEP_TEXT: Record<StepKey, { title: string; description: string }> = {
   source: PROJECT_SETUP_COPY.source,
-  agents: PROJECT_SETUP_COPY.agents,
-  // ADR-0021: the third step chooses the approval mode (the step keeps its key and test hook).
+  runs: V.runs,
+  harness: V.harness,
+  agents: V.team,
+  // ADR-0021: this step chooses the approval mode (the step keeps its key and test hook).
   allowlist: REVIEW_LOOP_COPY.wizard,
   context: PROJECT_SETUP_COPY.context,
-  harness: PROJECT_SETUP_COPY.harness,
+  playbooks: V.playbooks,
+  lead: V.lead,
 };
 
-/** Five dots with names; done steps get a check, the current one is marked for screen readers. */
-function Progress({ current }: { current: number }) {
+/** Every step has a name and a mark: done steps get a check, the current one is marked. */
+function Progress({ keys, current }: { keys: readonly StepKey[]; current: number }) {
   return (
     <nav aria-label={W.progressLabel} className="mb-6">
       <ol className="flex flex-wrap items-center gap-x-2 gap-y-3">
-        {STEPS.map((key, i) => {
+        {keys.map((key, i) => {
           const done = i < current;
           const active = i === current;
           return (
@@ -96,12 +111,12 @@ function Progress({ current }: { current: number }) {
                 {done ? <CheckIcon size={13} strokeWidth={2.5} /> : i + 1}
               </span>
               <span className={active ? 'font-medium text-ink' : done ? 'text-ink' : 'text-dim'}>
-                {key === 'allowlist' ? REVIEW_LOOP_COPY.wizard.step : W.steps[key]}
+                {V.steps[key]}
               </span>
-              {i < STEPS.length - 1 ? (
+              {i < keys.length - 1 ? (
                 <span
                   aria-hidden="true"
-                  className={`mx-1 hidden h-px w-6 sm:block xl:w-10 ${done ? 'bg-accent/60' : 'bg-line-strong'}`}
+                  className={`mx-1 hidden h-px w-4 sm:block xl:w-6 ${done ? 'bg-accent/60' : 'bg-line-strong'}`}
                 />
               ) : null}
             </li>
@@ -113,37 +128,68 @@ function Progress({ current }: { current: number }) {
 }
 
 /** The main button says what it does: add, create, save and continue, or finish. */
-function nextLabel(key: StepKey, pending: boolean, sourceMode: SourceMode | null): string {
+function nextLabel(
+  key: StepKey,
+  last: boolean,
+  pending: boolean,
+  sourceMode: SourceMode | null,
+  reopen: boolean,
+): string {
   const S = PROJECT_SETUP_COPY.source;
   if (key === 'source' && sourceMode !== null) {
     if (sourceMode === 'new') return pending ? S.creating : S.create;
     return pending ? SETUP_COPY.addProject.submitting : SETUP_COPY.addProject.submit;
   }
   if (pending) return W.saving;
-  return key === 'harness' ? W.finish : W.next;
+  if (last) return reopen ? V.doneReopen : W.finish;
+  return W.next;
 }
 
-/** `#/projects/new`: add or create a project, then set up its AI work environment (§4.1). */
+/** The fields each saving step sends (the other fields keep what the project has). */
+const AGENT_FIELDS = [
+  'projectKey',
+  'maxConcurrentHelpers',
+  'maxDepth',
+  'budget',
+  'model',
+  'editInOwnWorktree',
+  'runHarnessChecks',
+] as const satisfies readonly (keyof SetupDraft)[];
+
+/** `#/projects/new`: add or create a project, then set it up step by step (ADR-0046 §13). */
 export function NewProjectWizard() {
+  return <SetupWizard projectId={null} />;
+}
+
+/**
+ * The setup wizard. With no `projectId` it starts at the folder and creates the project; with one
+ * (Settings → Setup guide) it starts at "Where it runs" for that project. Every step but the folder
+ * can be skipped, and a skipped step changes nothing. A step that saves does so on its own, with
+ * the routes that exist for that setting, so a half-finished wizard leaves a coherent project.
+ */
+export function SetupWizard({ projectId }: { projectId: string | null }) {
+  const reopen = projectId !== null;
+  const keys: readonly StepKey[] = reopen ? STEPS.slice(1) : STEPS;
   const [step, setStep] = useState(0);
-  const [project, setProject] = useState<ProjectDto | null>(null);
-  const [created, setCreated] = useState(false);
+  const [created, setCreated] = useState<ProjectDto | null>(null);
+  const [createdFresh, setCreatedFresh] = useState(false);
   const [edits, setEdits] = useState<Partial<SetupDraft>>({});
-  /** The owner's pick; until then a new project starts in Auto edits (ADR-0021 §1). */
+  /** The owner's pick; until then the project keeps its mode (a new one starts in Auto edits). */
   const [mode, setMode] = useState<ApprovalMode | null>(null);
+  const [provider, setProvider] = useState<ManagedProviderId | null>(null);
+  const [team, setTeam] = useState<Team>(emptyTeam);
   const [errors, setErrors] = useState<SetupErrors>({});
-  /** WG-D: how changes are reviewed; saved as the project's workflow graph on finish. */
-  const [workflow, setWorkflow] = useState<WorkflowChoice>(DEFAULT_WORKFLOW_CHOICE);
-  /** ADR-0025: the owner's branching strategy, if they open that section; saved with the setup. */
+  /** ADR-0025: the owner's branching strategy, if they open that section; saved with the team. */
   const [branchingEdit, setBranchingEdit] = useState<BranchingDraft | null>(null);
 
   const source = useSourceStep((p) => {
-    setProject(p);
-    setCreated(source.draft.mode === 'new');
+    setCreated(p);
+    setCreatedFresh(source.draft.mode === 'new');
     setStep(1);
   });
 
-  const id = project?.id ?? null;
+  const id = projectId ?? created?.id ?? null;
+  const project = useApiQuery(reopen ? paths.project(projectId) : null, schemas.project);
   const setup = useApiQuery(id && projectSetupPaths.setup(id), projectSetupSchemas.setup);
   const harness = useApiQuery(id && projectSetupPaths.harness(id), projectSetupSchemas.harness);
   const candidates = useApiQuery(
@@ -152,91 +198,137 @@ export function NewProjectWizard() {
   );
   const invalidate = useMemo(() => isProjectSetupPath(id ?? ''), [id]);
   const save = useSetupAction(updateProjectSetup, invalidate);
-  const graphInvalidate = useMemo(() => isWorkflowGraphPath(id ?? ''), [id]);
-  const saveGraph = useSetupAction(updateWorkflowGraph, graphInvalidate);
 
-  // The draft is what the server holds (its defaults for a new project) plus the owner's edits.
+  const saved: SetupDraft | null = setup.data === undefined ? null : draftFromSetup(setup.data);
   // Until the owner picks files, CLAUDE.md and other suggested files are pre-selected.
   const draft: SetupDraft | null =
-    setup.data === undefined
+    saved === null
       ? null
       : {
-          ...draftFromSetup(setup.data),
+          ...saved,
           ...(candidates.data === undefined
             ? {}
-            : { contextFiles: initialContextFiles(setup.data.contextFiles, candidates.data) }),
+            : { contextFiles: initialContextFiles(saved.contextFiles, candidates.data) }),
           ...edits,
         };
 
   const change = (patch: Partial<SetupDraft>) => {
     setEdits((e) => ({ ...e, ...patch }));
   };
+  const changeRole = (role: TeamRole, next: RoleChoice) => {
+    setTeam((t) => ({ ...t, [role]: next }));
+  };
 
   const approvalMode = mode ?? setup.data?.approvals?.mode ?? DEFAULT_APPROVAL_MODE;
+  const savedProvider = effectiveProvider(undefined, setup.data?.provider);
+  const defaultProvider = provider ?? savedProvider;
   const savedBranching = draftFromStrategy(setup.data?.branching);
   const branching = branchingEdit ?? savedBranching;
   const branchErrors = validateBranching(branching);
 
-  const key = STEPS[step] ?? 'source';
-  const pending = source.pending || save.pending || saveGraph.pending;
+  const playbooks = usePlaybooksStep({ projectId: id, projectMode: approvalMode, team });
+  const lead = useLeadStep({ projectId: id, isNew: !reopen });
+
+  const key = keys[step] ?? 'source';
+  const last = step === keys.length - 1;
+  const pending = source.pending || save.pending || playbooks.pending || lead.pending;
+
+  /** One step's setup change: the saved values, this step's edits, and what only it sends. */
+  const saveStep = async (
+    fields: readonly (keyof SetupDraft)[],
+    extra: Record<string, unknown>,
+  ): Promise<boolean> => {
+    if (saved === null || draft === null || id === null) return false;
+    const overlay: Partial<SetupDraft> = {};
+    for (const f of fields) Object.assign(overlay, { [f]: draft[f] });
+    // The file limits are the context step's to check; the other steps send the saved files as
+    // they are, which the server accepted.
+    const r = draftToRequest(
+      { ...saved, ...overlay },
+      fields.includes('contextFiles') ? candidates.data : undefined,
+    );
+    if (!r.ok) {
+      setErrors(r.errors);
+      return false;
+    }
+    setErrors({});
+    // Without the legacy allowlist (the server keeps that in step with the mode).
+    const { allowlist: _legacy, ...request } = r.request;
+    return (await save.run(id, { ...request, ...extra })) !== null;
+  };
+
+  const finish = () => {
+    if (id === null) return;
+    navigate(reopen ? href.projectPage(id, 'settings') : href.board(id));
+  };
+  const advance = () => {
+    if (last) finish();
+    else setStep(step + 1);
+  };
 
   const next = async () => {
     if (key === 'source') {
-      if (project !== null) setStep(1);
+      if (created !== null) setStep(1);
       else await source.submit();
       return;
     }
-    if (draft === null || id === null) return;
-    if (key === 'agents') {
-      const e = validateAgentFields(draft);
-      setErrors(e);
-      if (Object.keys(e).length === 0 && !hasBranchingErrors(branchErrors)) setStep(2);
-      return;
-    }
-    if (key === 'allowlist') {
-      setStep(3);
-      return;
-    }
-    if (key === 'context') {
-      const r = draftToRequest(draft, candidates.data);
-      if (!r.ok) {
-        setErrors(r.errors);
-        // A step-2 problem (only possible if the server's defaults were odd): show it there.
-        if (r.errors.projectKey || r.errors.budget || r.errors.model) setStep(1);
+    if (id === null) return;
+    switch (key) {
+      case 'runs':
+      case 'harness':
+        // Nothing to save here: the VM card and the harness ticket act on their own.
+        advance();
+        return;
+      case 'agents': {
+        const e = draft === null ? {} : validateAgentFields(draft);
+        setErrors(e);
+        if (Object.keys(e).length > 0 || hasBranchingErrors(branchErrors)) return;
+        // Sent only when the owner changed it: absent keeps what the project has.
+        const b = draftToStrategy(branching);
+        const branchingChange =
+          b.ok && !sameBranching(branching, savedBranching) ? { branching: b.branching } : {};
+        const providerChange =
+          provider !== null && provider !== savedProvider
+            ? { provider: provider === 'claude-code' ? null : provider }
+            : {};
+        if (await saveStep(AGENT_FIELDS, { ...branchingChange, ...providerChange })) advance();
         return;
       }
-      setErrors({});
-      // The mode, without the legacy allowlist (the server keeps that in step with the mode).
-      const { allowlist: _legacy, ...request } = r.request;
-      // Sent only when the owner changed it: absent keeps what the project has.
-      const b = draftToStrategy(branching);
-      const branchingChange =
-        b.ok && !sameBranching(branching, savedBranching) ? { branching: b.branching } : {};
-      const saved = await save.run(id, {
-        ...request,
-        approvals: { mode: approvalMode, commands: [...(setup.data?.approvals?.commands ?? [])] },
-        ...branchingChange,
-      });
-      if (saved !== null) setStep(4);
-      return;
+      case 'allowlist':
+        if (
+          await saveStep([], {
+            approvals: {
+              mode: approvalMode,
+              commands: [...(setup.data?.approvals?.commands ?? [])],
+            },
+          })
+        )
+          advance();
+        return;
+      case 'context':
+        if (await saveStep(['contextFiles'], {})) advance();
+        return;
+      case 'playbooks':
+        if (await playbooks.run()) advance();
+        return;
+      case 'lead':
+        if (await lead.run()) advance();
+        return;
     }
-    // The chosen workflow (WG-D). The default needs no save: a project without a stored graph
-    // answers today's setup, the same workflow.
-    if (!isDefaultChoice(workflow)) {
-      const graph = choiceGraph(workflow, approvalMode);
-      if ((await saveGraph.run(id, { graph })) === null) return;
-    }
-    navigate(href.board(id));
   };
 
   let body: ReactNode;
   if (key === 'source') {
     body =
-      project === null ? (
+      created === null ? (
         <SourceStep state={source} />
       ) : (
-        <SourceDone project={project} created={created} />
+        <SourceDone project={created} created={createdFresh} />
       );
+  } else if (id === null) {
+    body = null;
+  } else if (key === 'runs') {
+    body = <ProjectVmCard projectId={id} />;
   } else if (key === 'harness') {
     body = (
       <QueryView query={harness}>
@@ -244,20 +336,25 @@ export function NewProjectWizard() {
           <div className="flex flex-col gap-5">
             <HarnessStatusView harness={h} />
             <HarnessCheckList harness={h} />
-            {id !== null && h.state !== 'ready' ? (
+            {h.state !== 'ready' ? (
               <HarnessTicketAction projectId={id} prominent={h.state === 'none'} />
             ) : null}
           </div>
         )}
       </QueryView>
     );
+  } else if (key === 'playbooks') {
+    body = playbooks.view;
+  } else if (key === 'lead') {
+    body = lead.view;
   } else if (draft === null) {
     body = <QueryView query={setup}>{() => null}</QueryView>;
   } else if (key === 'agents') {
     body = (
       <div className="flex flex-col gap-8">
         <AgentFields draft={draft} errors={errors} onChange={change} />
-        <WorkflowTemplateChoice value={workflow} onChange={setWorkflow} />
+        <ProviderSelect value={defaultProvider} onChange={setProvider} />
+        <TeamRoles team={team} defaultProvider={defaultProvider} onChange={changeRole} />
         <Details
           summary={BRANCHING_COPY.wizardSummary}
           testId="wizard-branching"
@@ -289,17 +386,33 @@ export function NewProjectWizard() {
   }
 
   const text = STEP_TEXT[key];
+  const skipNote =
+    key === 'runs'
+      ? V.runs.skipNote
+      : key === 'playbooks'
+        ? V.playbooks.skipNote
+        : key === 'lead'
+          ? V.lead.skipNote
+          : V.skipNote;
+  const title = reopen ? V.reopenTitle : W.title;
+  const name = reopen ? project.data?.name : undefined;
   return (
     <div className="max-w-4xl">
       <PageHeader
-        eyebrow={<a href={href.projects()}>← {W.toProjects}</a>}
-        title={W.title}
-        description={W.description}
+        eyebrow={
+          reopen ? (
+            <a href={href.projectPage(projectId, 'settings')}>← {V.toSettings}</a>
+          ) : (
+            <a href={href.projects()}>← {W.toProjects}</a>
+          )
+        }
+        title={name === undefined ? title : `${title}: ${name}`}
+        description={reopen ? V.reopenDescription : W.description}
       />
-      <Progress current={step} />
+      <Progress keys={keys} current={step} />
       <form
         noValidate
-        aria-label={W.title}
+        aria-label={title}
         onSubmit={(e) => {
           e.preventDefault();
           void next();
@@ -310,7 +423,7 @@ export function NewProjectWizard() {
           description={text.description}
           actions={
             <span className="text-caption text-dim tabular-nums">
-              {W.stepOf(step + 1, STEPS.length)}
+              {W.stepOf(step + 1, keys.length)}
             </span>
           }
           testId={`wizard-step-${key}`}
@@ -318,20 +431,32 @@ export function NewProjectWizard() {
           <div className="flex flex-col gap-6">
             {body}
             <ActionError error={save.error} message={W.saveFailed} />
-            <ActionError error={saveGraph.error} message={WORKFLOW_GRAPH_COPY.wizard.failed} />
-            <div className="-mx-5 -mb-5 flex items-center gap-2 rounded-b-card border-t border-line bg-sunken/40 px-5 py-3">
+            <div className="-mx-5 -mb-5 flex flex-wrap items-center gap-2 rounded-b-card border-t border-line bg-sunken/40 px-5 py-3">
               {step > 0 ? (
                 <Button onClick={() => setStep(step - 1)} disabled={pending}>
                   {W.back}
                 </Button>
               ) : null}
+              {key !== 'source' ? (
+                <span className="ml-auto flex items-center gap-3">
+                  <span className="hidden text-caption text-dim sm:inline">{skipNote}</span>
+                  <Button variant="quiet" onClick={advance} disabled={pending}>
+                    {V.skip}
+                  </Button>
+                </span>
+              ) : null}
               <Button
                 type="submit"
                 variant="primary"
-                className="ml-auto"
-                disabled={pending || (key !== 'source' && draft === null)}
+                className={key === 'source' ? 'ml-auto' : ''}
+                disabled={
+                  pending ||
+                  (key !== 'source' &&
+                    (key === 'agents' || key === 'allowlist' || key === 'context') &&
+                    draft === null)
+                }
               >
-                {nextLabel(key, pending, project === null ? source.draft.mode : null)}
+                {nextLabel(key, last, pending, created === null ? source.draft.mode : null, reopen)}
               </Button>
             </div>
           </div>

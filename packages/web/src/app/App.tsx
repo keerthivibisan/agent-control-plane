@@ -63,7 +63,13 @@ function ProjectScreen({ route }: { route: Extract<Route, { name: 'project' }> }
         <SessionExplorer search={scopedParams(route.params, projectId)} projectId={projectId} />
       );
     case 'settings':
-      return <ProjectSettings key={projectId} id={projectId} />;
+      return (
+        <ProjectSettings
+          key={projectId}
+          id={projectId}
+          wizard={route.params.get('wizard') === '1'}
+        />
+      );
     case 'skills':
       return (
         <SkillsPage

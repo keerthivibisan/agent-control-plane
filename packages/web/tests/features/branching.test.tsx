@@ -1077,6 +1077,11 @@ describe('New project wizard: the optional branching strategy', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'web-app' } });
     fireEvent.change(screen.getByLabelText('Folder path'), { target: { value: '/work/web-app' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+    const nextStep = () => fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByTestId('wizard-step-runs');
+    nextStep();
+    await screen.findByTestId('wizard-step-harness');
+    nextStep();
     const agents = await screen.findByTestId('wizard-step-agents');
     const section = await within(agents).findByTestId('wizard-branching');
     expect(section.hasAttribute('open')).toBe(false);
@@ -1084,13 +1089,9 @@ describe('New project wizard: the optional branching strategy', () => {
     expect(within(section).getAllByTestId('branching-preview-name')[0]?.textContent).toBe(
       'feature/WEB-12-add-saved-searches',
     );
-    const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    next();
+    // The team step saves on its own, with the branching strategy.
+    nextStep();
     await screen.findByTestId('wizard-step-allowlist');
-    next();
-    await screen.findByTestId('wizard-step-context');
-    next();
-    await screen.findByTestId('wizard-step-harness');
     expect(s.calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
       branching: { preset: 'git-flow', baseBranch: 'develop', defaultTargetBranch: 'develop' },
     });
