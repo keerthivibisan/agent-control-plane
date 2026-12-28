@@ -277,7 +277,10 @@ nothing in §0.1 to §0.6. In a `guided` or `open` run:
   decision. The wait does not count toward the run's time limit (`trackOwnerWait`). After a
   restart the run keeps its hold, marked recovered, with its briefs from the snapshot, and
   records one `hold-closed` decision with the label `restart`; nothing starts by itself, and the
-  owner's **Continue** starts the playbook in the snapshot.
+  owner's **Continue** starts the playbook in the snapshot. **Stop all** clears the hold (or the
+  recovered hold) and records `hold-closed` with the label `stopped`; no choice, close or Continue
+  works on a stopping or ended run. A stored hold without its briefs is dropped on restart like an
+  interrupted run.
 - **`choose_playbook`** (standing lead only). One call per hold; only a playbook the owner marked
   `selectableByLead` that passes the floor; in `open`, with at most 4 blocks added from the
   owner's other playbooks.

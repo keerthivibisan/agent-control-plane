@@ -51,7 +51,7 @@ export type RunDecisionKind = z.infer<typeof RunDecisionKindSchema>;
 export const RunDecisionBySchema = z.enum(['lead', 'owner', 'app']);
 export type RunDecisionBy = z.infer<typeof RunDecisionBySchema>;
 /** What closed a hold when the lead did not (ADR-0046 §7.4; `restart`: the app restarted). */
-export const HOLD_CLOSERS = ['owner', 'lead-off', 'timeout', 'restart'] as const;
+export const HOLD_CLOSERS = ['owner', 'lead-off', 'timeout', 'restart', 'stopped'] as const;
 export type HoldCloser = (typeof HOLD_CLOSERS)[number];
 
 /** One decision of a run, as the owner sees it (ADR-0046 §9). Short text, never a transcript. */
@@ -132,11 +132,22 @@ const EDITING_ROLE_KEYS = ['worker', 'tester'];
  * sends it to the owner takes the owner's decision away.
  */
 function checksKey(node: Extract<WorkflowNodeV3, { type: 'checks' }>): string {
-  const { place, select, onFailure } = checkBlockOf(node);
+  return `${checksBase(node)}|${checkBlockOf(node).onFailure}`;
+}
+
+/** The same without the failure route: where it runs and which checks. */
+function checksBase(node: Extract<WorkflowNodeV3, { type: 'checks' }>): string {
+  const { place, select } = checkBlockOf(node);
   const names =
     select.kind === 'required' ? [] : select.kind === 'ids' ? [...select.ids] : [...select.labels];
-  return `${place}|${select.kind}|${names.sort().join(',')}|${onFailure}`;
+  return `${place}|${select.kind}|${names.sort().join(',')}`;
 }
+
+const ROUTE_WORDS: Record<string, string> = {
+  owner: 'the owner',
+  lead: 'the lead',
+  helper: 'the helper that wrote the change',
+};
 
 function effectiveMode(node: AgentNode, projectMode: ApprovalMode): ApprovalMode {
   return node.approvalMode ?? projectMode;
@@ -170,12 +181,21 @@ export function floorIssues(
     }
   }
   const chosenChecks = new Set<string>();
-  for (const node of chosen.nodes) if (node.type === 'checks') chosenChecks.add(checksKey(node));
+  const chosenBases = new Set<string>();
+  for (const node of chosen.nodes) {
+    if (node.type !== 'checks') continue;
+    chosenChecks.add(checksKey(node));
+    chosenBases.add(checksBase(node));
+  }
   for (const node of floor.nodes) {
     if (node.type === 'checks' && !chosenChecks.has(checksKey(node))) {
+      // Only the route differs: say so, or the owner reads "lacks" about a block the playbook has.
+      const route = checkBlockOf(node).onFailure;
       issues.push({
         part: 'checks',
-        message: `The playbook lacks the Checks block "${node.label}" (the same checks at the same place).`,
+        message: chosenBases.has(checksBase(node))
+          ? `The playbook has the Checks block "${node.label}" but not with failures going to ${ROUTE_WORDS[route] ?? route}, as in the project's own flow.`
+          : `The playbook lacks the Checks block "${node.label}" (the same checks at the same place).`,
       });
     }
   }

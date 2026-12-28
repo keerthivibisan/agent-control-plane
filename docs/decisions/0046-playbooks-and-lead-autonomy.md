@@ -238,7 +238,11 @@ names and schemas from that definition, so a Codex lead has them exactly as a Cl
    it was accepted, else the one the run was created with). The hold's briefs are stored with the
    snapshot (made from the ticket's own text, which the app already stores) so Continue can start
    the run. A recovered hold takes no choice from the lead, no limit runs, and nothing starts by
-   itself; a `hold-closed` decision with the label `restart` is recorded once.
+   itself; a `hold-closed` decision with the label `restart` is recorded once. A hold stored
+   without its briefs (a run kept by an older version) cannot be continued: a restart drops it like
+   any interrupted run, and Continue refuses an empty lead brief. **Stop all clears an open or
+   recovered hold** and records a `hold-closed` decision with the label `stopped`; a choice, a
+   close and Continue are refused on a stopping or ended run.
 6. **The hold's time does not count toward `runTimeoutMs`**: the run's clock starts when the hold
    closes.
 7. A project in `strict`, a per-ticket lead, a project whose lead is off, and a run whose

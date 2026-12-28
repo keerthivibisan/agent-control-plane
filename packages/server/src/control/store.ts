@@ -20,6 +20,7 @@ import {
   DEFAULT_RUN_LIMITS,
   EMPTY_LEDGER,
   isLiveAgentStatus,
+  isTerminalRunStatus,
   type EngineAgent,
   type EngineApproval,
   type EngineChange,
@@ -807,7 +808,13 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         if (snapshot.leadAutonomy !== undefined) state.leadAutonomy = snapshot.leadAutonomy;
         // ADR-0046 §7.5: the hold with its briefs. Recovery marks it recovered; the owner's
         // Continue starts the playbook of the snapshot's graph with these briefs.
-        if (snapshot.hold !== undefined && snapshot.graph?.version === 3) {
+        // Only for a run that can still wait: a run the build before the Stop fix ended while it
+        // was held keeps a stale hold in its snapshot, and a finished run shows none.
+        if (
+          snapshot.hold !== undefined &&
+          snapshot.graph?.version === 3 &&
+          !isTerminalRunStatus(run.status)
+        ) {
           const briefs = snapshot.hold.ticket;
           state.hold = {
             openedAt: snapshot.hold.openedAt,

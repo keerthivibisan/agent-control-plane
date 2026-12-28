@@ -15,6 +15,8 @@ import {
   createRun,
   isHoldOverdue,
   ownerChat,
+  cancelRun,
+  completeCancellation,
   recoverAfterRestart,
   runWorkingMs,
 } from '../src/index.js';
@@ -271,7 +273,7 @@ describe('the floor (ADR-0046 §4.4), refusal by part', () => {
   it('a Checks block whose failures go to the lead, where the floor sends them to the owner', () => {
     const route = (r: 'owner' | 'lead') =>
       swap(todays(), (n) => (n.type === 'checks' ? { ...n, onFailure: r } : n));
-    expect(refusedFor(route('owner'), route('lead'))).toContain('lacks the Checks block');
+    expect(refusedFor(route('owner'), route('lead'))).toContain('failures going to the owner');
   });
 
   it("the owner's own start is not held to the floor", () => {
@@ -422,5 +424,89 @@ describe('the hold closes without a choice (ADR-0046 §7.4)', () => {
 
   it('Continue refuses a hold that is still open (nothing was recovered)', () => {
     expect(refused(continueStages(held(), makeCtx(4000)))).toBe('run-not-active');
+  });
+});
+
+/** The run with its hold's lead brief replaced (an older version kept none). */
+function withLeadBrief(state: RunState, leadPrompt: string, recovered = false): RunState {
+  const hold = state.hold;
+  if (hold === undefined) throw new Error('the run has no hold');
+  return {
+    ...state,
+    hold: {
+      ...hold,
+      ...(recovered && { recovered: true as const }),
+      ticket: { ticketId: TICKET, leadPrompt },
+    },
+  };
+}
+const withoutBrief = (recovered = false): RunState => withLeadBrief(held(), '', recovered);
+
+describe('Stop on a run that waits for the playbook (ADR-0046 §7)', () => {
+  it('Stop in the hold clears it and records why; nothing can start the run afterwards', () => {
+    const r = ok(cancelRun(held(), makeCtx(2000)));
+    expect(r.state.hold).toBeUndefined();
+    expect(r.state.run.status).toBe('CANCELLING');
+    expect(r.state.decisions?.map((d) => [d.kind, d.by, d.subject.label])).toEqual([
+      ['hold-closed', 'app', 'stopped'],
+    ]);
+    expect(r.effects.some((e) => e.type === 'start-agent')).toBe(false);
+    expect(refused(choose(r.state, todays()))).toBe('invalid-input');
+    expect(refused(closeHold(r.state, 'owner', makeCtx(3000)))).toBe('invalid-input');
+    // The stop ends; the run stays stopped.
+    const ended = ok(completeCancellation(r.state, makeCtx(4000))).state;
+    expect(ended.run.status).toBe('CANCELLED');
+    expect(refused(choose(ended, todays()))).toBe('invalid-input');
+    expect(refused(closeHold(ended, 'timeout', makeCtx(5000)))).toBe('invalid-input');
+  });
+
+  it('Stop on a recovered hold clears it too, after the restart record', () => {
+    const recovered = ok(recoverAfterRestart(held(), makeCtx(3000))).state;
+    const r = ok(cancelRun(recovered, makeCtx(4000)));
+    expect(r.state.hold).toBeUndefined();
+    expect(r.state.decisions?.map((d) => d.subject.label)).toEqual(['restart', 'stopped']);
+    expect(refused(continueStages(r.state, makeCtx(5000)))).toBe('run-cancelling');
+  });
+
+  it('a choice and a close refuse a stopping or ended run on their own, whatever the hold says', () => {
+    for (const status of ['CANCELLING', 'CANCELLED', 'FAILED'] as const) {
+      const s = { ...held(), run: { ...held().run, status } };
+      expect(s.hold).toBeDefined();
+      expect(message(choose(s, todays()))).toContain('that time is over');
+      expect(message(choose(s, todays(), 'owner'))).toContain('that time is over');
+      expect(refused(closeHold(s, 'owner', makeCtx(3000)))).toBe('invalid-input');
+      expect(refused(closeHold(s, 'timeout', makeCtx(3000)))).toBe('invalid-input');
+    }
+  });
+});
+
+describe('a stored hold without its briefs (ADR-0046 §7.5)', () => {
+  it('a restart drops it as it would any interrupted run, and records the restart', () => {
+    const r = ok(recoverAfterRestart(withoutBrief(), makeCtx(3000)));
+    expect(r.state.hold).toBeUndefined();
+    expect(r.state.run.status).toBe('NEEDS_REVIEW');
+    expect(r.state.decisions?.map((d) => [d.kind, d.subject.label])).toEqual([
+      ['hold-closed', 'restart'],
+    ]);
+    expect(r.effects).toEqual([]);
+  });
+
+  it('one already marked recovered is dropped without a second record', () => {
+    const first = ok(recoverAfterRestart(held(), makeCtx(3000))).state;
+    const legacy = withLeadBrief(first, '');
+    const r = ok(recoverAfterRestart(legacy, makeCtx(3500)));
+    expect(r.state.hold).toBeUndefined();
+    expect(r.state.decisions).toHaveLength(1);
+  });
+
+  it('Continue refuses a recovered hold with an empty lead brief and starts nothing', () => {
+    const s = withoutBrief(true);
+    const r = continueStages(s, makeCtx(4000));
+    expect(refused(r)).toBe('invalid-input');
+    expect(s.hold).toBeDefined();
+    expect(s.agents.map((a) => a.kind)).toEqual(['lead']);
+    // A blank brief is no brief.
+    const blank = withLeadBrief(s, '  ', true);
+    expect(refused(continueStages(blank, makeCtx(4000)))).toBe('invalid-input');
   });
 });
