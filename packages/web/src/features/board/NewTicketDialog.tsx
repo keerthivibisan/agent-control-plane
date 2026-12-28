@@ -6,7 +6,7 @@ import {
   type TicketType,
 } from '@acp/core';
 import type { TicketDto } from '@acp/core/api';
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { hintClass, inputClass, labelClass } from '../../components/Input';
@@ -134,10 +134,9 @@ export function NewTicketDialog({
     lead.dispatch === 'enabled';
   const leaving = mayLeave && type === LET_LEAD_DECIDE;
   // The choice only exists while the option is offered: when the autonomy or the lead changes under
-  // an open dialog, the type goes back to a Feature, which is then sent like any picked type.
-  useEffect(() => {
-    if (!mayLeave && type === LET_LEAD_DECIDE) setType('feature');
-  }, [mayLeave, type]);
+  // an open dialog, the type goes back to a Feature, which is then sent like any picked type
+  // (state adjusted while rendering, as React advises for a value derived from other state).
+  if (!mayLeave && type === LET_LEAD_DECIDE) setType('feature');
   const [priority, setPriority] = useState<TicketPriority>('medium');
   const [labels, setLabels] = useState('');
   const [description, setDescription] = useState('');

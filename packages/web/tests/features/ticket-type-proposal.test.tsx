@@ -125,11 +125,11 @@ describe('New ticket: when the option goes away', () => {
     fireEvent.change(within(dialog).getByLabelText(D.type), { target: { value: 'lead-decides' } });
     // The lead is switched off while the dialog is open.
     current = lead({ enabled: false });
-    await act(async () => {
+    act(() => {
       store.invalidate(() => true);
     });
     await waitFor(() => expect(hasLeave(dialog)).toBe(false));
-    expect((within(dialog).getByLabelText(D.type) as HTMLSelectElement).value).toBe('feature');
+    expect(within(dialog).getByLabelText<HTMLSelectElement>(D.type).value).toBe('feature');
     fireEvent.click(within(dialog).getByRole('button', { name: D.create }));
     await waitFor(() => expect(s.calls.some((c) => c.method === 'POST')).toBe(true));
     expect(s.calls.find((c) => c.method === 'POST')?.body).toMatchObject({ type: 'feature' });
