@@ -7,6 +7,7 @@ import {
   APPROVAL_TIMEOUT_MS,
   HARD_MAX_DEPTH,
   type AgentVmSpec,
+  type RunPlaybook,
   isEmptyStartingPoints,
   isPathInside,
   renderStartingPoints,
@@ -375,6 +376,12 @@ export interface TicketRunInput {
   graphContext?: CompileContext;
   /** Runs in the same transaction as the new run's insert (the ticket's status and current run). */
   inTransaction?: (runId: string) => void;
+  /**
+   * ADR-0046 §2: the playbook the run follows, recorded with the run in the same transaction (id
+   * and name as they are at Start; null for the workflow computed for a project with no saved
+   * playbook). Absent: nothing is recorded (runs made by tests and by callers before playbooks).
+   */
+  playbook?: RunPlaybook;
 }
 
 export interface ControlServiceDeps {
@@ -4040,6 +4047,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     // ADR-0021: absent for runs before it, so their detail is unchanged.
     const policy = live.state.approvalPolicy;
     if (policy !== undefined) dto.approvalMode = policy.mode;
+    // ADR-0046 §2: absent for runs before playbooks, so their detail is unchanged.
+    const playbook = store.repos.runs.getPlaybook(runId);
+    if (playbook !== null && playbook !== undefined) dto.playbook = playbook;
     const integration = live.state.integration;
     if (integration !== undefined) {
       const branch = store.loopRepos.ticketBranches.getByRun(runId);
@@ -4713,11 +4723,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         null,
         result.state,
         result.effects,
-        inTransaction === undefined && !standing
+        inTransaction === undefined && !standing && input.playbook === undefined
           ? undefined
           : () => {
               inTransaction?.(runId);
               if (standing) store.repos.runs.setLeadMode(runId, 'standing');
+              // ADR-0046 §2: the playbook's id, its name as it is now, and who picked it.
+              if (input.playbook !== undefined) store.repos.runs.setPlaybook(runId, input.playbook);
             },
       );
       const live = newLive(result.state);

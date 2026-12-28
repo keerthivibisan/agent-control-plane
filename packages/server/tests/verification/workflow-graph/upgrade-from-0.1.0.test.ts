@@ -308,18 +308,20 @@ describe(
       // Every row v0.1.0 wrote, and every row the new build wrote for version 1 runs (agent stages,
       // deciders, plan steps), still reads in v0.1.0. What does not: the new run's snapshot (its
       // `graph` and `graphContext` keys fail v0.1.0's strict snapshot parser) and the graph saved
-      // as version 2. In v0.1.0 those fail the run's page and its ticket's page, and the project's
-      // Workflow page (see WG-V.md, finding R1).
+      // as version 2. In v0.1.0 that fails the run's page and its ticket's page (see WG-V.md,
+      // finding R1). Since ADR-0046 a saved graph is a playbook and `project_workflow` is never
+      // written again, so the project's version 1 row (saved in `savedV2ProjectId`) stays readable:
+      // rolling back loses the playbook, not the Workflow page.
+      expect(savedV2ProjectId).not.toBe('');
       expect(report.unreadableIds).toEqual({
         'orchestration_runs.limits': [newRunId],
-        'project_workflow.workflow': [savedV2ProjectId],
+        'project_workflow.workflow': [],
         'agent_runs.stage': [],
         'change_reviews.decided_by': [],
         'ticket_plans.steps': [],
       });
       expect(Object.keys(report.reasons).sort()).toEqual([
         'orchestration_runs.limits: invalid limits',
-        expect.stringMatching(/^project_workflow\.workflow: /),
       ]);
       expect(report.rows['agent_runs.stage']).toBeGreaterThan(10);
       expect(report.rows['change_reviews.decided_by']).toBeGreaterThan(3);

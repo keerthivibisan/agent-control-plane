@@ -21,7 +21,7 @@ import {
   WorkflowGraphDtoSchema,
 } from '@acp/core/api';
 import { createRedesignRepositories } from '@acp/db';
-import { setupBoard } from '../board/helpers.js';
+import { BOARD_NOW, setupBoard } from '../board/helpers.js';
 
 type Board = Awaited<ReturnType<typeof setupBoard>>;
 
@@ -137,7 +137,12 @@ describe('GET /api/projects/:id/workflow-graph (ADR-0023)', () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
     const v1 = { plannerMode: 'separate' as const, stages: base.stages };
-    expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, v1)).status).toBe(200);
+    // A project that saved a version 1 workflow under 0.5.0: its row, which nothing has
+    // materialised (ADR-0046 §11.2).
+    createRedesignRepositories(s.db, { now: () => BOARD_NOW }).workflow.put({
+      projectId: s.project.id,
+      ...v1,
+    });
     const dto = WorkflowGraphDtoSchema.parse((await s.get(path(s))).body);
     expect(dto.stored).toBe('v1');
     expect(dto.updatedAt).toBe('2026-10-16T09:00:00.000Z');
@@ -176,9 +181,13 @@ describe('PUT /api/projects/:id/workflow-graph (ADR-0023)', () => {
       s.notices.some((n) => n.kind === 'projects-changed' && n.projectIds.includes(s.project.id)),
     ).toBe(true);
     expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body)).toEqual(dto);
-    expect(createRedesignRepositories(s.db).workflow.stored(s.project.id)).toMatchObject({
-      kind: 'v3',
+    // ADR-0046 §11.3: the default playbook holds it; project_workflow is never written again.
+    const repos = createRedesignRepositories(s.db);
+    expect(repos.playbooks.getDefault(s.project.id)).toMatchObject({
+      name: 'Default workflow',
+      graph: migrateWorkflowV2(graph),
     });
+    expect(repos.workflow.isStored(s.project.id)).toBe(false);
   });
 
   it('round-trips a version 3 graph with researchers, two planners and labelled arrows', async () => {
@@ -301,11 +310,17 @@ describe('version 1 routes once a graph is stored (ADR-0023 §9)', () => {
     );
   });
 
-  it('keep working for a version 1 project', async () => {
+  it('keep working for a version 1 project, until the first save of a playbook', async () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
     const body = { plannerMode: 'lead' as const, stages: base.stages };
+    createRedesignRepositories(s.db).workflow.put({ projectId: s.project.id, ...body });
+    const get = await s.get(`/api/projects/${s.project.id}/workflow`);
+    expect(get.status).toBe(200);
+    // The first PUT is the first save (ADR-0046 §11.3): the converted graph is the default
+    // playbook, and from then on the project's workflow is a graph.
     expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, body)).status).toBe(200);
-    expect((await s.get(`/api/projects/${s.project.id}/workflow`)).status).toBe(200);
+    expect((await s.get(`/api/projects/${s.project.id}/workflow`)).status).toBe(409);
+    expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
   });
 });

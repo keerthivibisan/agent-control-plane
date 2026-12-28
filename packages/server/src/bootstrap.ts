@@ -391,8 +391,19 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // An accepted `yield_lead` tells the loop, which is made after the control service.
   const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
   const redesignRepos = createRedesignRepositories(db, { now });
+  // ADR-0046 §11.2: a project that stores a version 2 or 3 workflow graph gets its default
+  // playbook now (and again on its first read, so a project added later is covered too). A
+  // version 1 workflow or none is left to be computed at each Start until the owner first saves.
+  const materialised = redesignRepos.playbooks.materialiseStored();
+  if (materialised.made.length > 0 || materialised.failed.length > 0) {
+    logger.log(materialised.failed.length > 0 ? 'warn' : 'info', 'default playbooks materialised', {
+      made: materialised.made.length,
+      failed: materialised.failed.length,
+    });
+  }
   const leadFlowIssues = createLeadFlowIssues({
     workflow: redesignRepos.workflow,
+    playbooks: redesignRepos.playbooks,
     setup: workspaceRepos.projectSetup,
     logger,
   });

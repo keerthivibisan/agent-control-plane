@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { defaultProjectWorkflow } from '@acp/core';
+import { defaultProjectWorkflow, migrateWorkflowV1ToV3 } from '@acp/core';
 import { CSRF_HEADER, ProjectWorkflowDtoSchema, type UpdateWorkflowRequest } from '@acp/core/api';
 import { createRedesignRepositories } from '@acp/db';
 import { setupBoard } from '../board/helpers.js';
@@ -83,9 +83,18 @@ describe('PUT /api/projects/:id/workflow (R-G)', () => {
       s.notices.some((n) => n.kind === 'projects-changed' && n.projectIds.includes(s.project.id)),
     ).toBe(true);
 
+    // ADR-0046 §11.3: the first save. The stages became a graph (with the project's mode) that is
+    // the default playbook; project_workflow was not written, and the version 1 read is the 409
+    // a stored graph always gave.
     const again = await s.get(`/api/projects/${s.project.id}/workflow`);
-    expect(dtoOf(again).workflow).toEqual(dto.workflow);
-    expect((await s.workflow.effective(s.project.id)).v1).toEqual(dto.workflow);
+    expect(again.status).toBe(409);
+    expect(errorCode(again)).toBe('workflow_is_graph');
+    const repos = createRedesignRepositories(s.db);
+    expect(repos.workflow.isStored(s.project.id)).toBe(false);
+    const effective = await s.workflow.effective(s.project.id);
+    expect(effective.stored).toBe('v3');
+    expect(effective.graph).toEqual(migrateWorkflowV1ToV3(dto.workflow, { projectMode: 'manual' }));
+    expect(repos.playbooks.getDefault(s.project.id)?.name).toBe('Default workflow');
   });
 
   it('round-trips stage agent files; a stage without one stays without (R-I)', async () => {
@@ -102,8 +111,11 @@ describe('PUT /api/projects/:id/workflow (R-G)', () => {
     expect(saved['code-review'].agent).toBeNull();
     expect(saved['unit-tests'].agent).toBe('gone-agent');
     expect(saved.helpers).not.toHaveProperty('agent');
-    const again = dtoOf(await s.get(`/api/projects/${s.project.id}/workflow`));
-    expect(again.workflow.stages).toEqual(saved);
+    // The stage files are on the graph's blocks (the stage ids are the block ids).
+    const graph = (await s.workflow.effective(s.project.id)).graph;
+    const agentOfNode = (id: string) => graph.nodes.find((n) => n.id === id);
+    expect(agentOfNode('plan')).toMatchObject({ agent: 'planner-style' });
+    expect(agentOfNode('unit-tests')).toMatchObject({ agent: 'gone-agent' });
 
     const bad = update();
     bad.stages.plan = { ...bad.stages.plan, agent: '../../etc/passwd' };

@@ -191,6 +191,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
             createWorkspaceRepositories(db).projectVm.get(projectId) !== undefined,
           flowIssuesOf: createLeadFlowIssues({
             workflow: createRedesignRepositories(db, { now }).workflow,
+            playbooks: createRedesignRepositories(db, { now }).playbooks,
             setup: createWorkspaceRepositories(db, { now }).projectSetup,
             logger,
           }),

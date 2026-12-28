@@ -17,6 +17,8 @@ import { effectiveWorkflow } from '../workflow/graph.js';
  */
 export function createLeadFlowIssues(deps: {
   workflow: Pick<RedesignRepositories['workflow'], 'stored'>;
+  /** The default playbook, when the project has one (ADR-0046 §11). */
+  playbooks?: Pick<RedesignRepositories['playbooks'], 'getDefault' | 'materialiseStored'>;
   setup: { get(projectId: string): Pick<ProjectAgentSetup, 'allowlist' | 'approvals'> | undefined };
   logger: Logger;
 }): (projectId: string) => readonly string[] | undefined {
@@ -25,6 +27,10 @@ export function createLeadFlowIssues(deps: {
       const stored = deps.workflow.stored(projectId);
       const setup = deps.setup.get(projectId);
       if (stored === undefined) return undefined;
+      // ADR-0046 §11: the default playbook is the project's workflow once it exists.
+      deps.playbooks?.materialiseStored(projectId);
+      const playbook = deps.playbooks?.getDefault(projectId);
+      if (playbook !== undefined) return projectLeadFlowIssues(playbook.graph);
       const mode = setup === undefined ? DEFAULT_APPROVAL_MODE : approvalsOf(setup).mode;
       return projectLeadFlowIssues(effectiveWorkflow(stored, mode).graph);
     } catch (error) {
