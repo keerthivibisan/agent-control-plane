@@ -107,7 +107,7 @@ describe.skipIf(!enabled)(
         value: undefined,
       });
       ws.projectVm.insert({ projectId, name, memoryMiB: 1024, workspace });
-    });
+    }, 900_000); // creating a VM can take minutes (pull, boot)
 
     afterAll(() => {
       try {
@@ -118,7 +118,7 @@ describe.skipIf(!enabled)(
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
       rmSync(workspace, { recursive: true, force: true });
-    });
+    }, 120_000);
 
     it('adds, lists, covers and removes a rule for this VM only, under any global policy', async () => {
       const added = await sbx.policyAllow(name, 'example.com:443');
