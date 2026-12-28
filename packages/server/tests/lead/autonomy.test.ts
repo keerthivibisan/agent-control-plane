@@ -281,6 +281,8 @@ describe('Stop on a run that waits for the playbook (ADR-0046 §7)', () => {
   it('Stop in the hold leaves no hold; the sweep and a late choice then do nothing', async () => {
     const { s } = await guidedBoard();
     const { runId } = await s.start();
+    const original = (await detailOf(s, runId)).playbook?.id ?? '';
+    expect(original).not.toBe('');
     expect((await s.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
     await s.settle();
     const run = await detailOf(s, runId);
@@ -297,10 +299,36 @@ describe('Stop on a run that waits for the playbook (ADR-0046 §7)', () => {
     await s.settle();
     expect(await decisionsOf(s, runId)).toHaveLength(1);
     // "Start with" and the lead's choice are refused on the stopped run.
-    expect(
-      (await s.post(`/api/runs/${runId}/playbook`, { playbookId: 'x' })).status,
-    ).toBeGreaterThanOrEqual(400);
+    const late = await s.post(`/api/runs/${runId}/playbook`, { playbookId: original });
+    expect(late.status).toBe(409);
+    expect(JSON.stringify(late.body)).toContain('no_playbook_hold');
     expect(s.fake.agents.filter((a) => a.spec.kind !== 'lead')).toHaveLength(0);
+  });
+
+  it('a finished run whose old snapshot still holds a hold shows none and records nothing', async () => {
+    const { s } = await guidedBoard();
+    const { runId } = await s.start();
+    const audit = createRedesignRepositories(s.db).runAudit;
+    const held = audit.getRunSnapshot(runId);
+    if (held?.hold === undefined) throw new Error('the run stored no hold');
+    expect((await s.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
+    await s.settle();
+    expect((await detailOf(s, runId)).status).toBe('CANCELLED');
+    // What the build before the Stop fix left behind: a stopped run with its hold still stored.
+    audit.setRunSnapshot(runId, { ...(audit.getRunSnapshot(runId) ?? held), hold: held.hold });
+    const again = await setupBoard({
+      reopen: { dbPath: s.dbPath, repo: s.repo, dataDir: s.dataDir },
+    });
+    const run = RunDetailDtoSchema.parse((await again.get(`/api/runs/${runId}`)).body);
+    expect(run.status).toBe('CANCELLED');
+    expect(run.hold ?? null).toBeNull();
+    again.clock.now = new Date(again.clock.now.getTime() + PLAYBOOK_HOLD_MS + 1000);
+    again.control.sweep();
+    await again.settle();
+    const kept = (await again.get(`/api/runs/${runId}/decisions`)).body as {
+      decisions: { subject: { label: string } }[];
+    };
+    expect(kept.decisions.map((d) => d.subject.label)).toEqual(['stopped']);
   });
 
   it('Stop on a recovered hold leaves no hold either, and Continue is refused', async () => {
@@ -357,7 +385,12 @@ describe('a restart (ADR-0046 §7.5)', () => {
         .some((c) => c.body.includes('wait for the lead')),
     ).toBe(true);
     // A choice cannot be made any more, and "Start with" has no planner left to choose from.
-    expect((await again.post(`/api/runs/${runId}/playbook`, { playbookId: 'x' })).status).toBe(409);
+    const late = await again.post(`/api/runs/${runId}/playbook`, {
+      playbookId: run.playbook?.id ?? '',
+    });
+    expect(run.playbook?.id).toBeDefined();
+    expect(late.status).toBe(409);
+    expect(JSON.stringify(late.body)).toContain('no_playbook_hold');
     // The owner's Continue starts the playbook in the snapshot, with the briefs stored with it.
     const go = await again.post(`/api/runs/${runId}/continue`, {});
     expect(go.status, JSON.stringify(go.body).slice(0, 300)).toBe(200);

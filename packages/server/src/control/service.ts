@@ -100,6 +100,7 @@ import {
   isApprovalOverdue,
   isHoldOverdue,
   isRunOverdue,
+  isTerminalRunStatus,
   leadHasEnded,
   leadToolCall,
   ownerChat,
@@ -4313,7 +4314,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       dto.decisions = [...live.state.decisions];
     }
     const hold = live.state.hold;
-    if (hold !== undefined) {
+    // A finished run has no hold to show, whatever an old snapshot kept.
+    if (hold !== undefined && !isTerminalRunStatus(live.state.run.status)) {
       dto.hold = {
         openedAt: hold.openedAt,
         expiresAt: new Date(Date.parse(hold.openedAt) + PLAYBOOK_HOLD_MS).toISOString(),
