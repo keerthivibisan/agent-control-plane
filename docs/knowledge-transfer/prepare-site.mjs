@@ -18,7 +18,6 @@ const files = [
   'PUBLISHING.md',
   'LINKEDIN.md',
   'COMPLETION.md',
-  'pages-workflow.example.yml',
 ];
 for (const file of files) {
   if (file === 'README.md') {
