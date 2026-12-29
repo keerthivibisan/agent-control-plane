@@ -51,6 +51,12 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplateInfo[] = Object.freeze
     description:
       'For a feature ticket, a behaviour analyst writes the scenarios first; then scenario tests and the code are written at the same time, merged, and a tester runs everything together. Bug and other tickets skip the analysis and the scenario tests.',
   },
+  {
+    id: 'bug-fix',
+    name: 'Bug fix',
+    description:
+      'A planner finds the cause, a helper fixes it, a change reviewer sends the change back until it is right, and a tester runs the tests on the merged work; failing tests go back to the helper (up to 2 rounds).',
+  },
 ]);
 
 export interface WorkflowTemplateOptions {

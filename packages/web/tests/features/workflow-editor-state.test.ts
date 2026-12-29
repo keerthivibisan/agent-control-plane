@@ -38,10 +38,6 @@ import {
   type EditorState,
 } from '../../src/features/workflow/editor/state';
 import { restoredGraph, templateGraph } from '../../src/features/workflow/editor/templates';
-import {
-  choiceGraph,
-  isDefaultChoice,
-} from '../../src/features/project-setup/WorkflowTemplateChoice';
 
 /*
  * WG-D: the graph editor's pure parts. The reducer (add, remove, connect, refused links,
@@ -461,8 +457,11 @@ describe('linking and drawing (v0.3.0 D-C)', () => {
       const cols = columnIndexOf(g);
       const drawn = drawnLinks(view, pos, planLinks(view, pos, cols), cols);
       // The hand-built graph reworks one of two stacked helpers from the lead while it assigns
-      // both: one crossing is left there; every template draws without any.
-      expect(countConflicts(drawn)).toBeLessThanOrEqual(g.template === 'custom' ? 1 : 0);
+      // both: one crossing is left there. The bug-fix template's When arrow runs from the Tester
+      // back to the helpers, across the findings and merge links: two crossings. Every other
+      // template draws without any.
+      const allowed = g.template === 'custom' ? 1 : g.template === 'bug-fix' ? 2 : 0;
+      expect(countConflicts(drawn)).toBeLessThanOrEqual(allowed);
     }
   });
 });
@@ -490,13 +489,5 @@ describe('templates and restore', () => {
     const legacy = parse(migratedGraph()).legacyV1;
     if (legacy === undefined) throw new Error('fixture has no legacyV1');
     expect(sameGraph(restoredGraph(legacy, 'auto-edits'), v3(parse(migratedGraph())))).toBe(true);
-  });
-
-  it('the wizard saves nothing for the default, and a custom graph for "Build my own"', () => {
-    expect(isDefaultChoice({ template: 'todays-setup', planner: false })).toBe(true);
-    expect(isDefaultChoice({ template: 'todays-setup', planner: true })).toBe(false);
-    const own = choiceGraph({ template: 'custom', planner: false }, 'auto-edits');
-    expect(own.template).toBe('custom');
-    expect(sameGraph({ ...own, template: 'todays-setup' }, todays())).toBe(true);
   });
 });

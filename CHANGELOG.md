@@ -26,6 +26,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `repeat_loop` on Claude and Codex. Migration 0027 is additive (`project_setup.lead_autonomy`,
   `orchestration_runs.lead_autonomy` and `run_decisions`). New projects stay strict until the
   setup wizard (step E); tested with fake agents only.
+- **The project setup wizard** (ADR-0046 step E). New projects go through eight steps: Folder,
+  Where it runs, Checks, Team, Approvals, Files, Workflows and Lead. Every step after the folder
+  can be skipped, and a skipped step changes nothing, so today's defaults stay. Team adds the
+  default provider and a provider, model and effort per role. Workflows makes a workflow per
+  ticket type: Features follow the behaviour-driven flow, Bugs a new **Bug fix** template (planner,
+  helper, change reviewer, tester, and a When arrow from a test failure back to the helper) and
+  Chores the lead alone. The change reviewer is marked required. Lead switches the lead on or off
+  with the existing rules; its autonomy and required-block choices say "Coming with the lead
+  modes" until those exist; a project the wizard makes gets `guided` with the change reviewer
+  required when it is made. The workflows follow only what was saved with Next (the approval mode
+  and the team), never a choice that was skipped, and a planned name that is taken gets a free one
+  ("Bug flow 2"). Re-open the wizard any time from **Settings → Setup guide**. No new server routes
+  or migrations; the wizard's progress is not stored.
 - **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
   the project's playbooks: create one from a template, rename it, map ticket types to it, make it
   the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at

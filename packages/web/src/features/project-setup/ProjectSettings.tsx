@@ -4,12 +4,15 @@ import {
   type LeadAutonomy,
   type ManagedProviderId,
 } from '@acp/core';
+import { approvalsOf, type ManagedProviderId } from '@acp/core';
 import type { ContextCandidateDto, ProjectAgentSetupDto, ProjectDto } from '@acp/core/api';
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, ButtonLink } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { AutomationCard } from './AutomationCard';
+import { SetupWizard } from './NewProjectWizard';
 import { ProjectVmCard } from './ProjectVmCard';
+import { ProviderSelect } from './ProviderSelect';
 import { AlertIcon, CheckIcon, HarnessIcon, WorkflowIcon } from '../../components/icons';
 import { ApprovalsIcon } from '../review-loop/icons';
 import { BranchesCard } from '../branching/Branches';
@@ -22,7 +25,7 @@ import {
   sameBranching,
   validateBranching,
 } from '../branching/strategy-form';
-import { Select, hintClass, labelClass } from '../../components/Input';
+import { labelClass } from '../../components/Input';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import { ThemeChoice } from '../../components/ThemeSwitch';
@@ -41,6 +44,7 @@ import {
   LEAD_AUTONOMY_COPY,
   PROJECT_SETUP_COPY,
   PROVIDER_COPY,
+  SETUP_WIZARD_COPY,
   REVIEW_LOOP_COPY,
   SHELL_COPY,
   WORKFLOW_GRAPH_COPY,
@@ -85,44 +89,6 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
     <div className="flex min-w-0 flex-col gap-1">
       <dt className={labelClass}>{label}</dt>
       <dd className="min-w-0 break-words text-dim">{children}</dd>
-    </div>
-  );
-}
-
-/** The project's default provider (ADR-0031): Claude Code or Codex. */
-function ProviderSelect({
-  value,
-  onChange,
-}: {
-  value: ManagedProviderId;
-  onChange: (next: ManagedProviderId) => void;
-}) {
-  const id = useId();
-  const V = PROVIDER_COPY;
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-testid="settings-provider">
-      <label htmlFor={id} className={labelClass}>
-        {V.settings.label}
-      </label>
-      <Select
-        id={id}
-        value={value}
-        onChange={(e) => {
-          const next = MANAGED_PROVIDERS.find((x) => x === e.target.value);
-          if (next !== undefined) onChange(next);
-        }}
-        aria-describedby={`${id}-hint`}
-        className="max-w-xs"
-      >
-        {MANAGED_PROVIDERS.map((x) => (
-          <option key={x} value={x}>
-            {V.name[x]}
-          </option>
-        ))}
-      </Select>
-      <span id={`${id}-hint`} className={hintClass}>
-        {V.settings.hint}
-      </span>
     </div>
   );
 }
@@ -469,6 +435,15 @@ function SettingsBody({ project }: { project: ProjectDto }) {
             )}
           </QueryView>
         )}
+        <Card
+          title={SETUP_WIZARD_COPY.reopenCard.title}
+          description={SETUP_WIZARD_COPY.reopenCard.description}
+          testId="settings-setup-guide"
+        >
+          <ButtonLink href={href.projectPage(id, 'settings', { wizard: '1' })}>
+            {SETUP_WIZARD_COPY.reopenButton}
+          </ButtonLink>
+        </Card>
         {setup.data !== undefined ? <AutomationCard projectId={id} setup={setup.data} /> : null}
         <ProjectVmCard projectId={id} />
         <CodeHostCard projectId={id} />
@@ -526,7 +501,9 @@ function SettingsBody({ project }: { project: ProjectDto }) {
  * its board key and default model, the context files, links to where limits and checks live now,
  * and the danger zone.
  */
-export function ProjectSettings({ id }: { id: string }) {
+export function ProjectSettings({ id, wizard = false }: { id: string; wizard?: boolean }) {
   const project = useApiQuery(paths.project(id), schemas.project);
+  // `?wizard=1`: the setup guide again (ADR-0046 §13), in place of the settings.
+  if (wizard) return <SetupWizard projectId={id} />;
   return <QueryView query={project}>{(p) => <SettingsBody project={p} />}</QueryView>;
 }

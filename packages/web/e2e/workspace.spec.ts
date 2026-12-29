@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { STEP, finishKeepingDefaults, nextTo } from './setup-wizard.js';
 
 /*
  * R-V (P4-H's deferred browser e2e): the owner's whole flow in the new UI against the REAL server
@@ -106,17 +107,16 @@ test('the owner flow: new project → skills & agents → workflow → ticket �
   await shoot(page, 'new-project');
   await page.getByRole('button', { name: 'Create repository' }).click();
   const wizard = page.getByRole('form', { name: 'New project' });
-  await expect(wizard.getByRole('heading', { level: 2, name: 'How agents work' })).toBeVisible();
+  await expect(
+    wizard.getByRole('heading', { level: 2, name: 'Where do agents run?' }),
+  ).toBeVisible();
+  await nextTo(wizard, STEP.harness);
+  await shoot(page, 'new-project-harness');
+  await nextTo(wizard, STEP.team);
   await expect(wizard.getByRole('textbox', { name: 'Ticket prefix' })).toHaveValue('SHOP');
   await wizard.getByRole('radio', { name: '2 helpers' }).check({ force: true });
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 3 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 4 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 5 of 5');
-  await shoot(page, 'new-project-harness');
-  await wizard.getByRole('button', { name: 'Finish and open the board' }).click();
+  await nextTo(wizard, STEP.approvals);
+  await finishKeepingDefaults(wizard);
   await expect(page).toHaveURL(/#\/p\/[^/]+\/board$/);
   const projectId = /#\/p\/([^/]+)\/board$/.exec(page.url())?.[1] ?? '';
   await expect(page.getByRole('heading', { level: 1, name: 'shop' })).toBeVisible();
@@ -179,7 +179,9 @@ test('the owner flow: new project → skills & agents → workflow → ticket �
   // screen, and the zoom controls stay clear of it; Save stays on screen.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(page.getByTestId('block-owner-merge')).toBeInViewport({ ratio: 1 });
+  // The ratio is the share of the block the canvas shows; 0.999 allows the sub-pixel rounding of
+  // the fitted zoom (the Done block read 0.9999985 here), and a cut-off block still fails.
+  await expect(page.getByTestId('block-owner-merge')).toBeInViewport({ ratio: 0.999 });
   const doneBox = await page.getByTestId('block-owner-merge').boundingBox();
   const controlsBox = await page.getByTestId('zoom-controls').boundingBox();
   if (doneBox === null || controlsBox === null) throw new Error('no Done block or controls');

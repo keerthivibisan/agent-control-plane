@@ -27,7 +27,7 @@ which feeds both the sidebar and the palette.
 | Address                            | Page                                    | Feature folder    |
 | ---------------------------------- | --------------------------------------- | ----------------- |
 | `#/projects`                       | All projects: project cards, activity   | `all-projects`    |
-| `#/projects/new`                   | New project wizard                      | `project-setup`   |
+| `#/projects/new`                   | New project wizard (eight steps)        | `project-setup`   |
 | `#/p/:id/board`                    | tickets in columns by stage, New ticket | `board`           |
 | `#/p/:id/tickets/:ticketId?tab=…`  | the ticket page (below)                 | `ticket`          |
 | `#/p/:id/workflow`                 | the workflow graph editor and defaults  | `workflow`        |
@@ -36,7 +36,7 @@ which feeds both the sidebar and the palette.
 | `#/p/:id/tokens`                   | token use over a range                  | `tokens`          |
 | `#/p/:id/sessions`                 | Sessions explorer (graph, timeline)     | `sessions`        |
 | `#/sessions/:id`                   | one session                             | `session-detail`  |
-| `#/p/:id/settings`                 | settings, VM, code host, branches       | `project-setup`   |
+| `#/p/:id/settings[?wizard=1]`      | settings, VM, code host, branches       | `project-setup`   |
 | `#/p/:id/runs/:runId`              | a run without a ticket: chat, approvals | `control`         |
 | `#/health`, `#/health/connection`  | Data health and Connection (hooks)      | `health`, `setup` |
 
@@ -71,6 +71,23 @@ unknown says "Not available" and a category nobody reported says "n/a", never 0)
 short requests kept in `lead-actions.ts` (one at a time, the lead read again afterwards); while the
 lead is on the page reads it again every five seconds. A server without the lead routes (demo
 mode) answers 404 and the page says there is no lead.
+
+**The setup wizard** (`features/project-setup/NewProjectWizard.tsx`, ADR-0046 §13). Eight steps:
+Folder, Where it runs (the VM card), Checks (the harness views), Team, Approvals, Files, Workflows
+and Lead. `#/p/:id/settings?wizard=1` re-opens it for a project without the Folder step (the
+Setup guide card on Settings links there). Each step after Folder can be skipped, and a skip sends
+nothing; a saving step sends only its own fields, and a refused save keeps what was typed. Next on
+Team applies nothing about roles by itself: the per-role provider, model and effort (`wizard/team.ts`)
+are written into the workflows the Workflows step makes (`wizard/playbook-plan.ts`: Feature flow
+from BDD, Bug flow from Bug fix, Chore flow lead-only; change reviewers marked required; a ticket
+type that already has a playbook is never replaced; a taken name gets a free one, "Bug flow 2") and
+are not stored as a setting. The workflows use only what Next saved: Skip drops the step's typed
+choices, so a skipped Approvals or Team step never reaches them. The Lead step
+uses the existing lead API; autonomy and required blocks go through the `LeadModesClient`
+interface (`wizard/lead-modes.tsx`) and show "Coming with the lead modes" until a server provides
+one; a project the wizard makes is saved as `guided` with the change reviewer required right after
+it is made (the step's edits overwrite that). A refused save is kept and shown on the Lead step;
+Next and Skip there save again (a second Skip leaves). The wizard's progress is not stored.
 
 **Where this project runs** (`features/project-setup/ProjectVmCard.tsx`, ADR-0043, proposed). A card
 on Settings: agents run on this computer, or in the project's VM. Create VM (memory 512 to 32,768

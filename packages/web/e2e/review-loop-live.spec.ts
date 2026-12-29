@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { STEP, finishKeepingDefaults, nextTo, toTeam } from './setup-wizard.js';
 
 /*
  * RL-V (ADR-0021): the review loop in the browser against the REAL server routes — a live-mode
@@ -194,16 +195,12 @@ test('the review loop: two helpers, review, rework, an owner override, one final
   await page.getByLabel('Repository name').fill('shop');
   await page.getByRole('button', { name: 'Create repository' }).click();
   const wizard = page.getByRole('form', { name: 'New project' });
+  await toTeam(wizard);
   await expect(wizard.getByRole('textbox', { name: 'Ticket prefix' })).toHaveValue('SHOP');
   await wizard.getByRole('radio', { name: '3 helpers' }).check({ force: true });
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 3 of 5');
+  await nextTo(wizard, STEP.approvals);
   await expect(wizard.getByRole('radio', { name: /^Auto edits/ })).toBeChecked();
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 4 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 5 of 5');
-  await wizard.getByRole('button', { name: 'Finish and open the board' }).click();
+  await finishKeepingDefaults(wizard);
   await expect(page).toHaveURL(/#\/p\/[^/]+\/board$/);
   const projectId = /#\/p\/([^/]+)\/board$/.exec(page.url())?.[1] ?? '';
 
@@ -605,18 +602,14 @@ test('Full auto: plan approved automatically, nothing asks, one final merge', as
   await page.getByLabel('Repository name').fill('cart');
   await page.getByRole('button', { name: 'Create repository' }).click();
   const wizard = page.getByRole('form', { name: 'New project' });
+  await toTeam(wizard);
   await expect(wizard.getByRole('textbox', { name: 'Ticket prefix' })).toHaveValue('CART');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 3 of 5');
+  await nextTo(wizard, STEP.approvals);
   await wizard.getByRole('radio', { name: /^Full auto/ }).check({ force: true });
   await expect(wizard.getByTestId('full-auto-warning')).toContainText(
     'you review everything once in the final merge',
   );
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 4 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 5 of 5');
-  await wizard.getByRole('button', { name: 'Finish and open the board' }).click();
+  await finishKeepingDefaults(wizard);
   await expect(page).toHaveURL(/#\/p\/[^/]+\/board$/);
   const committed = await request.post(`${DRIVER}/repo/commit`, {
     data: { root: repo, files: HARNESS },
@@ -789,15 +782,11 @@ test('ticket run options: a Manual ticket in a Full auto project, then back to t
   await page.getByLabel('Repository name').fill('notes');
   await page.getByRole('button', { name: 'Create repository' }).click();
   const wizard = page.getByRole('form', { name: 'New project' });
+  await toTeam(wizard);
   await expect(wizard.getByRole('textbox', { name: 'Ticket prefix' })).toHaveValue('NOTES');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 3 of 5');
+  await nextTo(wizard, STEP.approvals);
   await wizard.getByRole('radio', { name: /^Full auto/ }).check({ force: true });
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 4 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 5 of 5');
-  await wizard.getByRole('button', { name: 'Finish and open the board' }).click();
+  await finishKeepingDefaults(wizard);
   await expect(page).toHaveURL(/#\/p\/[^/]+\/board$/);
 
   // ---- New ticket set to Manual; the project default is named in the dialog.
