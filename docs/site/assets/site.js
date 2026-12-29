@@ -1,12 +1,39 @@
 /* Header behaviour shared by the landing page and the guide: the phone menu button and the Docs
    menu. Static, no network, no storage. Load it in <head> without defer so the "js" class is set
    before the first paint (the menu is only collapsed when this script runs). */
-/* global document */
+/* global document, window, localStorage */
 'use strict';
 
 document.documentElement.classList.add('js');
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Theme switch. With no saved choice the page follows the system (CSS: prefers-color-scheme).
+  // A click sets :root[data-theme] to the other mode and remembers it; the inline script in <head>
+  // applies a saved choice before the first paint.
+  const root = document.documentElement;
+  const system = window.matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (root.dataset.theme ? root.dataset.theme === 'dark' : system.matches);
+  const themeButtons = [...document.querySelectorAll('.theme-btn')];
+  const syncTheme = () => {
+    for (const b of themeButtons) {
+      b.setAttribute('aria-label', isDark() ? 'Switch to light mode' : 'Switch to dark mode');
+    }
+  };
+  for (const b of themeButtons) {
+    b.addEventListener('click', () => {
+      const next = isDark() ? 'light' : 'dark';
+      root.dataset.theme = next;
+      try {
+        localStorage.setItem('acp-theme', next);
+      } catch {
+        // Storage can be blocked; the choice then lasts for this page only.
+      }
+      syncTheme();
+    });
+  }
+  system.addEventListener('change', syncTheme);
+  syncTheme();
+
   const nav = document.getElementById('site-nav');
   const toggle = document.querySelector('.nav-toggle');
   if (!nav || !toggle) return;

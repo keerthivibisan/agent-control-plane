@@ -269,6 +269,30 @@ code {
   background: var(--btn-hover);
   color: var(--btn-ink);
 }
+/* The theme switch. Without script it does nothing, so it stays hidden until site.js adds "js". */
+.theme-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  background: none;
+  color: var(--ink);
+}
+.js .theme-btn {
+  display: inline-flex;
+}
+.theme-btn:hover {
+  background: var(--alt);
+}
+.theme-btn svg {
+  width: 20px;
+  height: 20px;
+}
 .menu-btn .chev {
   width: 10px;
   height: 10px;
@@ -355,6 +379,9 @@ code {
     border-radius: 0;
     border-bottom: 1px solid var(--line);
     justify-content: space-between;
+  }
+  .theme-btn {
+    margin: 16px 0 0;
   }
   .site-nav a.btn {
     justify-content: center;

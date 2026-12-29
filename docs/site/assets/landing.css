@@ -33,6 +33,9 @@ section.deep {
 section.alt {
   background: var(--alt);
 }
+figure {
+  margin: 0;
+}
 h1,
 h2,
 h3 {
@@ -1032,4 +1035,8 @@ figcaption {
   .zone {
     padding: 24px 20px;
   }
+}
+
+.shot {
+  margin: 64px 0 0;
 }
