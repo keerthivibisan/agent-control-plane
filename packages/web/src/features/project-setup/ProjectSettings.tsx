@@ -1,10 +1,4 @@
-import {
-  MANAGED_PROVIDERS,
-  approvalsOf,
-  type LeadAutonomy,
-  type ManagedProviderId,
-} from '@acp/core';
-import { approvalsOf, type ManagedProviderId } from '@acp/core';
+import { approvalsOf, type LeadAutonomy, type ManagedProviderId } from '@acp/core';
 import type { ContextCandidateDto, ProjectAgentSetupDto, ProjectDto } from '@acp/core/api';
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, ButtonLink } from '../../components/Button';
