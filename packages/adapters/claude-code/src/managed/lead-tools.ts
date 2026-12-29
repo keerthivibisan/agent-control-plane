@@ -77,6 +77,8 @@ const DESCRIPTIONS: Record<LeadToolName, string> = {
     'Skip one block of this run that has not started yet, with a short reason the owner can read. Refused for a required block (a reviewer, a tester the playbook marks required, Checks), for the planner, for a block that has started, and for a skip that would take a required block or a Checks block with it. The owner sees every skip.',
   repeat_loop:
     'Run one more round of a loop: a rework arrow (the helper reworks its change) or a When arrow (the fix runs again after its failure), with a short reason. It counts against the same round cap as the arrow itself and is refused when the cap is used up, when the failure did not happen, or when the arrow leads to you.',
+  classify_ticket:
+    "Propose the type of this run's ticket (feature, bug, chore or harness) with a short reason, while the run waits for your choice of playbook and only when the owner left the type open (it says so in your brief). Call it before choose_playbook: once the playbook is chosen it is refused. It never changes this run's playbook level; the owner keeps or changes your proposal. Refused for a type the owner set, for another ticket, and outside the wait.",
   view_workflow:
     'Read this run\'s workflow in words: every agent block with its role, and every arrow as a sentence, the When arrows that route failures included. Read-only; the same text as the "Your workflow" part of your brief.',
   code_map:
@@ -256,6 +258,12 @@ export function leadToolDefinitions(
       d.repeat_loop,
       i.repeat_loop.shape,
       run(handler, 'repeat_loop'),
+    ),
+    classify_ticket: tool(
+      'classify_ticket',
+      d.classify_ticket,
+      i.classify_ticket.shape,
+      run(handler, 'classify_ticket'),
     ),
     view_workflow: tool(
       'view_workflow',

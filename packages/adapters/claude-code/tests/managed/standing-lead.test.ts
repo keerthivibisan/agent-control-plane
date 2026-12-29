@@ -190,9 +190,9 @@ describe('a standing lead’s session', () => {
 });
 
 describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
-  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop'];
+  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop', 'classify_ticket'];
 
-  it('offers none of the three to a strict project and all three in a guided or open one', () => {
+  it('offers none of the four to a strict project and all four in a guided or open one', () => {
     const handler = () => Promise.resolve('');
     const strict = standingLeadToolDefinitions(handler, standingLeadToolsFor(undefined));
     for (const tool of AUTONOMY) expect(strict.map((t) => t.name)).not.toContain(tool);
@@ -204,6 +204,10 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
         expect(keys).toContain('runId');
         expect(keys).toContain('reason');
       }
+      const classify = Object.keys(
+        (tools.find((t) => t.name === 'classify_ticket')?.inputSchema ?? {}) as object,
+      );
+      expect(classify).toEqual(expect.arrayContaining(['ticket', 'type', 'reason', 'runId']));
     }
   });
 

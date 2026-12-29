@@ -88,6 +88,7 @@ describe('lead tools', () => {
         'choose_playbook',
         'skip_block',
         'repeat_loop',
+        'classify_ticket',
       ].sort(),
     );
     // ADR-0038 §4: reroute_fix names a fix by exactly one of fixId and changeId.

@@ -174,6 +174,7 @@ export function createdTicket(body: Json): Json {
     title: body['title'],
     description: body['description'] ?? '',
     type: body['type'] ?? 'feature',
+    typeSource: body['type'] === undefined ? 'default' : 'owner',
     priority: body['priority'] ?? 'medium',
     labels: body['labels'] ?? [],
     status: 'BACKLOG',

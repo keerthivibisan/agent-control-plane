@@ -10,8 +10,15 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { hintClass, inputClass, labelClass } from '../../components/Input';
-import { createTicket, uploadAttachment } from '../../lib/api';
-import { useQueryStore } from '../../lib/query';
+import {
+  createTicket,
+  projectLeadPaths,
+  projectLeadSchemas,
+  projectSetupPaths,
+  projectSetupSchemas,
+  uploadAttachment,
+} from '../../lib/api';
+import { useApiQuery, useQueryStore } from '../../lib/query';
 import { BOARD_COPY, TICKET_PRIORITY_COPY, TICKET_TYPE_COPY } from '../../lib/copy';
 import { AttachButton, DropZone, UploadList } from '../attachments/Attachments';
 import { useStagedFiles } from '../attachments/use-staged-files';
@@ -37,6 +44,7 @@ import { useBoardAction } from './actions';
 import { parseLabels } from './moves';
 
 const C = BOARD_COPY.dialog;
+const LET_LEAD_DECIDE = 'lead-decides';
 const MAX_TITLE = 200;
 const MAX_LABELS = 10;
 const MAX_LABEL = 30;
@@ -116,7 +124,19 @@ export function NewTicketDialog({
   // Set when the ticket exists but some files didn't attach: the owner continues from here.
   const [partial, setPartial] = useState<{ ticket: TicketDto; names: string[] } | null>(null);
   const [title, setTitle] = useState('');
-  const [type, setType] = useState<TicketType>('feature');
+  // `'lead'`: the owner leaves the type to the project lead (ADR-0046 §6.4); no type is sent.
+  const [type, setType] = useState<TicketType | typeof LET_LEAD_DECIDE>('feature');
+  const setup = useApiQuery(projectSetupPaths.setup(projectId), projectSetupSchemas.setup).data;
+  const lead = useApiQuery(projectLeadPaths.lead(projectId), projectLeadSchemas.lead).data;
+  const mayLeave =
+    (setup?.leadAutonomy ?? 'strict') !== 'strict' &&
+    lead?.enabled === true &&
+    lead.dispatch === 'enabled';
+  const leaving = mayLeave && type === LET_LEAD_DECIDE;
+  // The choice only exists while the option is offered: when the autonomy or the lead changes under
+  // an open dialog, the type goes back to a Feature, which is then sent like any picked type
+  // (state adjusted while rendering, as React advises for a value derived from other state).
+  if (!mayLeave && type === LET_LEAD_DECIDE) setType('feature');
   const [priority, setPriority] = useState<TicketPriority>('medium');
   const [labels, setLabels] = useState('');
   const [description, setDescription] = useState('');
@@ -147,7 +167,8 @@ export function NewTicketDialog({
       const ticket = await create.run(projectId, {
         title: title.trim(),
         description,
-        type,
+        // No type only when the lead is to decide; the option's value is never sent as a type.
+        ...(!leaving && { type: type === LET_LEAD_DECIDE ? 'feature' : type }),
         priority,
         labels: parsedLabels,
         // Only what the owner chose: an empty choice follows the project.
@@ -219,13 +240,24 @@ export function NewTicketDialog({
           />
         </Field>
         <div className="grid grid-cols-2 gap-4">
-          <Field id={ids.type} label={C.type}>
+          <Field id={ids.type} label={C.type} {...(leaving && { hint: C.letLeadDecideHint })}>
             <select
               id={ids.type}
-              value={type}
-              onChange={(e) => setType(TicketTypeSchema.parse(e.target.value))}
+              value={leaving ? LET_LEAD_DECIDE : type === LET_LEAD_DECIDE ? 'feature' : type}
+              onChange={(e) =>
+                setType(
+                  e.target.value === LET_LEAD_DECIDE
+                    ? LET_LEAD_DECIDE
+                    : TicketTypeSchema.parse(e.target.value),
+                )
+              }
               className={inputClass('pr-8')}
             >
+              {mayLeave ? (
+                <option value={LET_LEAD_DECIDE} data-testid="type-let-lead-decide">
+                  {C.letLeadDecide}
+                </option>
+              ) : null}
               {TicketTypeSchema.options.map((t) => (
                 <option key={t} value={t}>
                   {TICKET_TYPE_COPY[t].word}
@@ -296,7 +328,7 @@ export function NewTicketDialog({
                   : projectBranchName(branchDefaults.strategy, {
                       key: pendingTicketKey(branchDefaults.projectKey),
                       title,
-                      type,
+                      type: type === LET_LEAD_DECIDE ? 'feature' : type,
                     })
               }
               targetPlaceholder={targetPlaceholder(branchDefaults)}

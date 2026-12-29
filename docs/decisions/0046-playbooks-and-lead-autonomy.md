@@ -199,9 +199,10 @@ characters, text for the owner.
 maxReworkRounds)`, when the loop's source has not run, or when the run is not active. The cap is
    the owner's: this tool never raises it.
 
-4. **`classify_ticket({ ticket, type, reason })`** is a later step (F). Only for a ticket whose
-   type the owner left to the lead, only during the hold, only a standing lead. The owner confirms
-   or changes it (§Steps, F). It never changes the run's floor playbook (§4.4).
+4. **`classify_ticket({ ticket, type, reason })`** (step F, built). Only for a ticket whose
+   type the owner left to the lead, only during the hold, only a standing lead, and only before
+   `choose_playbook` (choosing ends the hold). The owner confirms or changes it (§Steps, F). It
+   never changes the run's floor playbook (§4.4).
 
 The tools are defined once, in `@acp/core`, with their Zod input shapes. The Claude Code adapter
 (MCP lead tools) and the Codex adapter (`codex app-server` dynamic tools) expose the same
@@ -585,15 +586,21 @@ these points the text above leaves open or where the build differs:
 - **Contracts.** `Ticket.typeSource` (`owner`, `default`, `lead`), `classify_ticket`,
   `CreateTicketRequest.type` becomes optional without a default value in the schema (the server
   still stores `feature` and marks the source `default`).
-- **Migration.** 0029: `tickets.type_source` (existing rows `owner`).
+- **Migration.** 0028 (the number of the next free migration when step F was built; step E's
+  `setup_progress` migration was not built before it, so the number moved from 0029 to 0028):
+  `tickets.type_source` (existing rows `owner`) and `tickets.type_reason` (the lead's reason,
+  `NULL` unless the source is `lead`; 1 to 300 characters; the ADR first listed only the source).
 - **API.** `POST /api/tickets/:id/type/confirm`; the ticket's type edit sets the source to
   `owner`.
 - **Rules.** The tool works only for a ticket whose source is `default`, only in the hold, and
   only for a standing lead; it sets the type and the source `lead` and records a decision. **The
   run's floor playbook is fixed at Start** (the playbook mapped to the ticket's type at Start, or
   the default playbook for an untyped ticket, §4.4), so the proposed type never lowers the floor;
-  it only informs the lead's `choose_playbook`. The owner's later change of the type applies to the
-  next run, and the page says so.
+  it only informs the lead's `choose_playbook`. **At Start, a ticket whose `type_source` is not
+  `owner` (`default`, or `lead` until the owner keeps or changes it) resolves its floor and its
+  "Runs for" specialisation as an untyped ticket does: the default playbook, with every block
+  running; once Keep or Change makes the type the owner's, it counts from the next Start.** The
+  owner's later change of the type applies to the next run, and the page says so.
 - **UI.** The New ticket dialog offers "Let the lead decide" when autonomy is not `strict` and the
   lead is on; the ticket page shows "Type proposed by the lead", its reason, Keep and Change.
 - **Tests.** Refusal for an owner-set type, outside the hold, for a per-ticket lead and in `strict`;
@@ -601,6 +608,27 @@ these points the text above leaves open or where the build differs:
 - **Risks.** A wrong classification cannot weaken the run: the floor (§4.4) stays the playbook
   mapped at Start, so a feature the lead calls a `chore` still has the feature flow's required roles,
   Checks blocks, gates and approval modes at least, and the owner sees the choice at plan approval.
+
+**Implementation note (step F, built on `feature/factory/classify-ticket`).** Built as written, with
+these points the text above leaves open or where the build differs:
+
+- **Order inside the hold.** The lead must call `classify_ticket` before `choose_playbook`:
+  choosing closes the hold, and the tool is refused after it (and in a strict project, and for a
+  run's own lead, which has no hold). The hold brief tells the lead so, and tells it not to call
+  the tool when the owner set the type (the stored source decides, never the ticket's text).
+- **The reason is stored with the ticket.** `tickets.type_reason` holds it so the ticket page can
+  show it; the decision row keeps it too. Both are text for the owner, never logged.
+- **One proposal per ticket.** A second call is refused while the source is `lead`: the owner
+  keeps or changes the first. The write is one conditional update (source must still be
+  `default`), so a type the owner sets in the same moment wins.
+- **Edits.** The owner's `PATCH` of the type sets the source to `owner` only when the type differs
+  from the stored one, so saving a form that did not touch the type does not take the choice away
+  from the lead. **Keep** (`POST /api/tickets/:id/type/confirm`) is refused with 409
+  `no_type_proposal` unless the source is `lead`.
+- **The floor never moves.** The run's graph is prepared at Start from the type the ticket had
+  then; a classification in the hold, or an owner change later, is stored on the ticket and applies
+  to the next run. A test checks that the run's playbook, graph snapshot and decisions are the same
+  before and after an owner change.
 
 ### G. Release 0.6.0
 
@@ -645,7 +673,7 @@ upgrade notes, release record. Not part of this ADR's decisions.
   change; the engine gains a hold, three commands and `skipBlocks`; the lead tool set grows, in
   both adapters, by the standing lead's run-scoped `submit_plan` and `reroute_fix` (step B), by
   `choose_playbook`, `skip_block` and `repeat_loop` (step D) and by `classify_ticket` (step F).
-- Four migrations (0026 to 0029), each additive. There is no downgrade in place: going back to
+- Four migrations (0026 to 0029 as planned; as built so far 0026, 0027 and 0028), each additive. There is no downgrade in place: going back to
   0.5.0 means restoring the pre-upgrade backup and losing the work done after the upgrade (§11.4).
 - To revisit: whether "Runs for" can be deprecated (§14); whether the per-ticket lead needs a way
   to choose a playbook; whether the hold limit should be a setting; whether `required` should

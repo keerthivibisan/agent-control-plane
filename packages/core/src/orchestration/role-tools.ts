@@ -47,8 +47,8 @@ export const ASK_LEAD_TOOL_NAMES: readonly LeadToolName[] = ['ask_lead'];
 export const CODE_MAP_TOOL_NAMES: readonly LeadToolName[] = ['code_map'];
 
 /**
- * ADR-0046 §6: the tools of lead autonomy. `choose_playbook` belongs to the standing lead alone
- * (a run's own lead is never offered it); `skip_block` and `repeat_loop` are offered to a lead
+ * ADR-0046 §6: the tools of lead autonomy. `choose_playbook` and `classify_ticket` belong to the
+ * standing lead alone (a run's own lead is never offered them); `skip_block` and `repeat_loop` are offered to a lead
  * only when the run's project is `guided` or `open`. Strict offers none of the three, so a
  * strict run's tool list is the one it had before.
  */
@@ -56,6 +56,7 @@ export const AUTONOMY_TOOL_NAMES: readonly LeadToolName[] = [
   'choose_playbook',
   'skip_block',
   'repeat_loop',
+  'classify_ticket',
 ];
 /** The autonomy tools a lead gets in a run of this mode (a run's own lead; no choose_playbook). */
 export const LEAD_AUTONOMY_TOOL_NAMES: readonly LeadToolName[] = ['skip_block', 'repeat_loop'];

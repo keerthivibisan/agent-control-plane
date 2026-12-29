@@ -35,7 +35,7 @@ export {
 export type { PlanDecision, PromptOptions } from './plan.js';
 export { branchCommandIn, PLAN_BRANCH_REFUSAL, planBranchCommand } from './plan-branch-check.js';
 export type * from './state.js';
-export { chooseRunPlaybook, closeHold, isHoldOverdue } from './autonomy.js';
+export { chooseRunPlaybook, closeHold, isHoldOverdue, recordTicketType } from './autonomy.js';
 export type { PlaybookChoice } from './autonomy.js';
 export { SUMMARY_MAX_CHARS, cleanSummary, formatTokens } from './draft.js';
 export {

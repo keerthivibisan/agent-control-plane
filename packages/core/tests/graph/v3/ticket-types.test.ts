@@ -45,6 +45,18 @@ describe('specialiseForTicket', () => {
     expect(skippingTicketTypes(g)).toEqual([]);
   });
 
+  it('a ticket with no type of its own runs every block, with the filters removed (ADR-0046 §6.4)', () => {
+    const g = workflowTemplateV3('bdd');
+    const open = specialiseForTicket(g, undefined);
+    expect(open.skipped).toEqual([]);
+    expect(ids(open.graph)).toEqual(ids(g));
+    expect(open.graph.edges).toBe(g.edges);
+    expect(skippingTicketTypes(open.graph)).toEqual([]);
+    // The same graph a feature ticket runs: the blocks only some types run are all there.
+    expect(open.graph).toEqual(specialiseForTicket(g, 'feature').graph);
+    expect(ids(open.graph)).toEqual(expect.arrayContaining(['behaviour', 'scenario-tests']));
+  });
+
   it('keeps a block for its own types and drops it with every arrow for the others', () => {
     const g = workflowTemplateV3('bdd');
     const feature = specialiseForTicket(g, 'feature');

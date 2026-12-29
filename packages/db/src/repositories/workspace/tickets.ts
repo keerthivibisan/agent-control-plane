@@ -3,13 +3,16 @@ import {
   TicketSchema,
   TicketStatusSchema,
   TicketTypeSchema,
+  TicketTypeSourceSchema,
   type Ticket,
   type TicketPriority,
   type TicketStatus,
   type TicketType,
+  type TicketTypeSource,
 } from '@acp/core';
 import { DbError } from '../../errors.js';
 import type { RepositoryContext } from '../../internal/context.js';
+import { lazy } from '../../internal/lazy.js';
 import { parseInput, parseStored, parseStoredJson, placeholders } from '../../internal/validate.js';
 import { guardWrite, statusGuard } from '../orchestration/shared.js';
 
@@ -21,6 +24,11 @@ export interface TicketInsertInput {
   description?: string;
   /** Defaults to `feature`. */
   type?: TicketType;
+  /**
+   * Who set the type (ADR-0046 §6.4). Defaults to `owner`; the server passes `default` when the
+   * owner left the type open.
+   */
+  typeSource?: TicketTypeSource;
   /** Defaults to `medium`. */
   priority?: TicketPriority;
   /** Defaults to []. */
@@ -33,9 +41,18 @@ export interface TicketInsertInput {
 export interface TicketUpdate {
   title?: string;
   description?: string;
+  /** A new type is the owner's: the source becomes `owner` and the lead's reason is cleared. */
   type?: TicketType;
   priority?: TicketPriority;
   labels?: string[];
+}
+
+/** A change of a ticket's type with its source (ADR-0046 §6.4). */
+export interface TicketTypeChange {
+  type: TicketType;
+  typeSource: TicketTypeSource;
+  /** The lead's reason while the source is `lead`; cleared otherwise. */
+  typeReason?: string | null;
 }
 
 export interface TicketStatusUpdate {
@@ -67,6 +84,12 @@ export interface TicketsRepository {
   listForProject(projectId: string, options?: TicketListOptions): Ticket[];
   /** Returns the updated ticket, or undefined when it does not exist. */
   update(id: string, patch: TicketUpdate): Ticket | undefined;
+  /**
+   * Sets the type and its source (ADR-0046 §6.4). With `onlyIf`, only when the ticket's source is
+   * that value now (the lead's proposal needs `default`; Keep needs `lead`); otherwise nothing
+   * changes and the result is undefined, as for a ticket that does not exist.
+   */
+  setType(id: string, change: TicketTypeChange, onlyIf?: TicketTypeSource): Ticket | undefined;
   setStatus(id: string, status: TicketStatus, update?: TicketStatusUpdate): Ticket | undefined;
   /** Tickets of a project, any status (a project with tickets cannot be removed; ADR-0016). */
   countForProject(projectId: string): number;
@@ -80,6 +103,8 @@ interface TicketDbRow {
   title: string;
   description: string;
   type: string;
+  type_source: string;
+  type_reason: string | null;
   priority: string;
   labels: string;
   status: string;
@@ -89,8 +114,12 @@ interface TicketDbRow {
 }
 
 const T = 'tickets';
-const COLUMNS = `id, project_id, seq, key, title, description, type, priority, labels, status,
-  current_run_id, created_at, updated_at`;
+const COLUMNS = `id, project_id, seq, key, title, description, type, type_source, type_reason,
+  priority, labels, status, current_run_id, created_at, updated_at`;
+/** The same without migration 0028's two columns: every ticket of an older database is the owner's. */
+const COLUMNS_BEFORE_0028 = `id, project_id, seq, key, title, description, type,
+  'owner' AS type_source, NULL AS type_reason, priority, labels, status, current_run_id,
+  created_at, updated_at`;
 const shape = TicketSchema.shape;
 
 function toTicket(row: TicketDbRow): Ticket {
@@ -103,6 +132,8 @@ function toTicket(row: TicketDbRow): Ticket {
       title: row.title,
       description: row.description,
       type: row.type,
+      typeSource: row.type_source,
+      ...(row.type_reason !== null && { typeReason: row.type_reason }),
       priority: row.priority,
       labels: parseStoredJson(shape.labels, row.labels, T, 'labels'),
       status: row.status,
@@ -117,23 +148,44 @@ function toTicket(row: TicketDbRow): Ticket {
 
 export function createTicketsRepository(ctx: RepositoryContext): TicketsRepository {
   const c = ctx.connection;
+  // `type_source` and `type_reason` are migration 0028's columns, and the upgrade tests build and
+  // use this repository over older databases: without them every ticket reads as the owner's, and
+  // a write of any other source there is a programming error.
+  const hasSource = lazy(() =>
+    (c.pragma(`table_info(${T})`) as { name: string }[]).some((col) => col.name === 'type_source'),
+  );
+  const columns = () => (hasSource() ? COLUMNS : COLUMNS_BEFORE_0028);
   const nextSeq = c.prepare(
     `UPDATE project_setup SET next_ticket_seq = next_ticket_seq + 1 WHERE project_id = ?
      RETURNING next_ticket_seq - 1 AS seq, project_key`,
   );
   const projectExists = c.prepare('SELECT 1 FROM projects WHERE id = ?').pluck();
-  const insert = c.prepare(
-    `INSERT INTO ${T} (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-     RETURNING ${COLUMNS}`,
+  const insert = lazy(() =>
+    hasSource()
+      ? c.prepare(
+          `INSERT INTO ${T} (id, project_id, seq, key, title, description, type, type_source,
+             priority, labels, status, current_run_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+           RETURNING ${columns()}`,
+        )
+      : c.prepare(
+          `INSERT INTO ${T} (id, project_id, seq, key, title, description, type, priority, labels,
+             status, current_run_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+           RETURNING ${columns()}`,
+        ),
   );
-  const byId = c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE id = ?`);
+  const byId = lazy(() => c.prepare(`SELECT ${columns()} FROM ${T} WHERE id = ?`));
   const currentStatus = c.prepare(`SELECT status FROM ${T} WHERE id = ?`).pluck();
   const countForProject = c.prepare(`SELECT COUNT(*) FROM ${T} WHERE project_id = ?`).pluck();
 
   const insertTx = c.transaction(
     (
       projectId: string,
-      fields: Omit<Ticket, 'id' | 'projectId' | 'key' | 'currentRunId' | 'createdAt' | 'updatedAt'>,
+      fields: Omit<
+        Ticket,
+        'id' | 'projectId' | 'key' | 'currentRunId' | 'createdAt' | 'updatedAt' | 'typeReason'
+      >,
     ): Ticket => {
       // The counter update and the insert commit together: two writers never share a number.
       const next = nextSeq.get(projectId) as { seq: number; project_key: string } | undefined;
@@ -146,16 +198,20 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
         );
       }
       const at = ctx.now().toISOString();
+      if (fields.typeSource !== 'owner' && !hasSource()) {
+        throw new DbError('invalid_input', 'this database has no ticket type source yet');
+      }
+      const typeParams = hasSource() ? [fields.type, fields.typeSource] : [fields.type];
       return guardWrite('ticket', () =>
         toTicket(
-          insert.get(
+          insert().get(
             ctx.newId(),
             projectId,
             next.seq,
             `${next.project_key}-${next.seq}`,
             fields.title,
             fields.description,
-            fields.type,
+            ...typeParams,
             fields.priority,
             JSON.stringify(fields.labels),
             fields.status,
@@ -178,6 +234,11 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
         title: parseInput(shape.title, input.title, 'ticket title'),
         description: parseInput(shape.description, input.description ?? '', 'ticket description'),
         type: parseInput(TicketTypeSchema, input.type ?? 'feature', 'ticket type'),
+        typeSource: parseInput(
+          TicketTypeSourceSchema,
+          input.typeSource ?? 'owner',
+          'ticket type source',
+        ),
         priority: parseInput(TicketPrioritySchema, input.priority ?? 'medium', 'ticket priority'),
         labels: parseInput(shape.labels, input.labels ?? [], 'ticket labels'),
         status,
@@ -185,7 +246,7 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
       return insertTx.immediate(projectId, fields);
     },
     getById(id) {
-      const row = byId.get(id) as TicketDbRow | undefined;
+      const row = byId().get(id) as TicketDbRow | undefined;
       return row && toTicket(row);
     },
     listForProject(projectId, options = {}) {
@@ -198,7 +259,7 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
         params.push(...valid);
       }
       const rows = c
-        .prepare(`SELECT ${COLUMNS} FROM ${T} WHERE ${where} ORDER BY seq`)
+        .prepare(`SELECT ${columns()} FROM ${T} WHERE ${where} ORDER BY seq`)
         .all(...params) as TicketDbRow[];
       return rows.map(toTicket);
     },
@@ -216,6 +277,8 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
       if (patch.type !== undefined) {
         sets.push('type = ?');
         params.push(parseInput(TicketTypeSchema, patch.type, 'ticket type'));
+        // The owner's own edit: the type is theirs now, and the lead's reason no longer applies.
+        if (hasSource()) sets.push("type_source = 'owner'", 'type_reason = NULL');
       }
       if (patch.priority !== undefined) {
         sets.push('priority = ?');
@@ -231,8 +294,41 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
         'ticket',
         () =>
           c
-            .prepare(`UPDATE ${T} SET ${sets.join(', ')} WHERE id = ? RETURNING ${COLUMNS}`)
+            .prepare(`UPDATE ${T} SET ${sets.join(', ')} WHERE id = ? RETURNING ${columns()}`)
             .get(...params) as TicketDbRow | undefined,
+      );
+      return row && toTicket(row);
+    },
+    setType(id, change, onlyIf) {
+      if (!hasSource())
+        throw new DbError('invalid_input', 'this database has no ticket type source yet');
+      const type = parseInput(TicketTypeSchema, change.type, 'ticket type');
+      const source = parseInput(TicketTypeSourceSchema, change.typeSource, 'ticket type source');
+      const reason =
+        source === 'lead'
+          ? parseInput(shape.typeReason, change.typeReason ?? null, 'ticket type reason')
+          : null;
+      const guard =
+        onlyIf === undefined
+          ? undefined
+          : parseInput(TicketTypeSourceSchema, onlyIf, 'ticket type source');
+      const row = guardWrite(
+        'ticket',
+        () =>
+          c
+            .prepare(
+              `UPDATE ${T} SET type = ?, type_source = ?, type_reason = ?, updated_at = ?
+               WHERE id = ?${guard === undefined ? '' : ' AND type_source = ?'}
+               RETURNING ${columns()}`,
+            )
+            .get(
+              type,
+              source,
+              reason,
+              ctx.now().toISOString(),
+              id,
+              ...(guard === undefined ? [] : [guard]),
+            ) as TicketDbRow | undefined,
       );
       return row && toTicket(row);
     },
@@ -259,7 +355,7 @@ export function createTicketsRepository(ctx: RepositoryContext): TicketsReposito
         'ticket',
         () =>
           c
-            .prepare(`UPDATE ${T} SET ${sets.join(', ')} WHERE ${where} RETURNING ${COLUMNS}`)
+            .prepare(`UPDATE ${T} SET ${sets.join(', ')} WHERE ${where} RETURNING ${columns()}`)
             .get(...params) as TicketDbRow | undefined,
       );
       if (row) return toTicket(row);

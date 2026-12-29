@@ -105,7 +105,7 @@ describe('the standing lead’s instructions', () => {
 });
 
 describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
-  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop'];
+  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop', 'classify_ticket'];
   const names = (autonomy?: 'strict' | 'guided' | 'open') =>
     dynamicToolsFor(
       makeSpec({
@@ -115,13 +115,13 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
       }),
     ).map((t) => t.name);
 
-  it('offers none of the three tools to a strict project, or when the mode is unset', () => {
+  it('offers none of the four tools to a strict project, or when the mode is unset', () => {
     for (const mode of [undefined, 'strict'] as const) {
       for (const tool of AUTONOMY) expect(names(mode)).not.toContain(tool);
     }
   });
 
-  it('offers all three, with runId, in a guided or open project, and nothing else changes', () => {
+  it('offers all four, with runId, in a guided or open project, and nothing else changes', () => {
     for (const mode of ['guided', 'open'] as const) {
       expect(names(mode)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
     }
@@ -139,6 +139,9 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
     );
     expect(props('skip_block')).toEqual(expect.arrayContaining(['block', 'reason', 'runId']));
     expect(props('repeat_loop')).toEqual(expect.arrayContaining(['loop', 'reason', 'runId']));
+    expect(props('classify_ticket')).toEqual(
+      expect.arrayContaining(['ticket', 'type', 'reason', 'runId']),
+    );
   });
 
   it('does not run a tool that the mode did not offer', async () => {
@@ -165,6 +168,8 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
       ).map((t) => t.name);
     expect(lead('guided')).toEqual(expect.arrayContaining(['skip_block', 'repeat_loop']));
     expect(lead('guided')).not.toContain('choose_playbook');
+    // The run's own lead never classifies a ticket: the standing lead does, in the hold (§6.4).
+    expect(lead('guided')).not.toContain('classify_ticket');
     expect(lead('strict')).not.toContain('skip_block');
     expect(lead()).not.toContain('repeat_loop');
   });

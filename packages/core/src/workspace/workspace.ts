@@ -5,6 +5,7 @@ import { DockerImageRefSchema } from '../execution/execution.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { WorkflowNodeIdSchema } from './node-id.js';
 import { LeadAutonomySchema } from './lead-autonomy.js';
+import { TICKET_TYPE_REASON_MAX, TicketTypeSchema, TicketTypeSourceSchema } from './ticket-type.js';
 import { BranchStrategySchema, TicketBranchPrefsSchema } from './branching.js';
 import { GitCommitSchema } from '../orchestration/orchestration.js';
 import { StartingPointFilesSchema, StartingPointNotesSchema } from '../codemap/codemap.js';
@@ -54,8 +55,8 @@ export const RepoRelativePathSchema = z
 
 // ---------------------------------------------------------------- tickets
 
-export const TicketTypeSchema = z.enum(['feature', 'bug', 'chore', 'harness']);
-export type TicketType = z.infer<typeof TicketTypeSchema>;
+export { TICKET_TYPE_REASON_MAX, TicketTypeSchema, TicketTypeSourceSchema } from './ticket-type.js';
+export type { TicketType, TicketTypeSource } from './ticket-type.js';
 export const TicketPrioritySchema = z.enum(['low', 'medium', 'high', 'urgent']);
 export type TicketPriority = z.infer<typeof TicketPrioritySchema>;
 /** Stored ticket status. `ACTIVE` = a run exists; the board column comes from `ticketStage()`. */
@@ -89,6 +90,10 @@ export const TicketSchema = z.object({
   /** Owner-written description; stored per ADR-0016. */
   description: z.string().max(20_000),
   type: TicketTypeSchema,
+  /** Who set `type` (ADR-0046 §6.4). Only a type with source `default` can be proposed by the lead. */
+  typeSource: TicketTypeSourceSchema,
+  /** The lead's short reason, while `typeSource` is `lead`; null or absent otherwise. */
+  typeReason: z.string().max(TICKET_TYPE_REASON_MAX).nullable().optional(),
   priority: TicketPrioritySchema,
   labels: z.array(TicketLabelSchema).max(10),
   status: TicketStatusSchema,

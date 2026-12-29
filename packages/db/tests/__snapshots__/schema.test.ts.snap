@@ -1016,6 +1016,8 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "updated_at TEXT NOT NULL",
       "run_options TEXT NULL",
       "branch_prefs TEXT NULL",
+      "type_source TEXT NOT NULL DEFAULT 'owner'",
+      "type_reason TEXT NULL",
     ],
     "foreignKeys": [
       "current_run_id -> orchestration_runs(id) ON DELETE SET NULL",

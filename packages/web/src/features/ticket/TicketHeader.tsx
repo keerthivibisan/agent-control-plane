@@ -31,6 +31,7 @@ import { useTicketAction } from './actions';
 import { EditIcon } from './icons';
 import { TicketTotalsBadge } from './TicketTotalsBadge';
 import type { TicketBranchReview } from './run-data';
+import { TypeProposal } from './TypeProposal';
 import { useTicketNav } from './ticket-nav';
 import {
   FINAL_STEP_ID,
@@ -498,6 +499,8 @@ export function TicketHeader({
         {/* v0.3.0 T-A: time taken and tokens, at the line's right end (wraps on a phone). */}
         <TicketTotalsBadge ticket={ticket} />
       </div>
+      {/* ADR-0046 §6.4: a type the lead proposed, until the owner keeps or changes it. */}
+      <TypeProposal ticket={ticket} />
     </header>
   );
 }

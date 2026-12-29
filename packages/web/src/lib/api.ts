@@ -856,6 +856,8 @@ export const ticketPaths = {
   /** ADR-0037 §4: the plan options of the ticket's current run (several planners). */
   planOptionDecision: (id: string) => `${API_BASE}/tickets/${enc(id)}/plan-options/decision`,
   start: (id: string) => `${API_BASE}/tickets/${enc(id)}/start`,
+  /** ADR-0046 §6.4: Keep, on a type the lead proposed. */
+  confirmType: (id: string) => `${API_BASE}/tickets/${enc(id)}/type/confirm`,
   runChecks: (runId: string) => `${API_BASE}/runs/${enc(runId)}/checks`,
   agentChecks: (runId: string, agentId: string) =>
     `${API_BASE}/runs/${enc(runId)}/agents/${enc(agentId)}/checks`,
@@ -1372,6 +1374,11 @@ export function isGraphUnavailable(error: ApiError | null): boolean {
 /** Continue: starts the post-merge stage a restart held (`code-review` or `unit-tests`). */
 export function continueRun(client: ApiClient, runId: string) {
   return controlPost(client, runWorkflowPaths.continue(runId), {}, RunDetailDtoSchema);
+}
+
+/** Keep: the owner accepts the type the lead proposed (ADR-0046 §6.4); no body. */
+export function confirmTicketType(client: ApiClient, ticketId: string) {
+  return controlPost(client, ticketPaths.confirmType(ticketId), {}, TicketDetailDtoSchema);
 }
 
 /** Start with: closes the run's playbook hold with this playbook (ADR-0046 §7.4). */

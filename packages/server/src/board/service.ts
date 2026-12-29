@@ -198,6 +198,11 @@ export interface BoardService {
   createTicket(projectId: string, body: unknown): Promise<TicketDto>;
   ticket(ticketId: string): TicketDetailDto;
   updateTicket(ticketId: string, body: unknown): TicketDetailDto;
+  /**
+   * ADR-0046 §6.4: the owner keeps the type the lead proposed (its source becomes `owner`).
+   * `409 no_type_proposal` when the ticket has none.
+   */
+  confirmTicketType(ticketId: string): TicketDetailDto;
   moveTicket(ticketId: string, body: unknown): TicketDto;
   /** `body`: `StartTicketRequest` (ADR-0021 per-run overrides); empty uses the project's. */
   startTicket(ticketId: string, body?: unknown): Promise<TicketDetailDto>;
@@ -1012,7 +1017,15 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       const input = CreateTicketRequestSchema.parse(body);
       await setupFor(projectId);
       // RL-H, ADR-0025: the ticket, its own run options and branch settings are stored together.
-      const ticket = loop.ticketBranchPrefs.insert({ projectId, ...input });
+      // ADR-0046 §6.4: no type means the owner left it to the lead: `feature` is stored, with the
+      // source `default`, so only then may the lead propose another. A given type is the owner's.
+      const { type, ...rest } = input;
+      const ticket = loop.ticketBranchPrefs.insert({
+        projectId,
+        ...rest,
+        ...(type !== undefined && { type }),
+        typeSource: type === undefined ? 'default' : 'owner',
+      });
       notice('tickets-changed', { projectId, ticketId: ticket.id });
       return toTicketDto(ticket);
     },
@@ -1026,7 +1039,14 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         ws.tickets.update(ticketId, {
           ...(input.title !== undefined && { title: input.title }),
           ...(input.description !== undefined && { description: input.description }),
-          ...(input.type !== undefined && { type: input.type }),
+          // The owner's own change of the type: its source is `owner` from now on (§6.4). An
+          // unchanged type is not a change (Keep is `confirmTicketType`), except on a type left
+          // open: there the owner sets the type, even to the one that is stored. A run that has started
+          // keeps its playbook; the new type applies to the next run.
+          ...(input.type !== undefined &&
+            (input.type !== current.type || current.typeSource === 'default') && {
+              type: input.type,
+            }),
           ...(input.priority !== undefined && { priority: input.priority }),
           ...(input.labels !== undefined && { labels: input.labels }),
         });
@@ -1043,6 +1063,31 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           loop.ticketBranchPrefs.set(ticketId, patchBranchPrefs(current.branch, input.branch));
         }
       });
+      notice('tickets-changed', { projectId: current.projectId, ticketId });
+      return detail(ticketId);
+    },
+
+    confirmTicketType(ticketId) {
+      const current = ticketOrThrow(ticketId);
+      if (current.typeSource !== 'lead') {
+        throw new HttpError(
+          409,
+          'no_type_proposal',
+          'The lead has not proposed a type for this ticket, so there is nothing to keep.',
+        );
+      }
+      const kept = ws.tickets.setType(
+        ticketId,
+        { type: current.type, typeSource: 'owner' },
+        'lead',
+      );
+      if (kept === undefined) {
+        throw new HttpError(
+          409,
+          'no_type_proposal',
+          'The type of this ticket changed; look at the ticket again.',
+        );
+      }
       notice('tickets-changed', { projectId: current.projectId, ticketId });
       return detail(ticketId);
     },
@@ -1112,9 +1157,14 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       // ADR-0023, ADR-0046 §2: the playbook this run follows (the owner's pick, else the one its
       // ticket's type maps to, else the default; with no playbook saved yet, the workflow
       // computed from the project's mode as before), snapshotted with the run.
+      // ADR-0046 §6.4: a type the owner did not set (left open, or only proposed by the lead and
+      // not yet kept) does not count: the floor is the default playbook and every block runs,
+      // exactly as for an untyped ticket. Keep or Change makes it the owner's, and from then on it
+      // counts at the next Start.
+      const floorType = ticket.typeSource === 'owner' ? ticket.type : undefined;
       const { workflow, playbook } = resolveRunWorkflow(redesign, {
         projectId: ticket.projectId,
-        ticketType: ticket.type,
+        ticketType: floorType,
         projectMode: projectApprovals.mode,
         requestedId: options.playbookId,
       });
@@ -1180,7 +1230,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           stored: WorkflowGraphV3,
           compose: (g: WorkflowGraphV3) => WorkflowGraphV3 = (g) => g,
         ) => {
-          const specialised = specialiseForTicket(stored, ticket.type);
+          const specialised = specialiseForTicket(stored, floorType);
           const graph = compose(specialised.graph);
           const program = runnableProgram(stored, graph, graphContext, setup);
           const prompts = {

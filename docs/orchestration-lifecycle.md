@@ -284,13 +284,20 @@ nothing in §0.1 to §0.6. In a `guided` or `open` run:
 - **`choose_playbook`** (standing lead only). One call per hold; only a playbook the owner marked
   `selectableByLead` that passes the floor; in `open`, with at most 4 blocks added from the
   owner's other playbooks.
+- **`classify_ticket`** (standing lead only; guided and open; only while the hold is open, before
+  `choose_playbook`). For a ticket whose type the owner left open (`typeSource` `default`) it stores
+  the proposed type, its source `lead` and the lead's reason on the ticket and records one
+  `classify` decision. The run's floor playbook was fixed at Start and does not change; the
+  owner keeps or changes the type on the ticket page, and a change applies to the next run. Until
+  the owner sets the type (Keep or Change; for a type left open, a PATCH of the type, even the
+  stored one, sets it), a Start treats the ticket as untyped: the default playbook and every block.
 - **`skip_block`** (guided and open, any lead; refused while the hold is open: choose first). One optional Agent block that has not started,
   not the planner, whose removal leaves a valid, compiling graph and takes away no required
   block, Checks block or started block and no arrow of a gate.
 - **`repeat_loop`** (guided and open, any lead). On a rework arrow it sends the change back as
   `request_rework` does and uses the same round count and cap. On a When arrow it needs a recorded
   failure of that arrow in this process; the record is in memory only.
-- **Decisions.** Every accepted choice, skip, repeat and hold closing is one row of
+- **Decisions.** Every accepted choice, type proposal, skip, repeat and hold closing is one row of
   `run_decisions` (numbered per run, by `lead`, `owner` or `app`), written in the transaction that
   changes the run; the app also writes one `app` comment per decision on the ticket.
 

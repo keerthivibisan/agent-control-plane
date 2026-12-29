@@ -370,8 +370,17 @@ describe("the lead's tool lists by mode (ADR-0046 §6, §16)", () => {
     ).not.toContain('skip_block');
   });
 
-  it('offers a standing lead all three tools only in guided and open', () => {
-    const all = ['choose_playbook', 'skip_block', 'repeat_loop'];
+  it("never offers classify_ticket to a run's own lead, whatever the mode", () => {
+    for (const mode of [undefined, 'strict', 'guided', 'open'] as const) {
+      expect(managedToolNames({ ...lead, leadAutonomy: mode })).not.toContain('classify_ticket');
+    }
+    for (const kind of ['planner', 'worker', 'tester', 'reviewer', 'researcher'] as const) {
+      expect(managedToolNames({ kind, leadAutonomy: 'open' })).not.toContain('classify_ticket');
+    }
+  });
+
+  it('offers a standing lead all four tools only in guided and open', () => {
+    const all = ['choose_playbook', 'skip_block', 'repeat_loop', 'classify_ticket'];
     for (const mode of [undefined, 'strict'] as const) {
       for (const n of all) expect(standingLeadToolsFor(mode)).not.toContain(n);
     }
