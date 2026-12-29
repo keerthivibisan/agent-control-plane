@@ -15,6 +15,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Start, else the one mapped to its ticket type, else the default, and keeps its graph and the
   playbook's name. A project that has never saved a workflow behaves exactly as in 0.5.0 until its
   first save. Migration 0026 is additive; `project_workflow` is no longer written.
+- **The project lead serves any workflow it can read** (ADR-0046 step B, ADR-0044 step note). The
+  lead no longer needs the "simple flow": researchers before the plan, a separate planner, several
+  helper blocks, an Author block, testers, final reviewers and When arrows all work with a lead
+  turn. It is refused only for a workflow with no lead block (or two), or an Agent block with no
+  single role. A lead turn also gets `submit_plan` (when the run has no separate planner) and
+  `reroute_fix`, on Claude and on Codex. The engine's messages to a run's lead (start brief,
+  research findings, plan decisions, failures sent to the lead, fixes, a helper's question, the
+  owner's chat text) now reach the next lead turn in its brief, kept in memory only and lost on a
+  restart; the turn's brief also shows the run's workflow. A decided plan and a helper's question
+  now wake the lead. New on the Lead page: **Use a lead-ready template**, which asks first and
+  replaces the whole workflow (`POST /api/projects/:id/lead/template`; refused while a run is
+  open). Tested with fake agents only.
 - **The project lead: the owner's page and opt-in** (ADR-0044 §8 step 6, planned for 0.6.0). A new
   **Lead** page on every project: switch the lead on (only for a project with a VM and a supported
   workflow; the page says why when it cannot), answer the questions the lead asks, read, edit and

@@ -883,8 +883,10 @@ run (`dispatch` in the answer says which).
   with it. The turn is applied in one transaction or not at all.
 - **The owner's routes.** `GET /api/projects/:id/lead` is read-only and makes no row. Switching the
   lead on, editing or deleting a note and deleting a question need the `X-ACP-CSRF` token. Turning
-  it on is refused (`409`) without a VM or with a workflow outside the simple flow; turning it off
-  always works. A note edit over the size limit is a `409`, never a silent cut.
+  it on is refused (`409`) without a VM or with a workflow the lead cannot serve (no lead block, a block with no single role); turning it off
+  always works. A note edit over the size limit is a `409`, never a silent cut. `POST …/lead/template`
+  (ADR-0046 step B) replaces the project's workflow with a supported template, needs the CSRF token
+  and is refused (`409 project_busy`) while a run is open.
 - **Logs.** The store logs the project id and the new on or off flag, and a refused write by error
   class. It never logs a note, a question or an answer. A test checks it.
 - **Removal.** Removing a project removes all of this with it (ADR-0036); deleting a run or a

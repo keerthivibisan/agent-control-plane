@@ -3,7 +3,7 @@ import {
   LeadToolInputs,
   STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   STANDING_LEAD_TOOL_NAMES,
-  STANDING_RUN_ID_NOTE,
+  standingTicketToolDescription,
   StandingLeadToolInputs,
 } from '@acp/core';
 import type {
@@ -306,7 +306,7 @@ export function standingLeadToolDefinitions(handler: StandingLeadToolHandler): L
     const description =
       name === 'ask_owner' || name === 'yield_lead'
         ? STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name]
-        : `${DESCRIPTIONS[name]} ${STANDING_RUN_ID_NOTE}`;
+        : standingTicketToolDescription(name, DESCRIPTIONS[name]);
     return tool(name, description, StandingLeadToolInputs[name].shape, run(name));
   });
 }

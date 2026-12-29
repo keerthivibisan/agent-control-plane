@@ -4,8 +4,8 @@
   differences from the text of §3 and §4: see "Step 6" below)
 - **Amended 2026-12-28 by [ADR-0046](0046-playbooks-and-lead-autonomy.md):** the standing lead
   serves any playbook, so the list of supported graph shapes in §7 shrinks to true impossibilities
-  (§12 of ADR-0046). In Guided and Open autonomy it also decides the playbook in a hold before the
-  run starts (§7 of ADR-0046). Not implemented yet.
+  (§12 of ADR-0046; implemented, see "Step B" below). In Guided and Open autonomy it also decides
+  the playbook in a hold before the run starts (§7 of ADR-0046). The hold is not implemented yet.
 - **Date:** 2026-12-24
 - **Deciders:** project owner (decisions in chat, 2026-12-24, who then asked the lead to proceed); implementing agent (draft)
 - **Relates to:** ADR-0043 §8 and §9 (project VMs, the standing lead), ADR-0009 (no conversation
@@ -140,10 +140,11 @@ step 4.
      the lead claims nothing until the owner clicks **Continue**.
 
 7. **What version 1 supports, and what it leaves out.**
-   - The supported workflow is exactly one lead, one planner, one helper block, one change
+   - Version 1 supported exactly one lead, one planner, one helper block, one change
      reviewer, and at most one tester, with no research block, no final reviewer, no Author block
      and no When arrow. Today's setup with a planner is supported. (The planner, development,
      review and QA path of ADR-0043 §9; QA is optional because today's template has no tester.)
+     Step B below lifts this limit.
      The check is a pure function in core (`projectLeadFlowIssues`) that lists the reasons in
      words. An unsupported graph is refused when the owner switches the lead on, never silently
      simplified.
@@ -277,8 +278,8 @@ step 4.
   ticket tools that make sense for the simple flow (`start_agent`, `list_agents`, `message_agent`,
   `stop_agent`, `agent_status`, `request_review`, `view_change`, `merge_change`, `request_rework`,
   `discard_change`, `get_review_findings`, `view_workflow`, `code_map`), each with a required
-  `runId`, and `ask_owner` and `yield_lead`. Not offered: `submit_plan` and the planner's, helpers'
-  and reviewers' tools, `reroute_fix` (no When arrows in version 1, §7) and the review loop's own
+  `runId`, and `ask_owner` and `yield_lead`. Not offered: the planner's, helpers' and reviewers'
+  tools (`submit_plan` and `reroute_fix` are offered since step B) and the review loop's own
   `ask_owner` about one change: in a standing turn `ask_owner` means the durable question below,
   and the lead puts the change it means in the question. The standing lead's role instructions
   (`STANDING_LEAD_INSTRUCTIONS`, in the system prompt on Claude and the developer instructions on
@@ -363,6 +364,57 @@ step 4.
 - **Gaps.** The turn's output-token budget (§6) is still not enforced. A queue of Start requests
   (§4) is not built. The Lead page is in the sidebar of every project, also in demo mode, where it
   says there is no lead.
+
+### Step B (ADR-0046): the lead serves any workflow it can read (implemented)
+
+This step replaces the "simple flow" limit of §7 and of step 5. It changes the engine side, the
+tool set, the turn brief and the Lead page. It adds no migration and no event kind.
+
+- **What is supported.** `projectLeadFlowIssues` now names only true impossibilities: a workflow
+  with no lead block (or more than one), and an Agent block whose arrows give it no single role.
+  Researchers before the plan, a separate planner, several helper blocks, an Author block,
+  testers, final reviewers and When arrows are all served. Enabling the lead and starting a run
+  use the same check.
+- **Two more ticket tools.** A standing turn also gets `submit_plan` (only for a run with no
+  separate planner; the lead writes the plan) and `reroute_fix` (moves a fix a When arrow sent to
+  "Lead decides"), each with the same required `runId`. They go to the engine's existing handlers,
+  which check the role and the run state as for a per-ticket lead. `report_work`, `post_review`
+  and `submit_review` stay out. `reroute_fix` has no `fixId` of the engine's own: the lead finds the
+  change with `list_agents` or `agent_status` and passes its agent id as `changeId`. Both adapters
+  derive the tools from core, so Claude and Codex offer the same set.
+- **What the lead is told.** A run's own lead gets the engine's messages in its session (the start
+  brief with research findings and the approved plan, a plan decision, a failure that waits for the
+  lead, a fix that started, the owner's chat text, a helper's question). The standing lead has no
+  session of its own for the run, so the control service keeps those texts in memory for the run
+  (at most 30, each cut at 6,000 characters) and the next turn's brief carries them. Each has a
+  number that is not reused in the run, and an accepted `yield_lead` removes only the notices
+  that turn's brief carried (by number, not by count), so one that arrived during the turn, or
+  that the cap would otherwise shift, is not lost. Every line of a notice is quoted with `>` (the
+  same rule as the ticket's text), so nothing in it can pass for a line of the brief. A notice
+  "from the engine" (the start brief, a plan decision, a failure for the lead, a fix, the owner's
+  chat text) holds directions the lead acts on; a notice from a helper (its question or report)
+  is named by role and agent id and is data. Such a message is also in the run's message record
+  as delivered, as it is for a lead that runs. Notices are lost on a restart, after which the
+  lead waits for Continue as before. They are never stored or logged (ADR-0009). The brief also
+  shows the run's workflow in run order, as a per-ticket lead's brief does.
+- **Events.** Existing kinds, new source keys: a plan decision is `plan_decided` (key
+  `plan:<planId>:decided:<status>`, which nothing produced before); a helper's question is
+  `specialist_question` (`question:<agentId>:asked:<count>:<time>`); a failure the workflow sends
+  to the lead is `checks_failed`, or `review_failed` for a review that asks for rework (key
+  `failure:<runId>:to-lead:…`); a fix that started or was moved is `handover_milestone` (key
+  `fix:<fixId>:<kind>:<fixer>`). A researcher, tester, helper or reviewer that ends its turn is
+  `specialist_finished` with the agent's own `agent-run:` key, which is also how a final review
+  shows (the review text itself comes as a notice). This differs a little from the mapping
+  sketched in ADR-0046 §12.2 (it listed a final review as `handover_milestone`).
+- **The Lead page.** "Use a lead-ready template" appears when the workflow has an impossibility. It
+  asks first, says it replaces the whole workflow (Today's setup with a separate planner), and sends
+  `POST /api/projects/:id/lead/template` (CSRF token). The server refuses with `409 project_busy`
+  while a run of the project has not ended, and with `409 lead_workflow_supported` when the
+  workflow has no issue.
+- **Unchanged.** The standing lead never gives a specialist the tool that starts one, and one
+  ticket runs per project at a time. The safety rules of AGENTS.md §3 rule 11 are as before.
+- **Gaps.** The relayed texts are lost on a restart. The real `claude` and `codex` were not run
+  with this: tests use fake agents.
 
 ## Alternatives considered
 

@@ -71,6 +71,30 @@ const yieldAll = (t: Setup, extra: Record<string, unknown> = {}) =>
   });
 const turnState = (t: Setup) => t.s.lead.turns.get(t.turn.id)?.state;
 
+describe('the run-scoped plan and fix tools (ADR-0046 §12)', () => {
+  it('hands submit_plan and reroute_fix to the run’s lead handler, without the runId', async () => {
+    const t = setup();
+    const plan = {
+      summary: 'Add a toggle',
+      steps: [{ title: 'Build', role: 'Builder', detail: 'In settings' }],
+    };
+    await t.call('submit_plan', { runId: t.work.run.id, ...plan });
+    await t.call('reroute_fix', { runId: t.work.run.id, changeId: 'helper-1', to: 'lead' });
+    expect(t.calls.map((c) => [c.name, c.input])).toEqual([
+      ['submit_plan', plan],
+      ['reroute_fix', { changeId: 'helper-1', to: 'lead' }],
+    ]);
+  });
+
+  it('still refuses them for another run, and keeps the handler’s own checks for the rest', async () => {
+    const t = setup();
+    await expect(
+      t.call('reroute_fix', { runId: t.other.run.id, changeId: 'x', to: 'lead' }),
+    ).rejects.toThrow('serves another run');
+    expect(t.calls).toEqual([]);
+  });
+});
+
 describe('the run-scoped envelope', () => {
   it('refuses a call without a runId before the handler runs', async () => {
     const t = setup();
@@ -162,8 +186,9 @@ describe('the run-scoped envelope', () => {
 
   it('offers nothing outside the standing set', async () => {
     const t = setup();
+    // The planner's and reviewers' tools are not the lead's (`submit_plan` and `reroute_fix` are).
     // @ts-expect-error: not one of the standing lead's tools
-    await expect(t.call('submit_plan', { runId: t.work.run.id })).rejects.toThrow('not available');
+    await expect(t.call('post_review', { runId: t.work.run.id })).rejects.toThrow('not available');
     expect(t.calls).toEqual([]);
   });
 });
