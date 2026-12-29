@@ -7,6 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A landing page and a restyled guide on GitHub Pages.** The site root is now a product page
+  (what ACP is, how a ticket flows, features, safety, and a roadmap with the planned items marked
+  "Planned, not built"). The knowledge-transfer guide moved to `/docs/` and shares the page's
+  header, type and light and dark themes; old links such as `/#engine` forward to `/docs/#engine`.
+  Source: `docs/site/`; `docs/site/assemble.sh` builds the folder that the workflow deploys.
+
+### Changed
+
+- **The Pages workflow** is now `.github/workflows/pages.yml` ("Publish the site"). It builds the
+  landing page and the guide into one artifact, runs on **Run workflow** and on a push to `main`
+  that changes `docs/site/**` or `docs/knowledge-transfer/site/**`. The inactive example
+  `docs/knowledge-transfer/pages-workflow.example.yml` was removed.
+- `docs/roadmap.md` lists v0.4.0 to v0.6.0 and a "Next (planned, not built)" section.
+
 ## [0.6.0] - 2026-12-29
 
 The project lead now works, any workflow it can read can use it, and each project has a library
