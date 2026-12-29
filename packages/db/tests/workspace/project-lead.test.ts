@@ -15,7 +15,9 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MIGRATIONS_DIR,
+  LEAD_OFF_REASON,
   createProjectLeadRepositories,
+  createRepositories,
   loadMigrations,
   openDatabase,
   type AcpDatabase,
@@ -132,6 +134,21 @@ describe('the lead', () => {
     expect(repos.leads.anyEnabled()).toBe(true);
     repos.leads.setEnabled(other, false);
     expect(repos.leads.anyEnabled()).toBe(false);
+  });
+
+  it('lists the leads that are on, oldest first (the wake loop reads it)', () => {
+    const store = setupWorkspace();
+    const repos = leadRepos(store.db);
+    expect(repos.leads.listEnabled()).toEqual([]);
+    const first = repos.leads.setEnabled(store.projectId, true);
+    const other = anotherProject(store);
+    repos.leads.setEnabled(other, true);
+    // A lead that was made but never switched on is not listed.
+    repos.leads.ensure(store.projectId);
+    expect(repos.leads.listEnabled().map((l) => l.projectId)).toEqual([store.projectId, other]);
+    repos.leads.setEnabled(store.projectId, false);
+    expect(repos.leads.listEnabled().map((l) => l.projectId)).toEqual([other]);
+    expect(first.enabled).toBe(true);
   });
 
   it('is refused for a project that does not exist', () => {
@@ -739,6 +756,22 @@ describe('a turn that does not yield', () => {
     expect(repos.turns.interrupt(retry.turn.id, 'a late exit')?.state).toBe('yielded');
     expect(repos.turns.interrupt('no-such-turn', 'x')).toBeUndefined();
     expect(code(() => repos.turns.interrupt(retry.turn.id, ''))).toBe('invalid_input');
+  });
+
+  it('gives the try back when the owner switched the lead off, so a batch is never blocked by it', () => {
+    const { repos, leadId, work } = started();
+    const [event] = recordEvents(repos, leadId, work, 1);
+    for (let i = 0; i < 4; i++) {
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error(`no claim ${i}`);
+      repos.turns.markRunning(claim.turn.id);
+      repos.turns.interrupt(claim.turn.id, LEAD_OFF_REASON);
+    }
+    expect(repos.events.list(leadId)[0]).toMatchObject({
+      id: event!.id,
+      state: 'queued',
+      attempts: 0,
+    });
   });
 
   it('blocks an event after its third try, until the owner continues', () => {
@@ -1385,5 +1418,109 @@ describe('round 2: updates are held to the rules of inserts', () => {
         ).toThrow(/cannot move/);
       }
     });
+  });
+});
+
+describe('migration 0025 switches every lead off once (ADR-0044 step 6)', () => {
+  it('upgrades a 0024 database with a lead on to the same lead off, and keeps its rows', () => {
+    const dir = join(tempDir(), 'upto-24');
+    mkdirSync(dir);
+    for (const m of loadMigrations(DEFAULT_MIGRATIONS_DIR).filter((m) => m.version <= 24)) {
+      const name = `${String(m.version).padStart(4, '0')}_${m.name}.sql`;
+      copyFileSync(join(DEFAULT_MIGRATIONS_DIR, name), join(dir, name));
+    }
+    const path = join(tempDir(), 'old.sqlite');
+    const old = openDatabase(path, { migrationsDir: dir });
+    const first = old.connection;
+    const ids: string[] = [];
+    const oldRepos = leadRepos(old);
+    for (const [name, on] of [
+      ['one', true],
+      ['two', false],
+    ] as const) {
+      const projectId = createRepositories(old).projects.insert({
+        name,
+        rootPath: `/home/user/${name}`,
+      }).id;
+      const lead = oldRepos.leads.setEnabled(projectId, on);
+      ids.push(projectId);
+      if (on) oldRepos.notes.add(lead.id, { text: 'Prefer small changes.', author: 'lead' });
+    }
+    expect(
+      first.prepare('SELECT enabled FROM project_leads ORDER BY created_at, id').pluck().all(),
+    ).toEqual([1, 0]);
+    old.close();
+
+    const migrated = openDatabase(path);
+    try {
+      const repos = leadRepos(migrated);
+      // Off for both: the owner switches a lead on again on the Lead page.
+      expect(ids.map((id) => repos.leads.get(id)?.enabled)).toEqual([false, false]);
+      // Nothing else is lost.
+      const lead = repos.leads.get(ids[0] ?? '');
+      expect(repos.notes.list(lead?.id ?? '').map((n) => n.text)).toEqual([
+        'Prefer small changes.',
+      ]);
+      // Once: switching a lead on afterwards sticks, and reopening does not undo it.
+      repos.leads.setEnabled(ids[0] ?? '', true);
+    } finally {
+      migrated.close();
+    }
+    const again = openDatabase(path);
+    try {
+      expect(leadRepos(again).leads.get(ids[0] ?? '')?.enabled).toBe(true);
+    } finally {
+      again.close();
+    }
+  });
+});
+
+describe('turn sessions and recent turns (migration 0025, ADR-0044 step 6)', () => {
+  it('starts a turn with no session, and notes one once', () => {
+    const { repos, leadId, work } = started();
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    expect(claim.turn).toMatchObject({ provider: null, providerSessionId: null });
+
+    expect(repos.turns.recordSession(claim.turn.id, 'claude-code', 'sess-1')).toBe(true);
+    expect(repos.turns.get(claim.turn.id)).toMatchObject({
+      provider: 'claude-code',
+      providerSessionId: 'sess-1',
+    });
+    // Written once: a second session id for the same turn changes nothing.
+    expect(repos.turns.recordSession(claim.turn.id, 'codex', 'sess-2')).toBe(false);
+    expect(repos.turns.get(claim.turn.id)).toMatchObject({
+      provider: 'claude-code',
+      providerSessionId: 'sess-1',
+    });
+    expect(repos.turns.recordSession('no-such-turn', 'claude-code', 'sess-3')).toBe(false);
+  });
+
+  it('refuses an empty or oversized provider or session id', () => {
+    const { repos, leadId, work } = started();
+    recordEvents(repos, leadId, work, 1);
+    const claim = repos.turns.claim(leadId, work.run.id);
+    if (!claim.ok) throw new Error('no claim');
+    expect(() => repos.turns.recordSession(claim.turn.id, '', 'x')).toThrow();
+    expect(() => repos.turns.recordSession(claim.turn.id, 'claude-code', '')).toThrow();
+    expect(() =>
+      repos.turns.recordSession(claim.turn.id, 'claude-code', 'x'.repeat(201)),
+    ).toThrow();
+    expect(repos.turns.get(claim.turn.id)?.providerSessionId).toBeNull();
+  });
+
+  it('lists the newest turns first and never more than asked for', () => {
+    const { repos, leadId, work } = started();
+    for (let i = 0; i < 3; i++) {
+      recordEvents(repos, leadId, work, 1, `r${i}`);
+      const claim = repos.turns.claim(leadId, work.run.id);
+      if (!claim.ok) throw new Error('no claim');
+      repos.turns.interrupt(claim.turn.id, 'test');
+    }
+    expect(repos.turns.recent(leadId, 10).map((t) => t.generation)).toEqual([3, 2, 1]);
+    expect(repos.turns.recent(leadId, 2).map((t) => t.generation)).toEqual([3, 2]);
+    expect(repos.turns.recent(leadId, 0).map((t) => t.generation)).toEqual([3]);
+    expect(repos.turns.recent('no-such-lead', 5)).toEqual([]);
   });
 });

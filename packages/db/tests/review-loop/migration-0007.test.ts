@@ -130,6 +130,9 @@ describe('migration 0007_ticket_run_options (RL-H)', () => {
           ...r,
           run_options: null,
           branch_prefs: null,
+          // 0028 (ADR-0046 step F): every older ticket's type was set by the owner.
+          type_source: 'owner',
+          type_reason: null,
         })),
       );
 

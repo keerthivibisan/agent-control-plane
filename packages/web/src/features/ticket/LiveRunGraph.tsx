@@ -12,6 +12,7 @@ import { Card } from '../../components/Card';
 import { REVIEW_LOOP_COPY, TICKET_COPY, WORKFLOW_LIVE_COPY } from '../../lib/copy';
 import type { BlockKind } from '../workflow/editor/roles';
 import { agentToShow, buildLiveGraph, heldBlock, stageOfBlock, type LiveBlock } from './live-graph';
+import { DecisionList, PlaybookHold, PlaybookLine } from './AutonomyPanel';
 import { HeldNotice, ReviewerFindingsLink, type LiveWorkflowProps } from './live-parts';
 import {
   LiveGraphContext,
@@ -86,7 +87,12 @@ export function LiveRunGraph({
   const graph = useMemo(() => buildLiveGraph(dto, run), [dto, run]);
   const held = heldBlock(dto, run);
   // A notice above the graph gets the gap and a divider; otherwise the graph meets the card's header.
-  const above = held !== null || dto.review !== undefined;
+  const above =
+    held !== null ||
+    dto.review !== undefined ||
+    run.playbook !== undefined ||
+    (run.hold !== undefined && run.hold !== null) ||
+    (run.decisions ?? []).length > 0;
   const actions = useMemo<LiveGraphActions>(
     () => ({
       selectAgent: (agent: AgentRunDto, kind: BlockKind) =>
@@ -112,7 +118,10 @@ export function LiveRunGraph({
         data-testid="live-run-graph"
         data-template={dto.graph.template}
       >
+        <PlaybookLine run={run} />
+        <PlaybookHold run={run} />
         {held !== null ? <HeldNotice runId={run.id} name={held.label} stage={held.id} /> : null}
+        <DecisionList run={run} />
         {dto.review !== undefined ? <ReviewCountsLine counts={dto.review} /> : null}
         <div
           className={`w-full overflow-hidden ${above ? 'border-t border-line' : ''} ${

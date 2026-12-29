@@ -9,6 +9,8 @@ import { ProjectVmSettingsSchema, ProjectVmStatusSchema } from '../execution/pro
 import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workflow.js';
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
 import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
+import { PlaybookIdSchema } from '../workspace/playbook.js';
+import { LeadAutonomySchema } from '../workspace/lead-autonomy.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -172,6 +174,8 @@ export const UpdateProjectSetupRequestSchema = z.object({
   automation: ProjectAutomationSchema.nullable().optional(),
   /** ADR-0031. Absent: the stored default provider is kept; `null` removes it (Claude Code). */
   provider: ManagedProviderIdSchema.nullable().optional(),
+  /** ADR-0046 §3. Absent: the stored mode is kept; `null` resets it to `strict`. */
+  leadAutonomy: LeadAutonomySchema.nullable().optional(),
 });
 /**
  * POST `/api/tickets/:id/start` body (ADR-0021 §1, §3). Each field overrides the ticket's own
@@ -182,12 +186,23 @@ export const StartTicketRequestSchema = z.object({
   approvalMode: ApprovalModeSchema.optional(),
   reviewer: ChangeReviewerModeSchema.optional(),
   maxReworkRounds: ReworkRoundsSchema.optional(),
+  /**
+   * ADR-0046 §2: the playbook this run follows. Absent: the one mapped to the ticket's type, else
+   * the project's default. A named one is the owner's choice (`playbook_source` `owner`); an
+   * unknown one is a 404.
+   */
+  playbookId: PlaybookIdSchema.optional(),
 });
 export type StartTicketRequest = z.infer<typeof StartTicketRequestSchema>;
 export const CreateTicketRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(20_000).default(''),
-  type: TicketTypeSchema.default('feature'),
+  /**
+   * ADR-0046 §6.4: absent means the owner left the type open ("Let the lead decide"): the server
+   * stores `feature` and marks the type's source `default`. A given type is the owner's. There is
+   * no default value here, so the two cases stay apart.
+   */
+  type: TicketTypeSchema.optional(),
   priority: TicketPrioritySchema.default('medium'),
   labels: z.array(TicketLabelSchema).max(10).default([]),
   /** RL-H: the ticket's own run options; absent (or an absent field) follows the project. */

@@ -4,8 +4,10 @@ import type {
   LeadToolName,
   ToolUseCategory,
 } from '../orchestration/orchestration.js';
+import type { StandingLeadToolHandler } from '../orchestration/standing-lead-tools.js';
 import type { ManagedProviderId } from '../domain/provider.js';
 import type { ApprovalMode } from '../workspace/workspace.js';
+import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
 
 /**
  * Managed execution contract (ADR-0004, ADR-0012). Separate from `ObservationAdapter`: observation
@@ -50,6 +52,12 @@ export interface ManagedAgentSpec {
   /** Lead only: the fixed tool set (ADR-0012). Workers never get these tools (depth 1). */
   leadTools?: LeadToolHandler;
   /**
+   * ADR-0044 §5: a standing lead's turn. Instead of `leadTools`, the agent gets the standing lead's
+   * own tools (`STANDING_LEAD_TOOL_NAMES`: the run-scoped ticket tools, `ask_owner` and
+   * `yield_lead`), answered by this handler. Never set together with `leadTools`.
+   */
+  standingLeadTools?: StandingLeadToolHandler;
+  /**
    * Project context (ADR-0012 amendment): the chosen context files' text, read by the server from
    * the repository, appended to the system prompt. At most `MAX_CONTEXT_BYTES`.
    */
@@ -67,6 +75,11 @@ export interface ManagedAgentSpec {
    * `agent_status`); never `submit_plan` or `request_review`.
    */
   canStartHelpers?: boolean;
+  /**
+   * ADR-0046 §6: the lead's autonomy mode in this run. `guided` and `open` give the lead
+   * `skip_block` and `repeat_loop`; absent or `strict` gives it neither.
+   */
+  leadAutonomy?: LeadAutonomy | undefined;
   /**
    * Project skills for this agent (ADR-0019 §4, amended 2026-10-16). With `settingSources: []`
    * Claude Code loads no filesystem skills, so the server builds a skills-only plugin directory for

@@ -9,6 +9,7 @@ import {
 } from '@acp/core/api';
 import { patchRunOptions } from '../../src/board/service.js';
 import { expectError } from '../control/helpers.js';
+import { seedV1Workflow } from '../helpers.js';
 import { setupBoard } from './helpers.js';
 import { FILES, run, type Board } from './loop-helpers.js';
 
@@ -40,9 +41,8 @@ async function projectDefaults(
     plannerMode: base.plannerMode,
     stages: { ...base.stages, review: { requireChecks: true, ...review } },
   };
-  expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, workflow)).status).toBe(
-    200,
-  );
+  // The project as 0.5.0 left it: a version 1 workflow, not yet a playbook (ADR-0046 §11.2).
+  seedV1Workflow(s.dbPath, s.project.id, workflow);
 }
 
 /** Ready, then Start with `body`; the run's detail. */

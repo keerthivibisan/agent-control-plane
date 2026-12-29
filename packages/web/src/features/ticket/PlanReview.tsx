@@ -1,4 +1,4 @@
-import type { TicketPlanDto, TicketPlanOptionDto } from '@acp/core/api';
+import type { RunDetailDto, TicketPlanDto, TicketPlanOptionDto } from '@acp/core/api';
 import { useId, useState } from 'react';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
@@ -9,6 +9,7 @@ import { decidePlan, decidePlanOption } from '../../lib/api';
 import { PLAN_STATUS_COPY, REVIEW_LOOP_COPY, TICKET_COPY } from '../../lib/copy';
 import { ActionError } from '../control/bits';
 import { useTicketAction } from './actions';
+import { PlanAutonomy } from './AutonomyPanel';
 
 const C = TICKET_COPY.plan;
 const MAX_COMMENT = 8000;
@@ -90,7 +91,16 @@ function PlanMeta({ plan }: { plan: TicketPlanDto }) {
  * The plan-review state (README §5.3): the lead's newest plan with Approve, or Request changes with
  * a required comment that goes to the lead, which then writes the next version.
  */
-export function PlanCard({ ticketId, plan }: { ticketId: string; plan: TicketPlanDto }) {
+export function PlanCard({
+  ticketId,
+  plan,
+  run,
+}: {
+  ticketId: string;
+  plan: TicketPlanDto;
+  /** The run the plan is for: its playbook, who chose it and what the lead decided (ADR-0046 §9). */
+  run?: RunDetailDto | undefined;
+}) {
   const decide = useTicketAction(decidePlan);
   const approve = () => void decide.run(ticketId, plan.id, { decision: 'approve' });
   const requestChanges = (comment: string) =>
@@ -105,6 +115,7 @@ export function PlanCard({ ticketId, plan }: { ticketId: string; plan: TicketPla
     >
       <div className="flex flex-col gap-5">
         <PlanMeta plan={plan} />
+        {run !== undefined ? <PlanAutonomy run={run} /> : null}
         <PlanBody plan={plan} />
         <DecisionBox
           pending={decide.pending}

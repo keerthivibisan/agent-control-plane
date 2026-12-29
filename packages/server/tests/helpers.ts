@@ -11,7 +11,13 @@ import type {
   TokenCounts,
 } from '@acp/core';
 import type { StreamNoticeDto } from '@acp/core/api';
-import { createQueries, createRepositories, openDatabase, type AcpDatabase } from '@acp/db';
+import {
+  createQueries,
+  createRedesignRepositories,
+  createRepositories,
+  openDatabase,
+  type AcpDatabase,
+} from '@acp/db';
 import { createLogger, silentLogger, type Logger } from '../src/logger.js';
 import { createNotifier } from '../src/notifier.js';
 import { createPipeline } from '../src/pipeline/ingest.js';
@@ -25,6 +31,25 @@ export function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'acp-server-test-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/**
+ * A project's version 1 workflow row, as 0.5.0 saved it with `PUT /workflow` (ADR-0046 §11: that
+ * route is the first save of a playbook now, and writes none). For tests of what an existing
+ * project does until its owner first saves a playbook. Written through a connection of its own,
+ * so it also works while a server holds the database.
+ */
+export function seedV1Workflow(
+  databasePath: string,
+  projectId: string,
+  workflow: { plannerMode: 'lead' | 'separate'; stages: object },
+): void {
+  const db = openDatabase(databasePath);
+  try {
+    createRedesignRepositories(db).workflow.put({ projectId, ...workflow } as never);
+  } finally {
+    db.close();
+  }
 }
 
 export const T0 = '2026-10-10T08:00:00.000Z';

@@ -1,5 +1,17 @@
-import { LeadToolInputs, managedToolNames } from '@acp/core';
-import type { LeadToolName, ManagedAgentSpec } from '@acp/core';
+import {
+  LeadToolInputs,
+  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
+  standingLeadToolsFor,
+  standingTicketToolDescription,
+  StandingLeadToolInputs,
+  managedToolNames,
+} from '@acp/core';
+import type {
+  LeadToolName,
+  ManagedAgentSpec,
+  StandingLeadTicketToolName,
+  StandingLeadToolName,
+} from '@acp/core';
 import { z } from 'zod';
 import { cleanFreeText } from './summary.js';
 
@@ -54,6 +66,14 @@ const DESCRIPTIONS: Record<LeadToolName, string> = {
     "Get the stored review findings of one helper's change again: the review agent's verdict and findings text. Refused when no review agent has reviewed it.",
   reroute_fix:
     "Move a fix the workflow started along a When arrow: pass fixId (from the notice) or changeId (the agent whose change is being fixed, or the fixer), and to: a helper block's id or label, author (whoever wrote the failing code) or lead (you take it over). The running fix turn is stopped first; note is your own words for the new fixer. Refused for a fix that is not running.",
+  choose_playbook:
+    'Choose how the control plane processes this ticket, while the run waits for you at the start: a playbook of this project (by name or id) and a short reason. In an open project you may also add up to 4 helper, tester or final-review blocks from other playbooks (addBlocks, as playbook/block). A choice that would take away a required block, a Checks block, the Author, an owner gate or an approval mode is refused and says why. After this the playbook is fixed for the run.',
+  skip_block:
+    'Skip one block of this run that has not started yet, with a short reason the owner can read. Refused for a required block (a reviewer, a tester the playbook marks required, Checks), for the planner, for a block that has started, and for a skip that would take a required block or a Checks block with it. The owner sees every skip.',
+  repeat_loop:
+    'Run one more round of a loop: a rework arrow (the helper reworks its change) or a When arrow (the fix runs again after its failure), with a short reason. It counts against the same round cap as the arrow itself and is refused when the cap is used up, when the failure did not happen, or when the arrow leads to you.',
+  classify_ticket:
+    "Propose the type of this run's ticket (feature, bug, chore or harness) with a short reason, while the run waits for your choice of playbook and only when the owner left the type open (it says so in your brief). Call it before choose_playbook: once the playbook is chosen it is refused. It never changes this run's playbook level; the owner keeps or changes your proposal. Refused for a type the owner set, for another ticket, and outside the wait.",
   view_workflow:
     'Read this run\'s workflow in words: every agent block with its role, and every arrow as a sentence, the When arrows that route failures included. Read-only; the same text as the "Your workflow" part of your brief.',
   code_map:
@@ -86,13 +106,25 @@ export interface DynamicToolSpec {
   inputSchema: Record<string, unknown>;
 }
 
-/** The tools offered to this agent: none without a handler (`spec.leadTools`). */
-export function offeredToolNames(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
-  >,
-): readonly LeadToolName[] {
+/** What the lead-tools functions read of a spec. */
+type ToolSpec = Pick<
+  ManagedAgentSpec,
+  | 'kind'
+  | 'followUp'
+  | 'reviewScope'
+  | 'canStartHelpers'
+  | 'leadTools'
+  | 'standingLeadTools'
+  | 'vm'
+  | 'leadAutonomy'
+>;
+
+/**
+ * The tools offered to this agent: none without a handler (`spec.leadTools`); a standing lead's
+ * turn (ADR-0044 §5, `spec.standingLeadTools`) gets its own set instead of the lead's.
+ */
+export function offeredToolNames(spec: ToolSpec): readonly string[] {
+  if (spec.standingLeadTools !== undefined) return standingLeadToolsFor(spec.leadAutonomy);
   return spec.leadTools === undefined ? [] : managedToolNames(spec);
 }
 
@@ -100,25 +132,37 @@ export function offeredToolNames(
  * The JSON Schema of one tool's input, from the contract schema. Unknown properties are refused
  * (`additionalProperties: false`), and the `$schema` key is dropped: the model gets a plain schema.
  */
-export function toolInputSchema(name: LeadToolName): Record<string, unknown> {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(LeadToolInputs[name]) as Record<
-    string,
-    unknown
-  >;
+export function toolInputSchema(
+  name: LeadToolName | StandingLeadToolName,
+  standing = false,
+): Record<string, unknown> {
+  // A standing turn's tools carry `runId` (ADR-0044 §5); the lead's own tools of the same name do not.
+  const contract = standing
+    ? StandingLeadToolInputs[name as StandingLeadToolName]
+    : LeadToolInputs[name as LeadToolName];
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(contract) as Record<string, unknown>;
   return { ...schema, additionalProperties: false };
 }
 
-export function dynamicToolsFor(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
-  >,
-): DynamicToolSpec[] {
+function descriptionOf(spec: ToolSpec, name: string): string {
+  if (spec.standingLeadTools === undefined) return DESCRIPTIONS[name as LeadToolName];
+  if (name === 'ask_owner' || name === 'yield_lead')
+    return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
+  return standingTicketToolDescription(
+    name as StandingLeadTicketToolName,
+    DESCRIPTIONS[name as LeadToolName],
+  );
+}
+
+export function dynamicToolsFor(spec: ToolSpec): DynamicToolSpec[] {
   return offeredToolNames(spec).map((name) => ({
     type: 'function',
     name,
-    description: DESCRIPTIONS[name],
-    inputSchema: toolInputSchema(name),
+    description: descriptionOf(spec, name),
+    inputSchema: toolInputSchema(
+      name as LeadToolName | StandingLeadToolName,
+      spec.standingLeadTools !== undefined,
+    ),
   }));
 }
 
@@ -147,21 +191,24 @@ function answer(text: string, success: boolean): DynamicToolCallResult {
  * throw gives `success: false` with a redacted message, never a crashed agent.
  */
 export async function callLeadTool(
-  spec: Pick<
-    ManagedAgentSpec,
-    'kind' | 'followUp' | 'reviewScope' | 'canStartHelpers' | 'leadTools' | 'vm'
-  >,
+  spec: ToolSpec,
   params: unknown,
 ): Promise<DynamicToolCallResult> {
   const call = CallSchema.safeParse(params);
-  const handler = spec.leadTools;
+  const handler = spec.standingLeadTools ?? spec.leadTools;
   if (!call.success || handler === undefined || call.data.namespace !== null) {
     return answer(NOT_OFFERED, false);
   }
   const name = offeredToolNames(spec).find((offered) => offered === call.data.tool);
   if (name === undefined) return answer(NOT_OFFERED, false);
   try {
-    return answer(await handler(name, call.data.arguments ?? {}), true);
+    // The handler of a standing turn takes its own names; the lead's takes `LeadToolName`s. The
+    // set offered above is the one the handler was made for.
+    const reply = await (handler as (n: string, input: unknown) => Promise<string>)(
+      name,
+      call.data.arguments ?? {},
+    );
+    return answer(reply, true);
   } catch (error) {
     const detail = error instanceof Error ? cleanFreeText(error.message, 300) : null;
     return answer(detail === null ? `${REFUSED}.` : `${REFUSED}: ${detail}`, false);

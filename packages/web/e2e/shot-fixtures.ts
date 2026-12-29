@@ -65,6 +65,7 @@ export function card(n: number, stage: string, over: Record<string, unknown> = {
     title: `Ticket ${n}`,
     description: 'Sample ticket.',
     type: 'feature',
+    typeSource: 'owner',
     priority: 'medium',
     labels: [],
     status: status[stage],

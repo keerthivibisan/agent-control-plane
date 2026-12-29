@@ -277,6 +277,7 @@ function ticket(status: string, stage: string): Json {
     title: 'Saved searches',
     description: 'Let people search tickets and save a search to the sidebar.',
     type: 'feature',
+    typeSource: 'owner',
     priority: 'medium',
     labels: ['search'],
     currentRunId: LOOP_RUN_ID,

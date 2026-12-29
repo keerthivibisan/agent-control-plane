@@ -99,6 +99,7 @@ function harnessTicket(stage: string): Json {
     title: 'Build the harness',
     description: 'Give this project a harness.',
     type: 'harness',
+    typeSource: 'owner',
     priority: 'high',
     labels: ['harness'],
     status: stage === 'BACKLOG' ? 'BACKLOG' : 'ACTIVE',

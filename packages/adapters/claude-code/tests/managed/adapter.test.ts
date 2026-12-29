@@ -1,5 +1,6 @@
 import {
   ASSISTANT_CONTROL_TOOL_NAMES,
+  AUTONOMY_TOOL_NAMES,
   GIT_BROKER_TOOL_NAMES,
   LEAD_TOOL_NAMES,
   MAX_CONTEXT_BYTES,
@@ -289,7 +290,9 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
           // ADR-0043: the git broker's tools come with an agent's VM, not with the role.
           !GIT_BROKER_TOOL_NAMES.includes(n) &&
           // ADR-0035: the project assistant's own tools.
-          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n),
+          !ASSISTANT_CONTROL_TOOL_NAMES.includes(n) &&
+          // ADR-0046 §6: offered only in a guided or open project (see the autonomy tests).
+          !AUTONOMY_TOOL_NAMES.includes(n),
       ),
     ]);
     expect(servers.toolNames[0]).toContain('get_review_findings');
@@ -297,6 +300,31 @@ describe('P4-I context and nested helpers (ADR-0012, ADR-0013 amendments)', () =
     expect(servers.toolNames[0]).toContain('submit_plan');
     expect(servers.toolNames[0]).toContain('merge_change');
     expect(servers.toolNames[0]).not.toContain('post_review');
+  });
+
+  it('offers the run lead skip_block and repeat_loop in a guided or open project only (ADR-0046 §6)', () => {
+    const offered = (mode?: 'strict' | 'guided' | 'open') => {
+      servers.toolNames.length = 0;
+      optionsFor(spec('lead', mode === undefined ? {} : { leadAutonomy: mode }));
+      return servers.toolNames[0] ?? [];
+    };
+    for (const mode of [undefined, 'strict'] as const) {
+      for (const tool of ['skip_block', 'repeat_loop', 'choose_playbook', 'classify_ticket']) {
+        expect(offered(mode)).not.toContain(tool);
+      }
+    }
+    for (const mode of ['guided', 'open'] as const) {
+      expect(offered(mode)).toEqual(expect.arrayContaining(['skip_block', 'repeat_loop']));
+      // The per-ticket lead never chooses the playbook: its run starts the planner first.
+      expect(offered(mode)).not.toContain('choose_playbook');
+      // Nor does it classify the ticket: only the project's standing lead, in the hold (§6.4).
+      expect(offered(mode)).not.toContain('classify_ticket');
+    }
+    // A helper never gets them, whatever the project's mode.
+    servers.toolNames.length = 0;
+    optionsFor(spec('worker', { leadAutonomy: 'open', canStartHelpers: true }));
+    expect(servers.toolNames[0] ?? []).not.toContain('skip_block');
+    expect(servers.toolNames[0] ?? []).not.toContain('classify_ticket');
   });
 
   it('gives a worker without canStartHelpers its note tool only, and none without a handler', () => {

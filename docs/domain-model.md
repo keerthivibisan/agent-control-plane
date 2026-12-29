@@ -153,7 +153,11 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   Attachments accept only the ADR-0026 allowlist (images, text, Markdown, CSV, JSON, PDF, zip,
   gzip; never HTML or SVG; 10 MB each, 50 per ticket), not arbitrary types. The New ticket dialog
   has a browse and drag-and-drop **Attach files** control **[implemented]**: the files are
-  uploaded to the ticket after it is created, under the same rules.
+  uploaded to the ticket after it is created, under the same rules. A ticket's `type` has a
+  `typeSource` (`owner`, `default`, `lead`, migration 0028; ADR-0046 §6.4) **[implemented]**: the
+  owner's own choice is `owner`; a ticket created with "Let the lead decide" is stored as a feature
+  with `default`, and the standing lead may propose a type once, in the run's hold (then `lead`,
+  with its reason in `typeReason`). The owner's edit makes it `owner` again.
 - **CheckRun** (`check_runs`, ADR-0017, ADR-0027) and **SetupRun** (`setup_runs`) replace the
   planned ValidationRun: one harness check or setup step, with where it ran and the redacted last
   lines of output.
@@ -167,7 +171,8 @@ What exists (Zod shapes in `packages/core/src/orchestration/` and `packages/core
   **turns** (`project_lead_turns`: `ready`, `running`, `yielding`, `yielded` or `interrupted`; one
   active turn per lead), **questions** (`project_lead_questions`) and **start requests**
   (`project_lead_start_requests`: one admitted ticket per lead, the others queued). All of it goes
-  with the project. In this version the rows are stored and shown; nothing creates events or turns
+  with the project. A ticket run also records who leads it (`orchestration_runs.lead_mode`: `run`,
+  `standing` or NULL for runs from before; written once, never changed). In this version the rows are stored and shown; nothing creates events or turns
   yet.
 
 The original Phase 3 design, kept as background:

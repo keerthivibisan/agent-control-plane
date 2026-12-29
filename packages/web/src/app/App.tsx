@@ -3,6 +3,7 @@ import { EmptyState } from '../components/EmptyState';
 import { AllProjectsPage } from '../features/all-projects/AllProjectsPage';
 import { BoardPage } from '../features/board/BoardPage';
 import { CodeMapPage } from '../features/code-map/CodeMapPage';
+import { LeadPage } from '../features/lead/LeadPage';
 import { ControlPanel } from '../features/control/ControlPanel';
 import { HarnessPage } from '../features/harness/HarnessPage';
 import { NewProjectWizard } from '../features/project-setup/NewProjectWizard';
@@ -62,7 +63,13 @@ function ProjectScreen({ route }: { route: Extract<Route, { name: 'project' }> }
         <SessionExplorer search={scopedParams(route.params, projectId)} projectId={projectId} />
       );
     case 'settings':
-      return <ProjectSettings key={projectId} id={projectId} />;
+      return (
+        <ProjectSettings
+          key={projectId}
+          id={projectId}
+          wizard={route.params.get('wizard') === '1'}
+        />
+      );
     case 'skills':
       return (
         <SkillsPage
@@ -76,6 +83,8 @@ function ProjectScreen({ route }: { route: Extract<Route, { name: 'project' }> }
       return <HarnessPage key={projectId} projectId={projectId} />;
     case 'workflow':
       return <WorkflowPage key={projectId} projectId={projectId} />;
+    case 'lead':
+      return <LeadPage key={projectId} projectId={projectId} />;
     case 'code-map':
       return <CodeMapPage key={projectId} projectId={projectId} />;
   }

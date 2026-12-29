@@ -32,7 +32,7 @@ export function isWorkflowInvalid(e: ApiError): boolean {
 }
 
 /**
- * Saves the graph (PUT …/workflow-graph). When the server refuses it as invalid (422), its own
+ * Saves the graph (PUT …/workflow-graph, or a playbook's own graph with its id, ADR-0046). When the server refuses it as invalid (422), its own
  * issues are fetched from POST …/workflow-graph/validate, a contract DTO, so the owner sees exactly
  * what the server objects to; the error body's shape isn't part of the contract. If that call
  * fails too, the refusal is still reported, without the list. The editor's version 3 graph is
@@ -42,9 +42,13 @@ export async function saveWorkflowGraph(
   client: ApiClient,
   projectId: string,
   graph: WorkflowGraphV3,
+  playbookId?: string,
 ): Promise<SaveResult> {
   try {
-    return { ok: true, dto: await updateWorkflowGraph(client, projectId, { graph }) };
+    return {
+      ok: true,
+      dto: await updateWorkflowGraph(client, projectId, { graph }, playbookId),
+    };
   } catch (e) {
     const error = toApiError(e);
     if (!isWorkflowInvalid(error)) return { ok: false, error, issues: null };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PROJECT_LEAD_VIEW_TURNS,
   ProjectLeadDtoSchema,
   PutProjectLeadNoteRequestSchema,
   PutProjectLeadSettingsRequestSchema,
@@ -266,12 +267,13 @@ describe('the API', () => {
     );
   });
 
-  it('the lead response says dispatch is disabled, and nothing else', () => {
+  describe('the lead response (step 6)', () => {
     const dto = {
       projectId: 'p1',
       enabled: false,
       dispatch: 'disabled',
       state: 'idle',
+      needsContinue: false,
       flowIssues: [],
       hasVm: true,
       notes: [note],
@@ -286,85 +288,122 @@ describe('the API', () => {
         admittedTicketId: null,
       },
       latestTurn: null,
+      turns: [],
     };
-    expect(ProjectLeadDtoSchema.safeParse(dto).success).toBe(true);
-    expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'enabled' }).success).toBe(false);
+    const turn = {
+      id: 't1',
+      state: 'yielded',
+      generation: 1,
+      runId: 'r1',
+      startedAt: '2026-12-26T09:00:00.000Z',
+      endedAt: '2026-12-26T09:01:00.000Z',
+      interruptReason: null,
+      usage: null,
+    };
+
+    it('says whether this server dispatches, as one of two words', () => {
+      expect(ProjectLeadDtoSchema.safeParse(dto).success).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'enabled' }).success).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, dispatch: 'on' }).success).toBe(false);
+    });
+
+    it('needs the continue flag and the turns list, so an older server fails loudly', () => {
+      const { needsContinue: _flag, ...withoutFlag } = dto;
+      const { turns: _turns, ...withoutTurns } = dto;
+      expect(ProjectLeadDtoSchema.safeParse(withoutFlag).success).toBe(false);
+      expect(ProjectLeadDtoSchema.safeParse(withoutTurns).success).toBe(false);
+    });
+
+    it('lists turns with a generation and a usage that is null when unknown', () => {
+      const withTurn = { ...dto, latestTurn: turn, turns: [turn] };
+      expect(ProjectLeadDtoSchema.safeParse(withTurn).success).toBe(true);
+      const used = {
+        ...turn,
+        usage: {
+          tokens: { input: 10, output: 2, cacheCreation: null, cacheRead: null },
+          recordCount: 1,
+          recordsWithUnavailable: { input: 0, output: 0, cacheCreation: 1, cacheRead: 1 },
+          provenance: 'derived',
+        },
+      };
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: [used] }).success).toBe(true);
+      // Never a made-up zero: a missing usage is `null`, and a turn without one is not accepted.
+      const { usage: _usage, ...noUsage } = turn;
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: [noUsage] }).success).toBe(false);
+      expect(
+        ProjectLeadDtoSchema.safeParse({ ...dto, turns: [{ ...turn, generation: 0 }] }).success,
+      ).toBe(false);
+    });
+
+    it('lists no more than the newest PROJECT_LEAD_VIEW_TURNS turns', () => {
+      const many = Array.from({ length: PROJECT_LEAD_VIEW_TURNS + 1 }, (_, i) => ({
+        ...turn,
+        id: `t${i}`,
+        generation: i + 1,
+      }));
+      expect(
+        ProjectLeadDtoSchema.safeParse({ ...dto, turns: many.slice(0, PROJECT_LEAD_VIEW_TURNS) })
+          .success,
+      ).toBe(true);
+      expect(ProjectLeadDtoSchema.safeParse({ ...dto, turns: many }).success).toBe(false);
+    });
   });
 });
 
-describe('the supported workflow', () => {
+describe('the supported workflow (ADR-0046 §12)', () => {
   const simple = (): WorkflowGraphV3 => workflowTemplateV3('todays-setup', { planner: true });
 
-  it("accepts today's setup with a planner: lead, planner, helpers, reviewer, no tester", () => {
+  it("accepts today's setup with a planner", () => {
     expect(projectLeadFlowIssues(simple())).toEqual([]);
     expect(projectLeadFlowRefusal([])).toBe('');
   });
 
-  it('accepts one tester after the checks', () => {
-    const withTester = withArrows(
-      withNodes(simple(), agent('qa', 'QA')),
-      arrow('test', 'checks', 'qa'),
-    );
-    expect(projectLeadFlowIssues(withTester)).toEqual([]);
+  it('accepts every template, with and without a planner', () => {
+    for (const id of ['lead-only', 'todays-setup', 'reviewer-helper-loop', 'bdd'] as const) {
+      for (const planner of [false, true]) {
+        expect(projectLeadFlowIssues(workflowTemplateV3(id, { planner }))).toEqual([]);
+      }
+    }
   });
 
-  it('refuses a workflow without a planner, and says what is missing', () => {
-    const issues = projectLeadFlowIssues(workflowTemplateV3('todays-setup', { planner: false }));
-    expect(issues).toEqual(['The workflow has no planner; the standing lead needs one.']);
-    expect(projectLeadFlowRefusal(issues)).toContain('has no planner');
+  it('accepts a workflow with no planner and no change reviewer: the lead plans', () => {
+    expect(projectLeadFlowIssues(workflowTemplateV3('lead-only', { planner: false }))).toEqual([]);
   });
 
-  it('refuses a workflow without a change reviewer', () => {
-    const issues = projectLeadFlowIssues(workflowTemplateV3('lead-only', { planner: true }));
-    expect(issues).toEqual(['The workflow has no change reviewer; the standing lead needs one.']);
-  });
-
-  it('refuses a second helper block, a second tester and a second reviewer', () => {
+  it('accepts several helper blocks, testers and change reviewers', () => {
     const base = simple();
     const second = withArrows(
       withNodes(base, agent('more-helpers', 'More helpers')),
       arrow('implement', 'orchestrate', 'more-helpers'),
     );
-    expect(projectLeadFlowIssues(second)).toEqual([
-      'The workflow has more than one helper block; the standing lead supports one.',
-    ]);
+    expect(projectLeadFlowIssues(second)).toEqual([]);
     const twoQa = withArrows(
       withNodes(base, agent('qa1', 'QA one'), agent('qa2', 'QA two')),
       arrow('test', 'checks', 'qa1'),
       arrow('test', 'checks', 'qa2'),
     );
-    expect(projectLeadFlowIssues(twoQa)).toEqual([
-      'The workflow has more than one tester; the standing lead supports one.',
-    ]);
+    expect(projectLeadFlowIssues(twoQa)).toEqual([]);
     const twoReviewers = withArrows(
       withNodes(base, agent('review2', 'Second review')),
       arrow('review', 'helpers', 'review2'),
     );
-    expect(projectLeadFlowIssues(twoReviewers)).toEqual([
-      'The workflow has more than one change reviewer; the standing lead supports one.',
-    ]);
+    expect(projectLeadFlowIssues(twoReviewers)).toEqual([]);
   });
 
-  it('refuses a researcher, a final reviewer, an Author block and a When arrow', () => {
+  it('accepts a researcher, a final reviewer, an Author block and a When arrow', () => {
     const base = simple();
     const researched = withArrows(
       withNodes(base, agent('scout', 'Scout')),
       arrow('research', 'scout', 'plan'),
     );
-    expect(projectLeadFlowIssues(researched)).toEqual([
-      '"Scout" is a researcher; the standing lead does not support one yet.',
-    ]);
+    expect(projectLeadFlowIssues(researched)).toEqual([]);
     const finalReviewed = withArrows(
       withNodes(base, agent('last', 'Last look')),
       arrow('flow', 'ticket-merge', 'last'),
     );
-    expect(projectLeadFlowIssues(finalReviewed)).toEqual([
-      '"Last look" is a final reviewer; the standing lead does not support one yet.',
-    ]);
+    expect(projectLeadFlowIssues(finalReviewed)).toEqual([]);
     const authored = withNodes(base, { type: 'author', id: 'author', label: 'Author' });
-    expect(projectLeadFlowIssues(authored)).toEqual([
-      'The workflow has an Author block; the standing lead does not support it yet.',
-    ]);
+    expect(projectLeadFlowIssues(authored)).toEqual([]);
     const routed = withArrows(base, {
       type: 'when',
       id: 'when-checks-helpers',
@@ -373,13 +412,33 @@ describe('the supported workflow', () => {
       on: ['checks-failed'],
       maxRounds: 2,
     });
-    expect(projectLeadFlowIssues(routed)).toEqual([
-      'The workflow routes failures with When arrows; the standing lead does not support them yet.',
-    ]);
+    expect(projectLeadFlowIssues(routed)).toEqual([]);
   });
 
-  it('refuses an agent that has no single role', () => {
+  it('refuses an agent that has no single role, and says which one', () => {
     const idle = withNodes(simple(), agent('idle', 'Idle one'));
-    expect(projectLeadFlowIssues(idle)).toEqual(['"Idle one" has no single role from its arrows.']);
+    const issues = projectLeadFlowIssues(idle);
+    expect(issues).toEqual(['"Idle one" has no single role from its arrows.']);
+    expect(projectLeadFlowRefusal(issues)).toContain('Idle one');
+  });
+
+  it('refuses a workflow with no lead block, and one with two', () => {
+    const base = simple();
+    const noLead: WorkflowGraphV3 = {
+      ...base,
+      nodes: base.nodes.filter((n) => n.type !== 'lead'),
+    };
+    expect(projectLeadFlowIssues(noLead)).toContain(
+      'The workflow has no lead block; the standing lead needs one.',
+    );
+    const lead = base.nodes.find((n) => n.type === 'lead');
+    if (lead === undefined) throw new Error('the template has no lead');
+    const twoLeads: WorkflowGraphV3 = {
+      ...base,
+      nodes: [...base.nodes, { ...lead, id: 'lead-2' }],
+    };
+    expect(projectLeadFlowIssues(twoLeads)).toContain(
+      'The workflow has more than one lead block; the standing lead serves one.',
+    );
   });
 });

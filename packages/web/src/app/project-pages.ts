@@ -3,6 +3,7 @@ import {
   BoardNavIcon,
   CodeMapIcon,
   HarnessIcon,
+  LeadIcon,
   SessionsIcon,
   SettingsIcon,
   SkillsIcon,
@@ -34,6 +35,8 @@ export const PROJECT_PAGES: readonly ProjectPageDef[] = [
   { id: 'board', label: L.board, icon: BoardNavIcon, available: true },
   // R-B.
   { id: 'workflow', label: L.workflow, icon: WorkflowIcon, available: true },
+  // ADR-0044 step 6.
+  { id: 'lead', label: L.lead, icon: LeadIcon, available: true },
   // R-D.
   { id: 'skills', label: L.skills, icon: SkillsIcon, available: true },
   // R-E.

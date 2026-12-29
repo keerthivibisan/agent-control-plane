@@ -7,6 +7,7 @@ import { QueryStore } from '../../src/lib/query-store';
 import { parseRoute } from '../../src/lib/router';
 import { board, PROJECT_ID, webProject } from '../fixtures/board';
 import { candidate, capabilities, diagnostics, health, overview, project } from '../fixtures/dto';
+import { lead } from '../fixtures/project-lead';
 import { fakeServer } from '../helpers';
 import {
   L_UI,
@@ -58,12 +59,26 @@ describe('app shell', () => {
     expect(main.textContent).not.toMatch(/\d{2,}/);
   });
 
+  it('opens the project’s Lead page at its address, and says so in the sidebar', async () => {
+    window.location.hash = '#/p/p-1/lead';
+    renderApp(
+      fakeServer({
+        '/api/projects': [alpha, beta],
+        '/api/projects/p-1/lead': lead({ projectId: 'p-1' }),
+      }).fetch,
+    );
+    expect(await screen.findByTestId('lead-opt-in')).toBeTruthy();
+    expect(navLink('Lead').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Project lead');
+  });
+
   it('has the project sidebar: available project pages, then All projects and Data health', async () => {
     window.location.hash = '#/p/p-1/board';
     renderApp(fakeServer({ '/api/projects': [alpha, beta] }).fetch);
     expect(navLink('Board').getAttribute('href')).toBe('#/p/p-1/board');
     expect(navLink('Board').getAttribute('aria-current')).toBe('page');
     expect(navLink('Workflow').getAttribute('href')).toBe('#/p/p-1/workflow');
+    expect(navLink('Lead').getAttribute('href')).toBe('#/p/p-1/lead');
     expect(navLink('Skills & Agents').getAttribute('href')).toBe('#/p/p-1/skills');
     expect(navLink('Harness').getAttribute('href')).toBe('#/p/p-1/harness');
     expect(navLink('Tokens').getAttribute('href')).toBe('#/p/p-1/tokens');

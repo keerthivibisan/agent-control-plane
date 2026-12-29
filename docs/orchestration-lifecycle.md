@@ -238,8 +238,68 @@ like a start that never finished. A planner, researcher, helper, tester or revie
 child: it starts at once and is counted, but not limited (the count is not shown anywhere yet), so a tree of agents that wait for each
 other can never be stranded by the cap. A slot frees when the root has really ended: its stream is
 over and, in a VM, its stop is confirmed. While a project has its standing lead on, one slot is
-held back for the lead's own turns; no lead turn exists yet. The engine's own limits (three live
-helpers) are unchanged.
+held back for the lead's own turns (a turn takes it only behind the dispatch flag, §0.6). The
+engine's own limits (three live helpers) are unchanged.
+
+## 0.6 The standing lead's turns (ADR-0044 §8 steps 4 to 6) [implemented; off until the owner opts in]
+
+Behind `leadDispatch` (a server-internal flag: on for a live server, off in demo mode, and not
+settable by an owner action), a run made for a project whose owner switched its standing lead on is a **standing** run (`orchestration_runs.lead_mode`, written
+once): it starts no lead session of its own. Its milestones become lead events (run started,
+helper finished, review result, check result, question answered, owner's message, run ended; ids
+and keys only). A wake loop claims one run's batch, takes the reserved slot and starts a fresh,
+read-only session in the project's VM for the **turn**. The turn's tools (step 5) are the lead's
+ticket tools with a required `runId`, `ask_owner` (a durable question for the owner) and
+`yield_lead`; the host checks the turn, its generation, the project, the run and the run's lead
+before any handler. An accepted `yield_lead` applies the note changes, the handled events and the
+release of the rest in one transaction and ends the turn `yielded`. Every other end is an
+interrupt: its events go back to the queue and the third try blocks them. A restart makes running
+turns `interrupted` and the lead waits for the owner's Continue (step 6: the button on the Lead
+page, `POST /api/projects/:id/lead/continue`). The lead works one ticket per project: while another
+ticket's run is a standing run and open (whatever its ticket's column, so a cancelled ticket counts
+until its stop is confirmed), a Start is refused (`409 lead_busy`), not queued; the check is made
+again right before the run is made. The lead serves a run only while the project has its VM and a
+supported workflow. Switching the lead off stops the project's running turns at once (`lead-off`).
+A run the owner stopped records its end for the lead but does not wake a turn by itself. With
+the flag off, or the project's lead off, none of this runs and a run starts exactly as in §0.5.
+
+## 0.7 Lead autonomy and the playbook hold (ADR-0046 step D) [implemented]
+
+A run copies its project's lead autonomy at Start (`strict`, `guided` or `open`). `strict` changes
+nothing in §0.1 to §0.6. In a `guided` or `open` run:
+
+- **The hold.** A standing run whose playbook the owner did not name at Start starts in PLANNING
+  with no agent. The lead's first turn lists the project's playbooks and the fallback (the one
+  the run resolved at Start). The hold closes on: the lead's `choose_playbook`; the owner's
+  **Start with**; the lead being switched off or not serving the run; 10 minutes. It then starts
+  the run's agents as a run starts without a hold. While it is open the engine accepts only
+  `choose_playbook` and `view_workflow` from the lead (no plan, no skip) and refuses a plan
+  decision. The wait does not count toward the run's time limit (`trackOwnerWait`). After a
+  restart the run keeps its hold, marked recovered, with its briefs from the snapshot, and
+  records one `hold-closed` decision with the label `restart`; nothing starts by itself, and the
+  owner's **Continue** starts the playbook in the snapshot. **Stop all** clears the hold (or the
+  recovered hold) and records `hold-closed` with the label `stopped`; no choice, close or Continue
+  works on a stopping or ended run. A stored hold without its briefs is dropped on restart like an
+  interrupted run.
+- **`choose_playbook`** (standing lead only). One call per hold; only a playbook the owner marked
+  `selectableByLead` that passes the floor; in `open`, with at most 4 blocks added from the
+  owner's other playbooks.
+- **`classify_ticket`** (standing lead only; guided and open; only while the hold is open, before
+  `choose_playbook`). For a ticket whose type the owner left open (`typeSource` `default`) it stores
+  the proposed type, its source `lead` and the lead's reason on the ticket and records one
+  `classify` decision. The run's floor playbook was fixed at Start and does not change; the
+  owner keeps or changes the type on the ticket page, and a change applies to the next run. Until
+  the owner sets the type (Keep or Change; for a type left open, a PATCH of the type, even the
+  stored one, sets it), a Start treats the ticket as untyped: the default playbook and every block.
+- **`skip_block`** (guided and open, any lead; refused while the hold is open: choose first). One optional Agent block that has not started,
+  not the planner, whose removal leaves a valid, compiling graph and takes away no required
+  block, Checks block or started block and no arrow of a gate.
+- **`repeat_loop`** (guided and open, any lead). On a rework arrow it sends the change back as
+  `request_rework` does and uses the same round count and cap. On a When arrow it needs a recorded
+  failure of that arrow in this process; the record is in memory only.
+- **Decisions.** Every accepted choice, type proposal, skip, repeat and hold closing is one row of
+  `run_decisions` (numbered per run, by `lead`, `owner` or `app`), written in the transaction that
+  changes the run; the app also writes one `app` comment per decision on the ticket.
 
 ## 1. Principles
 

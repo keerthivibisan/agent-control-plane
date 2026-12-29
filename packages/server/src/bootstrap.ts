@@ -13,7 +13,9 @@ import type { ManagedExecutionAdapter, ManagedProviderId, ObservationAdapter } f
 import {
   createQueries,
   createCodeMapRepositories,
+  createOrchestrationRepositories,
   createProjectLeadRepositories,
+  createRedesignRepositories,
   createRepositories,
   createHarnessRepositories,
   createReviewLoopRepositories,
@@ -24,6 +26,7 @@ import { createApp } from './app.js';
 import { createCheckService } from './board/checks.js';
 import { createProjectHarness } from './board/harness.js';
 import { createBoardService } from './board/service.js';
+import { createLeadFlowIssues } from './lead/flow-issues.js';
 import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
@@ -34,11 +37,13 @@ import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
 import { HttpError } from './errors.js';
 import { ensureHookToken } from './hooks/token.js';
+import { workflowWords } from '@acp/orchestrator';
 import { createLogger, errorFields, type Logger } from './logger.js';
 import { createNotifier } from './notifier.js';
 import { createPipeline } from './pipeline/ingest.js';
 import { createScheduler } from './scheduler.js';
 import { createServices } from './services/index.js';
+import { createTurnUsage } from './lead/turn-usage.js';
 import { managedAgentEnv } from './control/env.js';
 import {
   createControlService,
@@ -65,6 +70,8 @@ import { createPolicyEnforcer } from './vm/policy-enforcer.js';
 import { createProjectPolicyService } from './vm/project-policy-service.js';
 import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
+import { createStandingLead } from './lead/standing-lead.js';
+import { createLeadWakeLoop } from './lead/wake-loop.js';
 import { createSessionScheduler } from './control/session-scheduler.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -115,6 +122,14 @@ export interface StartOptions {
    * reaches GitHub. Default: the real `gh` on the PATH, run only on the owner's request.
    */
   codeHost?: { cli?: CliRunner; ghCommand?: string };
+  /**
+   * ADR-0044 §8 steps 4 and 6: the dispatch switch of the standing project lead. A server-internal
+   * flag, not an environment variable, a setting or an owner action. Default: on for a live
+   * server, off in demo mode; tests pass it explicitly. On, nothing changes for a project until
+   * its owner switches that project's lead on (VM projects only); off, no lead event is recorded,
+   * no lead turn starts and every run keeps its own lead, exactly as before.
+   */
+  leadDispatch?: boolean;
 }
 
 export interface RunningServer {
@@ -367,6 +382,43 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // ADR-0044 §8 step 3: every managed session of the machine, a run's agents and the assistant's
   // chats, takes a slot here. One slot is held back while any project has its lead on.
   const projectLeadRepos = createProjectLeadRepositories(db, { now });
+  // ADR-0044 §8 step 6: on for a live server, off in demo mode, and explicit in tests. On, it
+  // still does nothing for a project until its owner switches that project's lead on, which the
+  // store allows for a VM project only; hosts and projects not opted in behave as before.
+  const leadDispatch = options.leadDispatch ?? config.mode !== 'demo';
+  const orchestrationRepos = createOrchestrationRepositories(db);
+  // The wake loop is made below (it needs the control service); events poke it through this.
+  const wakeLead = { current: (): Promise<void> => Promise.resolve() };
+  // An accepted `yield_lead` tells the loop, which is made after the control service.
+  const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
+  const redesignRepos = createRedesignRepositories(db, { now });
+  // ADR-0046 §11.2: a project that stores a version 2 or 3 workflow graph gets its default
+  // playbook now (and again on its first read, so a project added later is covered too). A
+  // version 1 workflow or none is left to be computed at each Start until the owner first saves.
+  const materialised = redesignRepos.playbooks.materialiseStored();
+  if (materialised.made.length > 0 || materialised.failed.length > 0) {
+    logger.log(materialised.failed.length > 0 ? 'warn' : 'info', 'default playbooks materialised', {
+      made: materialised.made.length,
+      failed: materialised.failed.length,
+    });
+  }
+  const leadFlowIssues = createLeadFlowIssues({
+    workflow: redesignRepos.workflow,
+    playbooks: redesignRepos.playbooks,
+    setup: workspaceRepos.projectSetup,
+    logger,
+  });
+  const standingLead = leadDispatch
+    ? createStandingLead({
+        repos: projectLeadRepos,
+        modeOf: (runId) => orchestrationRepos.runs.getLeadMode(runId),
+        vmOf: (projectId) => workspaceRepos.projectVm.get(projectId) !== undefined,
+        flowIssuesOf: (projectId) => leadFlowIssues(projectId),
+        dispatch: () => leadDispatch,
+        onRecorded: () => void wakeLead.current(),
+        logger,
+      })
+    : undefined;
   const sessions = createSessionScheduler({
     leadOn: () => projectLeadRepos.leads.anyEnabled(),
     cap: config.maxSessions,
@@ -375,6 +427,16 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const controlService = createControlService({
     db,
     sessions,
+    ...(standingLead !== undefined && { standingLead }),
+    // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
+    isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
+    // ADR-0044 §5: the standing lead's tools exist only behind the dispatch switch.
+    ...(leadDispatch && {
+      leadTurnTools: {
+        repos: projectLeadRepos,
+        onYielded: (turnId: string, generation: number) => leadYielded.current(turnId, generation),
+      },
+    }),
     repos,
     adapters: managedAdapters,
     workspaces: workspaceManager,
@@ -404,6 +466,42 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...options.control,
   });
   controlRef.current = controlService;
+  // ADR-0044 §8 step 4: the wake loop, only behind the dispatch switch. After a restart no turn
+  // survives: active ones become interrupted and their lead waits for Continue (§6).
+  const leadWake = leadDispatch
+    ? createLeadWakeLoop({
+        repos: projectLeadRepos,
+        sessions,
+        launcher: { start: (input) => controlService.startLeadTurn(input) },
+        dispatch: () => leadDispatch,
+        // ADR-0046 §12: the brief names the run's workflow, as a run's own lead is told it.
+        workflowOf: (runId) => {
+          const state = controlService.peek(runId);
+          return state === undefined || state.run.ticketId === null
+            ? undefined
+            : workflowWords(state);
+        },
+        autonomyOf: (runId) => controlService.autonomyBrief(runId),
+        ticketOf: (ticketId) => {
+          const ticket = workspaceRepos.tickets.getById(ticketId);
+          return ticket === undefined
+            ? undefined
+            : { key: ticket.key, title: ticket.title, description: ticket.description };
+        },
+        logger,
+      })
+    : undefined;
+  if (leadWake !== undefined) {
+    wakeLead.current = () => leadWake.wake();
+    leadYielded.current = (turnId, generation) => {
+      leadWake.yielded(turnId, generation);
+    };
+    leadWake.recover();
+    // A lead that was not interrupted may have events queued before the stop: look once.
+    leadWake.wake().catch((error: unknown) => {
+      logger.log('error', 'lead wake failed', errorFields(error));
+    });
+  }
   logger.log('info', 'managed agents', { enabled: controlService.enabled });
   const requestPoll = () => {
     void scheduler.pollNow();
@@ -517,6 +615,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     publish: (n) => notifier.publish(n),
     logger,
     ...(options.board?.legacyTicketRuns === true && { legacyTicketRuns: true }),
+    ...(standingLead !== undefined && { standingLead }),
   });
   Object.assign(workspaceHooks, board.controlHooks());
   const workflow = createWorkflowService({
@@ -533,11 +632,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       ? undefined
       : createProjectLeadStore({
           repos: projectLeadRepos,
+          dispatch: () => leadDispatch,
+          onRecorded: () => void wakeLead.current(),
+          workingTicketOf: (projectId) => board.standingTicketOf(projectId),
+          usageOf: createTurnUsage({ sessions: repos.sessions, queries }),
+          // A turn that is running when the owner switches the lead off ends at once, so its
+          // session stops and the project is no longer in use.
+          onSwitchedOff: (projectId) => {
+            leadWake?.interruptProject(projectId, 'lead-off');
+          },
           // The reserved slot appears or goes with the switch.
-          onSwitch: () => sessions.poke(),
+          onSwitch: () => {
+            sessions.poke();
+            void leadWake?.wake();
+          },
           vm: workspaceRepos.projectVm,
           projects: repos.projects,
           workflowOf: (projectId) => workflow.effective(projectId),
+          // ADR-0046 step B: "Use a lead-ready template" stores a supported graph, never mid-run.
+          applyGraph: (projectId, graph) => workflow.putGraph(projectId, { graph }),
+          hasOpenRun: (projectId) => controlService.activeRuns(projectId).length > 0,
           logger,
         });
   // Project skills (ADR-0018): "used by" and the delete guard follow the project's workflow graph
@@ -639,7 +753,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     // A removed project's lead no longer holds a slot back.
     remove: async (projectId) => {
       try {
-        return await removal.remove(projectId);
+        const result = await removal.remove(projectId);
+        // The project's lead rows went with it; nothing of its turn stays in memory.
+        leadWake?.forgetProject(projectId);
+        return result;
       } finally {
         sessions.poke();
       }
@@ -750,6 +867,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       // ADR-0043: a chat's agent in its VM is stopped before the app is gone.
       await assistant.idle();
       await checks.close();
+      // ADR-0044: lead sessions stop without a database write; a restart recovers their turns.
+      await leadWake?.close();
       await controlService.close();
       db.close();
     },

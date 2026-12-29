@@ -1,10 +1,12 @@
-import { MANAGED_PROVIDERS, approvalsOf, type ManagedProviderId } from '@acp/core';
+import { approvalsOf, type LeadAutonomy, type ManagedProviderId } from '@acp/core';
 import type { ContextCandidateDto, ProjectAgentSetupDto, ProjectDto } from '@acp/core/api';
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, ButtonLink } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { AutomationCard } from './AutomationCard';
+import { SetupWizard } from './NewProjectWizard';
 import { ProjectVmCard } from './ProjectVmCard';
+import { ProviderSelect } from './ProviderSelect';
 import { AlertIcon, CheckIcon, HarnessIcon, WorkflowIcon } from '../../components/icons';
 import { ApprovalsIcon } from '../review-loop/icons';
 import { BranchesCard } from '../branching/Branches';
@@ -17,7 +19,7 @@ import {
   sameBranching,
   validateBranching,
 } from '../branching/strategy-form';
-import { Select, hintClass, labelClass } from '../../components/Input';
+import { labelClass } from '../../components/Input';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import { ThemeChoice } from '../../components/ThemeSwitch';
@@ -33,8 +35,10 @@ import {
 } from '../../lib/api';
 import {
   BRANCHING_COPY,
+  LEAD_AUTONOMY_COPY,
   PROJECT_SETUP_COPY,
   PROVIDER_COPY,
+  SETUP_WIZARD_COPY,
   REVIEW_LOOP_COPY,
   SHELL_COPY,
   WORKFLOW_GRAPH_COPY,
@@ -45,7 +49,7 @@ import type { QueryState } from '../../lib/query-store';
 import { href } from '../../lib/router';
 import { ActionError } from '../control/bits';
 import { useSetupAction } from './actions';
-import { TextField } from './fields';
+import { ChoiceCards, TextField } from './fields';
 import { isMissingFolder, MissingFolderNotice } from './MissingFolderNotice';
 import { ContextPicker } from './SetupSections';
 import { RemoveProjectButton } from './RemoveProject';
@@ -79,44 +83,6 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
     <div className="flex min-w-0 flex-col gap-1">
       <dt className={labelClass}>{label}</dt>
       <dd className="min-w-0 break-words text-dim">{children}</dd>
-    </div>
-  );
-}
-
-/** The project's default provider (ADR-0031): Claude Code or Codex. */
-function ProviderSelect({
-  value,
-  onChange,
-}: {
-  value: ManagedProviderId;
-  onChange: (next: ManagedProviderId) => void;
-}) {
-  const id = useId();
-  const V = PROVIDER_COPY;
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-testid="settings-provider">
-      <label htmlFor={id} className={labelClass}>
-        {V.settings.label}
-      </label>
-      <Select
-        id={id}
-        value={value}
-        onChange={(e) => {
-          const next = MANAGED_PROVIDERS.find((x) => x === e.target.value);
-          if (next !== undefined) onChange(next);
-        }}
-        aria-describedby={`${id}-hint`}
-        className="max-w-xs"
-      >
-        {MANAGED_PROVIDERS.map((x) => (
-          <option key={x} value={x}>
-            {V.name[x]}
-          </option>
-        ))}
-      </Select>
-      <span id={`${id}-hint`} className={hintClass}>
-        {V.settings.hint}
-      </span>
     </div>
   );
 }
@@ -220,7 +186,12 @@ function SettingsForm({
   const savedProvider = effectiveProvider(undefined, setup.provider);
   const [provider, setProvider] = useState<ManagedProviderId>(savedProvider);
   const providerChanged = provider !== savedProvider;
-  const dirty = !sameSettings(draft, saved) || branchingChanged || providerChanged;
+  // ADR-0046 §3: strict when the setup names none. Choosing strict again saves null.
+  const savedAutonomy: LeadAutonomy = setup.leadAutonomy ?? 'strict';
+  const [autonomy, setAutonomy] = useState<LeadAutonomy>(savedAutonomy);
+  const autonomyChanged = autonomy !== savedAutonomy;
+  const dirty =
+    !sameSettings(draft, saved) || branchingChanged || providerChanged || autonomyChanged;
 
   const change = (patch: Partial<SetupDraft>) => {
     setJustSaved(false);
@@ -240,9 +211,13 @@ function SettingsForm({
     // Absent keeps the stored strategy; `null` removes it (None).
     const withBranching = branchingChanged ? { ...r.request, branching: b.branching } : r.request;
     // Absent keeps the stored provider; `null` removes it (Claude Code).
-    const request = providerChanged
+    const withProvider = providerChanged
       ? { ...withBranching, provider: provider === 'claude-code' ? null : provider }
       : withBranching;
+    // Absent keeps the stored mode; `null` sets it back to strict.
+    const request = autonomyChanged
+      ? { ...withProvider, leadAutonomy: autonomy === 'strict' ? null : autonomy }
+      : withProvider;
     if ((await save.run(project.id, request)) !== null) setJustSaved(true);
   };
 
@@ -306,6 +281,25 @@ function SettingsForm({
         />
       </Card>
       <Card
+        title={LEAD_AUTONOMY_COPY.card.title}
+        tip={LEAD_AUTONOMY_COPY.card.tip}
+        description={LEAD_AUTONOMY_COPY.card.description}
+        testId="settings-autonomy"
+      >
+        <ChoiceCards
+          legend={LEAD_AUTONOMY_COPY.legend}
+          name="lead-autonomy"
+          value={autonomy}
+          options={LEAD_AUTONOMY_COPY.options}
+          columns={3}
+          hint={LEAD_AUTONOMY_COPY.needsLead}
+          onChange={(next) => {
+            setJustSaved(false);
+            setAutonomy(next);
+          }}
+        />
+      </Card>
+      <Card
         title={BRANCHING_COPY.card.title}
         tip={BRANCHING_COPY.card.tip}
         description={BRANCHING_COPY.card.description}
@@ -340,6 +334,7 @@ function SettingsForm({
                 setDraft(saved);
                 setBranching(savedBranching);
                 setProvider(savedProvider);
+                setAutonomy(savedAutonomy);
                 setErrors({});
               }}
               disabled={save.pending}
@@ -434,6 +429,15 @@ function SettingsBody({ project }: { project: ProjectDto }) {
             )}
           </QueryView>
         )}
+        <Card
+          title={SETUP_WIZARD_COPY.reopenCard.title}
+          description={SETUP_WIZARD_COPY.reopenCard.description}
+          testId="settings-setup-guide"
+        >
+          <ButtonLink href={href.projectPage(id, 'settings', { wizard: '1' })}>
+            {SETUP_WIZARD_COPY.reopenButton}
+          </ButtonLink>
+        </Card>
         {setup.data !== undefined ? <AutomationCard projectId={id} setup={setup.data} /> : null}
         <ProjectVmCard projectId={id} />
         <CodeHostCard projectId={id} />
@@ -491,7 +495,9 @@ function SettingsBody({ project }: { project: ProjectDto }) {
  * its board key and default model, the context files, links to where limits and checks live now,
  * and the danger zone.
  */
-export function ProjectSettings({ id }: { id: string }) {
+export function ProjectSettings({ id, wizard = false }: { id: string; wizard?: boolean }) {
   const project = useApiQuery(paths.project(id), schemas.project);
+  // `?wizard=1`: the setup guide again (ADR-0046 §13), in place of the settings.
+  if (wizard) return <SetupWizard projectId={id} />;
   return <QueryView query={project}>{(p) => <SettingsBody project={p} />}</QueryView>;
 }

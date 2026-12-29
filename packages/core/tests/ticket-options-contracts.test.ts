@@ -26,6 +26,7 @@ const ticket = {
   title: 'Dark mode',
   description: '',
   type: 'feature',
+  typeSource: 'owner',
   priority: 'medium',
   labels: [],
   status: 'READY',
@@ -89,10 +90,10 @@ describe('ticket run options (RL-H)', () => {
 
   it('create: optional, and a request from before RL-H parses as before', () => {
     const old = CreateTicketRequestSchema.parse({ title: 'Old' });
+    // The type has no default (ADR-0046 step F): an absent type is for the server to decide.
     expect(old).toEqual({
       title: 'Old',
       description: '',
-      type: 'feature',
       priority: 'medium',
       labels: [],
     });

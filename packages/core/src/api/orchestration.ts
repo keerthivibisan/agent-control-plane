@@ -3,6 +3,9 @@ import { PullRequestDtoSchema } from './code-host.js';
 import { IsoTimestampSchema } from '../domain/time.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { GitBranchNameSchema } from '../workspace/branching.js';
+import { RunPlaybookSchema } from '../workspace/playbook.js';
+import { RunDecisionSchema } from '../workspace/autonomy.js';
+import { LeadAutonomySchema } from '../workspace/lead-autonomy.js';
 import {
   AGENT_MESSAGE_KINDS,
   AGENT_MESSAGE_STATES,
@@ -285,6 +288,35 @@ export const RunDetailDtoSchema = RunSummaryDtoSchema.extend({
    * `MAX_OUTBOX_ENTRIES`. Absent when this process holds no live state for the run.
    */
   outbox: z.array(AgentMessageMetaDtoSchema).max(MAX_OUTBOX_ENTRIES).optional(),
+  /**
+   * ADR-0046 §2: the playbook this run followed, with the name it had at Start. Absent for a run
+   * from before playbooks.
+   */
+  playbook: RunPlaybookSchema.optional(),
+  /**
+   * ADR-0046 §3: the lead's autonomy mode this run started under. Absent for a run from before
+   * lead autonomy (it ran as `strict`).
+   */
+  leadAutonomy: LeadAutonomySchema.optional(),
+  /**
+   * ADR-0046 §9: the decisions of this run in order: the playbook chosen, blocks skipped, loops
+   * repeated, and what closed a hold. Absent when the run has none.
+   */
+  decisions: z.array(RunDecisionSchema).optional(),
+  /**
+   * ADR-0046 §7: the playbook hold, while it is open: the run waits for the lead's choice (or the
+   * owner's "Start with"), and no agent has started. After a restart it stays, `recovered`, until
+   * the owner's Continue. Absent or null once it is closed.
+   */
+  hold: z
+    .object({
+      openedAt: IsoTimestampSchema,
+      expiresAt: IsoTimestampSchema,
+      /** A restart ended the wait: the run starts with its own playbook at the owner's Continue. */
+      recovered: z.literal(true).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type RunDetailDto = z.infer<typeof RunDetailDtoSchema>;
 

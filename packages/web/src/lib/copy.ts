@@ -1348,6 +1348,10 @@ export const BOARD_COPY = {
     titleMissing: 'Give the ticket a title.',
     titleTooLong: 'Keep the title to 200 characters or fewer.',
     type: 'Type',
+    /** ADR-0046 §6.4: offered when the project's lead may decide and is on. */
+    letLeadDecide: 'Let the lead decide',
+    letLeadDecideHint:
+      'The project lead proposes the type when it starts the ticket. Until then it is stored as a Feature, and you can keep or change what it proposes.',
     priority: 'Priority',
     labels: 'Labels',
     labelsHint: 'Optional. Separate labels with commas: up to 10, each up to 30 characters.',
@@ -2170,6 +2174,7 @@ export const SHELL_COPY = {
     pages: {
       board: 'Board',
       workflow: 'Workflow',
+      lead: 'Lead',
       skills: 'Skills & Agents',
       harness: 'Harness',
       'code-map': 'Code map',
@@ -2570,6 +2575,86 @@ export const TOKENS_COPY = {
 
 // --- Workflow page (redesign R-B, wp/r-b-workflow) ---------------------------------------------
 // Add-only. The process graph, the stage panel and the agent files list (docs/redesign §4.2).
+
+/** The Workflow page's playbook library (ADR-0046 step C). */
+export const PLAYBOOKS_COPY = {
+  title: 'Playbooks',
+  tip: 'A playbook is a named workflow. A ticket follows the playbook its type is set to, else the default one; you can pick another when you start it. A run keeps the playbook it started with, even if you change it later.',
+  description:
+    'Named workflows for this project. Pick one to edit it below. A ticket follows the playbook its type maps to, else the default.',
+  loading: 'Loading the playbooks…',
+  listLabel: 'Playbooks of this project',
+  newPlaybook: 'New playbook',
+  limit: (max: number) => `A project can have at most ${max} playbooks.`,
+  defaultBadge: 'Default',
+  unsaved: {
+    name: 'Default workflow',
+    text: 'Not saved as a playbook yet. It is built from the project’s approval mode each time a ticket starts, until you save it below.',
+  },
+  runsFor: (types: string) => `Runs for: ${types}`,
+  runsForNone: 'No ticket type is set to it',
+  counts: (blocks: number, required: number) =>
+    `${blocks} ${blocks === 1 ? 'agent block' : 'agent blocks'} · ${required} required`,
+  lead: 'The lead may pick it',
+  editing: (name: string) => `Editing “${name}”`,
+  actions: {
+    edit: 'Edit',
+    editing: 'Editing',
+    rename: 'Rename',
+    types: 'Ticket types',
+    makeDefault: 'Make default',
+    remove: 'Remove',
+  },
+  create: {
+    title: 'New playbook',
+    description: 'Start from a template. You can change everything afterwards.',
+    name: 'Name',
+    nameHint: 'Up to 40 characters; each name is used once in a project.',
+    descriptionLabel: 'Description (optional)',
+    template: 'Template',
+    submit: 'Create playbook',
+    creating: 'Creating…',
+    cancel: 'Cancel',
+    failed: 'The playbook was not created.',
+  },
+  rename: {
+    title: 'Rename playbook',
+    name: 'Name',
+    descriptionLabel: 'Description (optional)',
+    lead: 'The standing lead may pick this playbook for a run',
+    leadHint: 'Off unless you turn it on. Only playbooks you mark are open to the lead.',
+    submit: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    failed: 'The playbook was not changed.',
+  },
+  types: {
+    title: (name: string) => `Ticket types for “${name}”`,
+    description:
+      'Tickets of these types follow this playbook. A type that is set to no playbook follows the default. Each type belongs to one playbook.',
+    taken: (name: string) => `Set to “${name}”`,
+    submit: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    failed: 'The ticket types were not saved.',
+  },
+  remove: {
+    title: (name: string) => `Remove “${name}”?`,
+    text: 'Its ticket types go back to the default playbook. Runs that used it keep their own copy.',
+    submit: 'Remove playbook',
+    removing: 'Removing…',
+    cancel: 'Keep it',
+    failed: 'The playbook was not removed.',
+  },
+  makeDefaultFailed: 'The default playbook was not changed.',
+  leave: 'You have unsaved changes in the playbook you are editing. Leave them behind?',
+  start: {
+    legend: 'Playbook',
+    automatic: 'Automatic',
+    automaticHint: 'The playbook this ticket’s type is set to, else the default.',
+    hint: 'The playbook this run follows.',
+  },
+} as const;
 
 export const WORKFLOW_COPY = {
   title: 'Workflow',
@@ -4303,6 +4388,9 @@ export const WORKFLOW_GRAPH_COPY = {
     runsForHint:
       'The ticket types this block runs for. A ticket of another type runs the workflow without it; every type must still leave a workflow that works.',
     runsForLast: 'A block runs for at least one ticket type.',
+    requirement: 'The lead may not leave this block out',
+    requirementHint:
+      'Only matters when the project lets the lead decide (guided or open). A required block always runs, and a playbook the lead chooses must keep it. A change reviewer is required unless you change it here.',
     canStartHelpers: 'May start its own helpers',
     canStartHelpersHint:
       'Helpers from this block may start helpers of their own, within the project’s helper depth.',
@@ -4371,6 +4459,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
       bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
+      'bug-fix': 'A planner finds the cause, a helper fixes it, a reviewer and a tester check it.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
@@ -5039,6 +5128,103 @@ export const PROJECT_VM_COPY = {
 } as const;
 
 /**
+ * ADR-0046 (step D): how much the project's lead may decide. The words the settings card, the run
+ * page and the plan approval use. Never describes a mode as doing more than the engine enforces:
+ * the owner's required blocks, Checks, Author, gates and approval modes always stay.
+ */
+export const LEAD_AUTONOMY_COPY = {
+  card: {
+    title: 'Lead autonomy',
+    description:
+      'How much the project lead may decide for each ticket. It never overrides your required blocks, your Checks, the Author block, your gates (plan approval, the merge, Done) or an approval mode.',
+    tip: 'Applies to runs started after you save. A run keeps the mode it started with.',
+    change: 'Change in Settings',
+  },
+  legend: 'The lead may',
+  options: [
+    {
+      value: 'strict' as const,
+      label: 'Follow the playbook',
+      hint: 'Runs the playbook exactly as you set it. The default.',
+    },
+    {
+      value: 'guided' as const,
+      label: 'Choose, skip and repeat',
+      hint: 'Chooses among the playbooks you allow, skips optional blocks that have not started and runs one more round of a loop.',
+    },
+    {
+      value: 'open' as const,
+      label: 'Also build the team',
+      hint: 'Everything guided allows, and adds up to 4 helper, tester or final-review blocks from your other playbooks.',
+    },
+  ],
+  word: { strict: 'Follow the playbook', guided: 'Guided', open: 'Open' } as const,
+  /** Only the standing lead has a choice to make before the run starts. */
+  needsLead:
+    'A playbook choice is made by the project lead before a run starts, so it needs the project lead switched on. Without it a guided project still lets each run’s lead skip and repeat.',
+  /** The ticket page, on a type the lead proposed (ADR-0046 §6.4). */
+  typeProposal: {
+    title: 'Type proposed by the lead',
+    reasonLabel: 'Its reason',
+    keep: 'Keep',
+    keeping: 'Keeping…',
+    change: 'Change',
+    changeLabel: 'Type',
+    save: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    nextRun: 'A change applies to the next run. The run that is under way keeps its playbook.',
+    failed: 'The type could not be saved.',
+    /** A type the owner left open and the lead has not proposed (`default`). */
+    openTitle: 'Type left open',
+    openHint:
+      'It is stored as a Feature, but until you set the type a start uses the project’s default playbook with every block. Change it to set the type yourself, even to the same one.',
+  },
+  /** The run page and the plan approval. */
+  run: {
+    modeWord: (mode: string) => `Lead autonomy: ${mode}`,
+    holdTitle: 'Waiting for the project lead to choose how to process this ticket',
+    holdFallback: (name: string) => `If it does not choose, the run starts with “${name}”.`,
+    holdFallbackNone: 'If it does not choose, the run starts with the project’s workflow.',
+    holdUntil: (when: string) => `The wait ends at ${when}.`,
+    holdRecoveredTitle: 'The app restarted while the run waited for the project lead',
+    holdRecoveredText: (name: string) =>
+      `Nothing has started. Continue starts the run with “${name}”.`,
+    holdRecoveredTextNone:
+      'Nothing has started. Continue starts the run with the project’s workflow.',
+    holdRecoveredAction: 'Continue',
+    holdRecoveredPending: 'Starting…',
+    holdRecoveredFailed: 'The run could not be continued.',
+    startWith: (name: string) => `Start with ${name}`,
+    startWithLabel: 'Start now with',
+    startWithFailed: 'The run could not be started with that playbook.',
+    playbookLine: (name: string) => `Playbook: ${name}`,
+    playbookDefault: 'Playbook: the project’s workflow',
+    source: {
+      owner: 'You chose it',
+      mapping: 'Its ticket type maps to it',
+      default: 'The project’s default',
+      lead: 'The project lead chose it',
+    } as const,
+    decisionsTitle: 'Decisions on this run',
+    decisionsNone: 'No decisions yet.',
+    decisionBy: { lead: 'The project lead', owner: 'You', app: 'The app' } as const,
+    decisionKind: {
+      playbook: 'chose',
+      skip: 'skipped',
+      repeat: 'repeated',
+      classify: 'set the type of',
+      'hold-closed': 'ended the wait for the playbook choice:',
+    } as const,
+    decisionWhy: (reason: string) => `Reason: ${reason}`,
+    skipped: 'Skipped',
+    skippedBlocks: (labels: string) => `Skipped blocks: ${labels}`,
+    skippedNone: 'No blocks skipped.',
+  },
+  /** The block panel's requirement switch lives with the other block copy. */
+} as const;
+
+/**
  * ADR-0031 (CX-6): Codex as a second provider that runs managed agents. Its name on blocks, in the
  * agent's details, in project settings and on Data health. The provider is only ever shown as
  * the API reports it or as the owner chose it; nothing is guessed from a model name.
@@ -5321,5 +5507,284 @@ export const ASSISTANT_COPY = {
       written: 'Written (Auto)',
       failed: 'Failed',
     } satisfies Record<AssistantProposalState, string>,
+  },
+} as const;
+
+// --- The project lead (ADR-0044, proposed; step 6) -----------------------------------------------
+
+export const LEAD_COPY = {
+  title: 'Project lead',
+  description:
+    'One lead that works this project’s tickets, one at a time, and remembers what it learned.',
+  tip: 'With the lead on, new ticket runs follow one long-lived lead instead of a lead of their own. It works inside the project’s VM, keeps a few short notes between tickets that you can read, edit and delete, and asks you when it needs a decision. Runs that already started keep the lead they began with.',
+  unavailable:
+    'This server has no project lead. It is part of the app from version 0.6.0, and it is not in demo mode.',
+  /** Said when the server does not start leads: the switch would only store a setting. */
+  dispatchOff:
+    'This server does not start project leads, so switching the lead on here only stores the setting. Nothing runs.',
+  optIn: {
+    title: 'Use a project lead',
+    description: 'Off by default. It works only for projects that run in a VM.',
+    on: 'On',
+    off: 'Off',
+    switchOn: 'Switch on',
+    switchOff: 'Switch off',
+    switching: 'Saving…',
+    /** Plain words for what changes, and what does not. */
+    whatChanges:
+      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works one ticket at a time: starting another is refused until the first run is over.',
+    notWorking:
+      'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
+    needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',
+    settings: 'the project’s Settings',
+    workflow: 'The lead cannot serve this project’s workflow:',
+    failed: 'The setting was not saved.',
+    template: {
+      button: 'Use a lead-ready template',
+      question:
+        'This replaces the project’s whole workflow with Today’s setup and a separate planner. Your current workflow is not kept. Replace it?',
+      confirm: 'Replace the workflow',
+      keep: 'Keep my workflow',
+      working: 'Replacing…',
+      failed: 'The workflow was not replaced.',
+    },
+  },
+  state: {
+    label: 'Right now',
+    words: {
+      idle: 'Idle',
+      ready: 'Starting a turn',
+      running: 'Working',
+      yielding: 'Finishing a turn',
+      interrupted: 'Stopped',
+    },
+    working: 'Working on ticket',
+    noTicket: 'No ticket yet',
+    queued: (n: number) =>
+      n === 1 ? '1 update waits for the lead' : `${n} updates wait for the lead`,
+    nothingQueued: 'Nothing waits for the lead',
+  },
+  continue: {
+    restart:
+      'The app restarted while the lead was working, so its turn was stopped. It waits for you before it works again.',
+    blocked: (n: number) =>
+      n === 1
+        ? 'One update failed three times and waits for you.'
+        : `${n} updates failed three times and wait for you.`,
+    button: 'Continue',
+    retry: 'Try again',
+    working: 'Continuing…',
+    failed: 'The lead could not continue.',
+    off: 'The lead is off. Switch it on first.',
+  },
+  questions: {
+    title: 'Questions for you',
+    description: 'What the lead needs you to decide. Your answer goes back to the lead at once.',
+    empty: 'No open questions.',
+    ticket: 'Open the ticket',
+    asked: 'Asked',
+    answerLabel: 'Your answer',
+    send: 'Send answer',
+    sending: 'Sending…',
+    dismiss: 'Dismiss',
+    dismissQuestion: 'Dismiss this question without answering it?',
+    dismissing: 'Dismissing…',
+    keep: 'Keep',
+    failed: 'The answer was not sent.',
+    closed: 'This question was already answered or dismissed.',
+    tooLong: (max: number) => `Keep the answer under ${max} characters.`,
+    blank: 'Write an answer first.',
+  },
+  notes: {
+    title: 'What the lead remembers',
+    description:
+      'Short notes the lead keeps between tickets. You can change or delete any of them.',
+    empty: 'The lead has no notes yet.',
+    by: { lead: 'Written by the lead', owner: 'Edited by you' },
+    edit: 'Edit',
+    save: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    delete: 'Delete',
+    deleteQuestion: 'Delete this note? The lead will not remember it.',
+    confirmDelete: 'Delete note',
+    deleting: 'Deleting…',
+    keep: 'Keep',
+    editLabel: 'Note text',
+    updated: 'Changed',
+    failed: 'The note was not changed.',
+    full: 'The notes would be over their size limit. Shorten them first.',
+    used: (bytes: number, max: number) =>
+      `${bytes.toLocaleString('en-US')} of ${max.toLocaleString('en-US')} bytes used`,
+    tooLong: (max: number) => `Keep a note under ${max} characters.`,
+    blank: 'A note cannot be empty.',
+  },
+  turns: {
+    title: 'Turns',
+    description:
+      'Each time the lead wakes up it works one short turn. The newest turns are listed first.',
+    empty: 'The lead has not had a turn yet.',
+    label: 'The lead’s turns',
+    turn: 'Turn',
+    state: 'State',
+    started: 'Started',
+    tokens: 'Tokens used',
+    reason: 'Why it stopped',
+    words: {
+      ready: 'Starting',
+      running: 'Working',
+      yielding: 'Finishing',
+      yielded: 'Done',
+      interrupted: 'Stopped',
+    },
+    unavailable: 'Not available',
+    usageNote:
+      'Tokens are those observed in the turn’s own session. “Not available” means none were recorded: it does not mean zero.',
+    categories: {
+      input: 'In',
+      output: 'Out',
+      cacheCreation: 'Cache write',
+      cacheRead: 'Cache read',
+    },
+    notReported: 'n/a',
+    reasons: {
+      restart: 'The app restarted',
+      timeout: 'It took too long',
+      stopped: 'It was stopped',
+      cancelled: 'It was cancelled',
+      'ended-without-yield': 'The session ended without finishing its turn',
+      'launch-refused': 'The session could not start',
+      'project-removed': 'The project was removed',
+    } as Record<string, string>,
+  },
+  conflicts: {
+    lead_needs_vm:
+      'The project lead works inside the project’s VM. Create the VM first, in Settings.',
+    lead_off: 'The lead is off. Switch it on first.',
+    project_busy:
+      'This project has a run that has not ended. Wait for it, or stop it, before changing the workflow.',
+    lead_workflow_supported:
+      'The workflow already works with the project lead. Nothing was changed.',
+    question_closed: 'This question was already answered or dismissed.',
+    lead_notes_full: 'The notes would be over their size limit. Shorten them first.',
+  } as Record<string, string>,
+} as const;
+
+/** The setup wizard of ADR-0046 §13: at project creation, and reopened from Settings. */
+export const SETUP_WIZARD_COPY = {
+  reopenTitle: 'Set up this project',
+  reopenDescription:
+    'Go through the setup again: where agents run, checks, the team, workflows by ticket type and the lead. Each step saves on its own, and you can skip any step.',
+  toSettings: 'Settings',
+  reopenButton: 'Open the setup guide',
+  reopenCard: {
+    title: 'Setup guide',
+    description:
+      'The steps you took when you created this project, again: where agents run, checks, the team, one workflow for each ticket type and the lead.',
+  },
+  skip: 'Skip this step',
+  skipNote: 'Skipping keeps what the project has now.',
+  doneReopen: 'Finish',
+  steps: {
+    source: 'Folder',
+    runs: 'Where it runs',
+    harness: 'Checks',
+    agents: 'Team',
+    allowlist: 'Approvals',
+    context: 'Files',
+    playbooks: 'Workflows',
+    lead: 'Lead',
+  },
+  runs: {
+    title: 'Where do agents run?',
+    description:
+      'On this computer (the default), or in a virtual machine that only this project uses. You can change it later in Settings.',
+    skipNote: 'Skipping keeps agents on this computer.',
+  },
+  harness: {
+    title: 'Checks',
+    description:
+      'The commands that must pass before a change is merged. The harness holds them; you can add them now or later.',
+  },
+  team: {
+    title: 'Who works on your tickets?',
+    description:
+      'The provider, model and effort each role uses. They are written into the workflows you make in the next steps; a role you leave alone uses the project’s defaults.',
+    defaultProviderLegend: 'Default provider',
+    defaultProviderHint: 'Used by every role that does not choose its own.',
+    rolesTitle: 'Roles',
+    rolesHint:
+      'Leave a role alone to use the project’s default provider, its default model and the model’s own effort.',
+    provider: 'Provider',
+    model: 'Model',
+    effort: 'Effort',
+    projectDefault: 'Project default',
+    modelPlaceholder: 'Default',
+    effortDefault: 'Model default',
+    effortWord: { low: 'Low', medium: 'Medium', high: 'High' } as const,
+    roles: {
+      researcher: { name: 'Researcher', hint: 'Reads the code and reports before a plan is made.' },
+      planner: { name: 'Planner', hint: 'Writes the plan you approve.' },
+      helper: { name: 'Helper', hint: 'Edits the code, in its own worktree.' },
+      reviewer: {
+        name: 'Reviewer',
+        hint: 'Reads each change and sends it back until it is right.',
+      },
+      tester: { name: 'Tester', hint: 'Runs the tests on the merged work.' },
+    },
+  },
+  playbooks: {
+    title: 'Which workflow for which ticket?',
+    description:
+      'Each ticket type can follow its own workflow. Pick one for each, or keep the project’s one workflow. Every workflow you make keeps its change reviewer required.',
+    type: { feature: 'Features', bug: 'Bugs', chore: 'Chores' },
+    keep: 'Keep the default workflow',
+    templateLabel: (type: string) => `Workflow for ${type}`,
+    planner: 'Add a planner',
+    plannerHint:
+      'A read-only planner writes the plan for feature and chore tickets before you approve it. Bug flows always have one.',
+    usesAlready: (name: string) => `Already follows “${name}”.`,
+    willMake: (n: number) =>
+      n === 0
+        ? 'Nothing will be made.'
+        : `Next makes ${n === 1 ? '1 workflow' : `${n} workflows`}.`,
+    made: (name: string) => `Made “${name}”.`,
+    failed: 'A workflow could not be made. What you chose is kept; fix the problem and press Next.',
+    limit: 'This project has no room for more workflows. Keep the default for these types.',
+    skipNote: 'Skipping keeps one workflow for every ticket.',
+  },
+  lead: {
+    title: 'Should the lead run this project?',
+    description:
+      'The lead picks up tickets by itself, asks you when it needs you and keeps notes. It needs a project VM and a workflow it can follow.',
+    switchLabel: 'Switch the lead on',
+    switchHint: 'You can switch it off again on the Lead page.',
+    needsVm: 'The lead needs a project VM. Make one in the “Where it runs” step.',
+    flowIssues: 'The project’s workflow is not one the lead can follow yet:',
+    autonomyLegend: 'How much the lead decides',
+    autonomy: {
+      strict: { name: 'Strict', hint: 'Follows the workflow exactly.' },
+      guided: {
+        name: 'Guided',
+        hint: 'Picks the workflow for a ticket, skips optional blocks and repeats a loop within its cap.',
+      },
+      open: {
+        name: 'Open',
+        hint: 'Guided, and builds the team for a ticket from the project’s roles.',
+      },
+    } as const,
+    requiredLegend: 'Blocks that are always required',
+    required: {
+      'change-reviewer': 'Change reviewer',
+      tester: 'Tester',
+      researcher: 'Researcher',
+    } as const,
+    requiredHint: 'The lead can skip every block that is not required.',
+    comingTitle: 'Coming with the lead modes',
+    coming:
+      'How much the lead decides, and which blocks are required, arrive with the lead modes. Until then the lead follows the workflow exactly, and the change reviewer of every workflow you make is already marked required.',
+    saved: 'Lead settings saved.',
+    failed: 'The lead settings could not be saved.',
+    skipNote: 'Skipping leaves the lead off.',
   },
 } as const;

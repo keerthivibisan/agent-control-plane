@@ -27,14 +27,20 @@ import {
 import { LEAD_COLUMNS, toLeadRecord, type ProjectLeadDbRow } from './leads.js';
 import type { ProjectLeadNotesRepository } from './notes.js';
 
+/** The interrupt reason when the owner switched the lead off (`LeadTurnEndReason` `lead-off`). */
+export const LEAD_OFF_REASON = 'lead-off';
+
 /** One short session of the lead, serving the events of one run (ADR-0044 §3). */
 export interface ProjectLeadTurnRecord {
   id: string;
   leadId: string;
   /** Null after the run was deleted. */
   runId: string | null;
-  /** The lead agent's session, once one started. */
+  /** The lead agent's run, once one started. */
   agentRunId: string | null;
+  /** The provider and its session id for this turn, once the session started (migration 0025). */
+  provider: string | null;
+  providerSessionId: string | null;
   state: ProjectLeadTurnState;
   /** 1, 2, 3 ... per lead. */
   generation: number;
@@ -66,6 +72,14 @@ export interface ProjectLeadTurnsRepository {
   get(turnId: string): ProjectLeadTurnRecord | undefined;
   /** The turn with the highest generation. */
   latest(leadId: string): ProjectLeadTurnRecord | undefined;
+  /** The lead's newest turns, newest first; at most `limit` (1 to 200). */
+  recent(leadId: string, limit: number): ProjectLeadTurnRecord[];
+  /**
+   * Notes the provider session this turn runs in, so its usage can be told apart from the other
+   * turns' of the same run. Written once: a later call leaves the first value. `false` for an
+   * unknown turn, or one that already has a session.
+   */
+  recordSession(turnId: string, provider: string, providerSessionId: string): boolean;
   /** The lead's one `ready`, `running` or `yielding` turn. */
   active(leadId: string): ProjectLeadTurnRecord | undefined;
   /**
@@ -109,6 +123,8 @@ interface TurnDbRow {
   lead_id: string;
   run_id: string | null;
   agent_run_id: string | null;
+  provider: string | null;
+  provider_session_id: string | null;
   state: string;
   generation: number;
   interrupt_reason: string | null;
@@ -119,9 +135,11 @@ interface TurnDbRow {
 
 const T = 'project_lead_turns';
 const COLUMNS =
-  'id, lead_id, run_id, agent_run_id, state, generation, interrupt_reason, started_at, updated_at, ended_at';
+  'id, lead_id, run_id, agent_run_id, provider, provider_session_id, state, generation, interrupt_reason, started_at, updated_at, ended_at';
 const ACTIVE = "('ready', 'running', 'yielding')";
 const reasonText = textParser(1, 200);
+const providerText = textParser(1, 40);
+const sessionIdText = textParser(1, 200);
 
 function toTurn(row: TurnDbRow): ProjectLeadTurnRecord {
   return {
@@ -129,6 +147,8 @@ function toTurn(row: TurnDbRow): ProjectLeadTurnRecord {
     leadId: row.lead_id,
     runId: row.run_id,
     agentRunId: row.agent_run_id,
+    provider: row.provider,
+    providerSessionId: row.provider_session_id,
     state: parseStored(ProjectLeadTurnStateSchema, row.state, T, 'state'),
     generation: parseStored(nonNegativeInt, row.generation, T, 'generation'),
     interruptReason: row.interrupt_reason,
@@ -146,6 +166,15 @@ export function createProjectLeadTurnsRepository(
   const byId = lazy(() => c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE id = ?`));
   const latest = lazy(() =>
     c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? ORDER BY generation DESC LIMIT 1`),
+  );
+  const recentRows = lazy(() =>
+    c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? ORDER BY generation DESC LIMIT ?`),
+  );
+  const setSession = lazy(() =>
+    c.prepare(
+      `UPDATE ${T} SET provider = ?, provider_session_id = ?, updated_at = ?
+       WHERE id = ? AND provider_session_id IS NULL`,
+    ),
   );
   const active = lazy(() =>
     c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? AND state IN ${ACTIVE}`),
@@ -186,6 +215,13 @@ export function createProjectLeadTurnsRepository(
     ),
   );
   // A claimed event goes back to the queue, or is blocked after its last try.
+  // The owner switching the lead off is not the events' fault: the try it took is given back.
+  const refundTry = lazy(() =>
+    c.prepare(
+      `UPDATE project_lead_events SET attempts = MAX(attempts - 1, 0), updated_at = ?
+       WHERE turn_id = ? AND state = 'claimed'`,
+    ),
+  );
   const release = lazy(() =>
     c.prepare(
       `UPDATE project_lead_events
@@ -321,6 +357,7 @@ export function createProjectLeadTurnsRepository(
     const turn = get(turnId);
     if (turn === undefined) return undefined;
     if (turn.state === 'yielded' || turn.state === 'interrupted') return turn;
+    if (reason === LEAD_OFF_REASON) refundTry().run(ctx.now().toISOString(), turnId);
     endTurn(turn, 'interrupted', reason);
     return need(turnId);
   });
@@ -330,6 +367,15 @@ export function createProjectLeadTurnsRepository(
     latest(leadId) {
       const row = latest().get(leadId) as TurnDbRow | undefined;
       return row ? toTurn(row) : undefined;
+    },
+    recent(leadId, limit) {
+      const n = Math.min(Math.max(1, Math.trunc(limit)), PROJECT_LEAD_KEPT_TURNS);
+      return (recentRows().all(leadId, n) as TurnDbRow[]).map(toTurn);
+    },
+    recordSession(turnId, provider, providerSessionId) {
+      const p = parseInput(providerText, provider, 'turn provider');
+      const id = parseInput(sessionIdText, providerSessionId, 'turn session id');
+      return setSession().run(p, id, ctx.now().toISOString(), turnId).changes > 0;
     },
     active(leadId) {
       const row = active().get(leadId) as TurnDbRow | undefined;

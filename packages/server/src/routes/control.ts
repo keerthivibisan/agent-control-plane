@@ -8,6 +8,7 @@ import {
   ChatMessageDtoSchema,
   CsrfTokenDtoSchema,
   ReviewDtoSchema,
+  RunDecisionsResponseSchema,
   RunDetailDtoSchema,
   RunSummaryDtoSchema,
   RunWorkflowDtoSchema,
@@ -65,6 +66,14 @@ export function createControlRouter(control: ControlService): Router {
   });
   router.post('/runs/:id/continue', csrf, (req, res) => {
     res.json(out(RunDetailDtoSchema, control.continueRun(param(req.params['id']))));
+  });
+  // ADR-0046 §7.4, §9: the owner's "Start with <playbook>" while the run's hold is open, and the
+  // run's decisions in order (read-only).
+  router.post('/runs/:id/playbook', csrf, json, (req, res) => {
+    res.json(out(RunDetailDtoSchema, control.startWithPlaybook(param(req.params['id']), req.body)));
+  });
+  router.get('/runs/:id/decisions', (req, res) => {
+    res.json(out(RunDecisionsResponseSchema, control.runDecisions(param(req.params['id']))));
   });
   router.post('/runs/:id/stop', csrf, (req, res) => {
     res.json(out(RunSummaryDtoSchema, control.stopRun(param(req.params['id']))));

@@ -17,14 +17,7 @@ import {
   type WorkflowGraphDto,
 } from '@acp/core/api';
 import { StoredRunSnapshotParser, openDatabase } from '@acp/db';
-import {
-  bootGraphServer,
-  errorCode,
-  ok,
-  tempFolders,
-  waitFor,
-  type GraphServer,
-} from './harness.js';
+import { bootGraphServer, ok, tempFolders, waitFor, type GraphServer } from './harness.js';
 import { newTicket, ownerMerge, run, startTicket, ticket } from './owner.js';
 import { buildV010DataDir, type V010Fixture } from './v010-fixture.js';
 import { sweepRepositories, tableDigests, v010Readability } from './v010-readers.js';
@@ -272,7 +265,7 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     TicketDetailDtoSchema.parse(d);
   });
 
-  it('after a graph is saved, the version 1 GET and PUT answer 409', async () => {
+  it('after a graph is saved, the version 1 GET and PUT answer 409 and change nothing (ADR-0023 §9, ADR-0046 §11.3)', async () => {
     const project = fx.projects.find((p) => p.name === 'combo-0');
     if (project?.workflow === undefined) throw new Error('no combo-0');
     savedV2ProjectId = project.id;
@@ -284,10 +277,11 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     );
     // ADR-0037: a graph is saved as version 3.
     expect(saved.stored).toBe('v3');
+    // A playbook exists now: an older page can neither read a stale setup nor overwrite the graph.
     const v1Get = await b.get(`/api/projects/${project.id}/workflow`);
-    expect([v1Get.status, errorCode(v1Get)]).toEqual([409, 'workflow_is_graph']);
+    expect(v1Get.status).toBe(409);
     const v1Put = await b.put(`/api/projects/${project.id}/workflow`, project.workflow);
-    expect([v1Put.status, errorCode(v1Put)]).toEqual([409, 'workflow_is_graph']);
+    expect(v1Put.status).toBe(409);
     const again = WorkflowGraphDtoSchema.parse(
       ok(await b.get(`/api/projects/${project.id}/workflow-graph`)),
     );
@@ -308,18 +302,20 @@ describe(
       // Every row v0.1.0 wrote, and every row the new build wrote for version 1 runs (agent stages,
       // deciders, plan steps), still reads in v0.1.0. What does not: the new run's snapshot (its
       // `graph` and `graphContext` keys fail v0.1.0's strict snapshot parser) and the graph saved
-      // as version 2. In v0.1.0 those fail the run's page and its ticket's page, and the project's
-      // Workflow page (see WG-V.md, finding R1).
+      // as version 2. In v0.1.0 that fails the run's page and its ticket's page (see WG-V.md,
+      // finding R1). Since ADR-0046 a saved graph is a playbook and `project_workflow` is never
+      // written again, so the project's version 1 row (saved in `savedV2ProjectId`) stays readable:
+      // rolling back loses the playbook, not the Workflow page.
+      expect(savedV2ProjectId).not.toBe('');
       expect(report.unreadableIds).toEqual({
         'orchestration_runs.limits': [newRunId],
-        'project_workflow.workflow': [savedV2ProjectId],
+        'project_workflow.workflow': [],
         'agent_runs.stage': [],
         'change_reviews.decided_by': [],
         'ticket_plans.steps': [],
       });
       expect(Object.keys(report.reasons).sort()).toEqual([
         'orchestration_runs.limits: invalid limits',
-        expect.stringMatching(/^project_workflow\.workflow: /),
       ]);
       expect(report.rows['agent_runs.stage']).toBeGreaterThan(10);
       expect(report.rows['change_reviews.decided_by']).toBeGreaterThan(3);

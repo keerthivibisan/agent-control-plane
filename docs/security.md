@@ -807,13 +807,54 @@ tcp <host>`), stale ones removed by id (`sbx policy rm network --force --sandbox
   adapters; the opt-in real test (`agent-runtime.real.test.ts`) is the only one that talks to a
   real `sbx`. Until the ADR is accepted, treat this as experimental.
 
-### The standing project lead's notes and questions (ADR-0044, accepted) [stored state only]
+### The standing project lead's turns (ADR-0044 steps 4 to 6) [implemented; off until the owner opts in]
+
+Behind a server-internal flag (`leadDispatch`; on for a live server, off in demo mode, and never
+settable by an owner action or an agent), and only for a project whose owner switched its lead on, a standing lead's
+turn is one fresh session in the project's VM: read-only (every permission request is denied),
+with only the standing lead's tools (the tool bridge, below), in a read checkout of the project, never on
+the host (a project without a VM is refused). It takes the scheduler's reserved slot, is limited
+to 5 minutes and is stopped with the app. Its events never reach the run's engine, nothing it says
+is stored (ADR-0009), and the log carries ids, counts and reasons only. A session that ends
+without an accepted yield is an interrupt, never a success; a late call from an old turn changes
+nothing. Events hold a kind, ids and a source key.
+
+**The tool bridge (ADR-0044 step 5).** Every tool call of a turn is checked on the host before any
+handler runs: the active turn and its generation, the project, the run named by `runId` (it must be
+the run the turn serves) and the run's lead. A call without a run, naming another run, or from an
+old turn is refused and changes nothing. A ticket tool then runs through today's lead tool handler,
+so roles, budgets, approvals, reviews and round limits still apply; naming another run never changes
+authority. `yield_lead` and `ask_owner` accept only their contract's fields (unknown fields are
+refused, so no transcript or reasoning can be stored) and are all-or-nothing. The tools reach the
+model only through the adapters' in-process tool servers; the gate allows no other control-plane tool.
+The notes, questions and answers they store are the owner-visible text of ADR-0044 §2, with its
+caps; logs carry ids, tool names, refusal codes and counts only.
+
+**The owner's page and opt-in (ADR-0044 step 6).** The only thing that starts a lead is the owner's
+switch on the project's Lead page (`PUT .../lead/settings`, CSRF), refused for a project without a
+VM and for a workflow the lead does not support; the page does not offer it there either. A host
+project, a project without a VM and a project whose lead is off run exactly as before. A lead is
+served only while its project has a VM and a supported workflow; a lead that is on but lost either
+gets no run, and a ticket started then gets a lead of its own. Migration 0025 switches every lead
+off once, so none that was switched on before the page existed goes live on upgrade. With the
+lead on, a second ticket cannot start while another ticket's run follows it (`409 lead_busy`; a cancelled ticket's run counts until its stop is confirmed, and the check is made
+again right before the run is made),
+which removes a class of races between turns and branches; it does not change who may merge or
+publish: the lead still never creates, switches, commits to, resets or pushes a branch, and only the
+owner's click merges a ticket branch or publishes. The owner's Continue (`POST .../lead/continue`,
+CSRF) is the only way a lead works again after a restart. A turn records its provider session id
+(migration 0025) so the page can show the tokens it used; that id is not conversation content and
+is not logged. The view shows an unknown usage as unavailable, never as 0. Tested with fake agents
+and a fake VM runtime; no real lead has run yet.
+
+### The standing project lead's notes and questions (ADR-0044, accepted) [implemented]
 
 Accepted by the owner on 2026-12-24. This is a narrow exception to "no conversation content stored" (ADR-0009),
-and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. In
-this version the app **stores and shows** it; no lead session starts and nothing writes a note or
-a question except the owner's own edit and delete. Switching the lead on stores a flag and
-changes no run (`dispatch` is `disabled` in every answer).
+and the only place the app keeps text a lead wrote beyond today's chat, plans and comments. The
+app stores and shows it on the project's Lead page. A note or a question is written by the owner's
+own edit, or by a lead's turn through `yield_lead` and `ask_owner` (the turns section above), and
+only for a project whose owner switched its lead on. Where dispatch is off the switch changes no
+run (`dispatch` in the answer says which).
 
 - **What is stored.** Three kinds of short text, all shown to the owner, who can edit a note and
   delete a note or a question:
@@ -842,8 +883,10 @@ changes no run (`dispatch` is `disabled` in every answer).
   with it. The turn is applied in one transaction or not at all.
 - **The owner's routes.** `GET /api/projects/:id/lead` is read-only and makes no row. Switching the
   lead on, editing or deleting a note and deleting a question need the `X-ACP-CSRF` token. Turning
-  it on is refused (`409`) without a VM or with a workflow outside the simple flow; turning it off
-  always works. A note edit over the size limit is a `409`, never a silent cut.
+  it on is refused (`409`) without a VM or with a workflow the lead cannot serve (no lead block, a block with no single role); turning it off
+  always works. A note edit over the size limit is a `409`, never a silent cut. `POST …/lead/template`
+  (ADR-0046 step B) replaces the project's workflow with a supported template, needs the CSRF token
+  and is refused (`409 project_busy`) while a run is open.
 - **Logs.** The store logs the project id and the new on or off flag, and a refused write by error
   class. It never logs a note, a question or an answer. A test checks it.
 - **Removal.** Removing a project removes all of this with it (ADR-0036); deleting a run or a
@@ -852,5 +895,41 @@ changes no run (`dispatch` is `disabled` in every answer).
   claims nothing until the owner continues, so no lead session is relaunched by itself. No
   scheduler calls the recovery yet.
 - **Not yet shown.** Nothing here has run against a real lead session; the first step has none.
+
+### Lead autonomy, required blocks and the playbook hold (ADR-0046 step D) [implemented]
+
+What the lead may decide is set by the owner, per project, and checked by the engine on every
+call, not by what a ticket or a lead says.
+
+- **The mode is the owner's.** `leadAutonomy` is set only by `PUT /api/projects/:id/setup` (CSRF).
+  No lead tool and no ticket text can change it, a requirement, a playbook or its `selectableByLead`
+  flag. A run keeps the mode it started with. `strict` is the default for every project and offers
+  none of the three tools.
+- **The floor.** `choose_playbook` takes only an owner-marked `selectableByLead` playbook that has
+  every required role (a change reviewer by default), every Checks block of the project's own
+  flow (same checks, same place), the Author block and the gates it has, and no looser per-role
+  approval mode. A choice that misses any part is refused with the part named, and nothing changes.
+- **Required and started blocks stay.** `skip_block` refuses a required block, a Checks block (also
+  through a cascade), the planner, a block that has started or has a plan step, a change in a gate's
+  arrows and a graph that does not validate. `repeat_loop` shares `request_rework`'s round count.
+- **Open is bounded.** At most 4 helper, tester or final-reviewer blocks from the owner's other
+  playbooks, with the engine's own arrows and the stricter approval mode of the same role. Open
+  cannot add a role the owner does not already have in a playbook.
+- **The hold has an end.** 10 minutes, then the run starts with its own playbook. The owner can end
+  it at any time with **Start with** (CSRF, any of their playbooks).
+- **The lead's reason is data.** At most 300 characters, stored with the decision, shown to the
+  owner as text, quoted when it reaches a later brief, and never written to a log (a test checks
+  it). The decision rows are removed with the run.
+- **A ticket's type is the owner's unless the owner left it open (step F).** `classify_ticket`
+  works only while the run's hold is open, only for a standing lead, only for the run's own
+  ticket, and only when the stored `typeSource` is `default`; the owner's own type, a proposal
+  already made and any ticket text claiming otherwise are refused. The write is one conditional
+  update, so a type the owner sets at the same moment wins. It never changes the run's graph or
+  floor (§4.4), and a type that is not yet the owner's does not choose the next run's playbook or its
+  blocks either (the default playbook runs, every block); the owner's edit sets the source
+  `owner`, and **Keep** needs a proposal.
+- **No new execution surface.** The tools change the run's graph only through the pure
+  `skipBlocks`, `composeOpenTeam` and the validator. No command, file write or network call.
+- **Adversarial cases.** See "Lead autonomy" in [testing/adversarial.md](testing/adversarial.md).
 
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).

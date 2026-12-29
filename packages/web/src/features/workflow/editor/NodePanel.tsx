@@ -612,6 +612,24 @@ function AgentFields({
           onChange={(ticketTypes) => change({ ticketTypes })}
         />
       ) : null}
+      {agent !== null && !isRoleProblem(kind) ? (
+        <CheckboxField
+          label={P.requirement}
+          hint={P.requirementHint}
+          checked={
+            agent.requirement === undefined
+              ? kind === 'reviewer-change'
+              : agent.requirement === 'required'
+          }
+          onChange={(required) => {
+            const byDefault = kind === 'reviewer-change';
+            change({
+              requirement: required === byDefault ? null : required ? 'required' : 'optional',
+            });
+          }}
+          testId="requirement-toggle"
+        />
+      ) : null}
       {agent !== null && worker ? (
         <CheckboxField
           label={R.pool}

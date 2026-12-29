@@ -27,9 +27,14 @@ function stages(): UpdateWorkflowRequest['stages'] {
   return defaultProjectWorkflow('x', '2026-10-16T09:00:00.000Z').stages;
 }
 
-async function saveWorkflow(s: Board, workflow: UpdateWorkflowRequest): Promise<void> {
-  const res = await s.send('put', `/api/projects/${s.project.id}/workflow`, workflow);
-  expect(res.status).toBe(200);
+/**
+ * The project's version 1 workflow as a 0.5.0 project stored it (ADR-0046 §11.2: such a project is
+ * not materialised, and each Start builds its graph again from this and the project's mode). The
+ * `PUT /workflow` route is the first save of a playbook now, so it is not how these tests set it.
+ */
+function saveWorkflow(s: Board, workflow: UpdateWorkflowRequest): Promise<void> {
+  createRedesignRepositories(s.db).workflow.put({ projectId: s.project.id, ...workflow });
+  return Promise.resolve();
 }
 
 function agentOf(s: Board, kind: AgentRoleKind, nth = 0): FakeAgent {

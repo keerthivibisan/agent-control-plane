@@ -225,6 +225,41 @@ SDK, which uses your own Claude Code login (or API key) on this computer. Runs u
 count toward your Claude usage or Anthropic API billing. Sign in to Claude Code before your first
 run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
 
+## Optional: a project lead
+
+A project that runs in a VM can have **one lead for all its tickets**, instead of a new lead for
+each run. It is off by default, and nothing changes for a project until you switch it on.
+
+1. Give the project a VM in its **Settings** (the "Where this project runs" card).
+2. Open the project's **Lead** page and choose **Switch on**. The page does not offer the switch
+   without a VM, or when the project's workflow is one the lead cannot serve (no lead block, two
+   lead blocks, or an Agent block with no single role), and says why. **Use a lead-ready template**
+   replaces the whole workflow after asking.
+3. Start tickets as usual. A ticket you start now follows the lead; tickets that were already
+   running keep their own lead. The lead works **one ticket at a time**: starting another ticket
+   is refused, with the ticket's key, until the first run is over. Switching the lead off lifts
+   the limit.
+4. The **Lead** page shows what the lead needs and has done:
+   - **Questions for you.** Type an answer and choose **Send answer**; the lead wakes at once.
+   - **What the lead remembers.** At most 8 KiB of short notes. You can edit or delete any note.
+     The lead's notes are the one place the app keeps text the lead wrote; they are never a
+     transcript.
+   - **Turns.** Each time the lead wakes it works one short turn. The list shows its state, why it
+     stopped and the tokens its session used. **Not available** means none were recorded; it never
+     means zero.
+5. **Lead autonomy** (Settings, shown on the Lead page) sets how much the lead may decide: _Follow
+   the playbook_ (default), _Choose, skip and repeat_, or _Also build the team_. Above the first
+   level, a standing run waits up to 10 minutes for the lead's choice; **Start with** on the run
+   page ends the wait.
+6. **After a restart** no lead session survives. The lead waits until you choose **Continue** on
+   the Lead page. The same button puts back updates that failed three times.
+
+The lead works inside the VM, in a read-only checkout; it never creates or switches branches,
+commits, pushes or publishes. Only you merge or publish (see [docs/security.md](docs/security.md)).
+The lead itself had one real run (see
+[docs/research/real-lead-run-2026-12.md](docs/research/real-lead-run-2026-12.md)); autonomy,
+playbooks, ticket-type proposals and the setup wizard are tested with fake agents only.
+
 ## Stopping and upgrading
 
 - **Stop:** Ctrl+C in the terminal running `pnpm dev` or the server. Running agents are stopped with
@@ -281,6 +316,54 @@ run. To use the app for observing sessions only, set `ACP_MANAGED=off`.
   now waits for a free slot.
 - **Not in 0.5.0.** The standing project lead is stored state and a scheduler only. It starts no
   session. The lead itself comes in 0.6.0.
+
+### Upgrading to 0.6.0 from 0.5.0
+
+- **Migrations.** A database made by 0.5.0 gets migrations 0024 to 0028 on the first start:
+  - 0024: the run's lead mode (the project lead);
+  - 0025: a lead turn's provider session id, and **every project lead is switched off once**;
+  - 0026: playbooks (named workflows per project, ticket-type mappings, the playbook a run used);
+  - 0027: lead autonomy (a per-project setting and the decisions a run records);
+  - 0028: who set a ticket's type (you, the app's default, or the lead) and the lead's reason.
+
+  All five only add tables and columns. The app makes **one backup**, before the first of them, as
+  `backups/acp-before-0024-<YYYYMMDD-HHMMSS>.sqlite`. If it cannot make the backup (the disk is too
+  full or the folder is not writable), the app does not migrate and does not start, and your
+  database is unchanged. A database that already had some of these migrations gets a backup named
+  for its first pending one (for example `acp-before-0026-…`). The app keeps the newest 5 backups,
+  so copy this one somewhere safe if you want to keep it.
+
+- **Going back to 0.5.0.** There is no downgrade in place: 0.5.0 refuses a database that has
+  migrations it does not know, so it will not open a 0.6.0 database.
+  1. Stop the app.
+  2. Move `acp.sqlite`, `acp.sqlite-wal` and `acp.sqlite-shm` out of `ACP_DATA_DIR`, and copy the
+     backup to `ACP_DATA_DIR/acp.sqlite`.
+  3. Check out 0.5.0 with `git switch --detach v0.5.0`, run `pnpm install` and `pnpm build`, and
+     start the app.
+
+  Do not start 0.6.0 on the restored file: it would run the migrations again. **Everything done
+  after the backup is lost:** playbooks and their mappings, runs and their decisions, tickets,
+  comments and settings.
+
+- **Existing projects stay strict.** Every project that exists keeps the autonomy level _Follow the
+  playbook_, so its runs behave as in 0.5.0: no hold, no new lead tools, no decision rows. Only you
+  can change it, in the project's Settings. A project made with the setup wizard is strict too,
+  until you set **Lead autonomy** there. Every ticket that exists keeps the type you gave it, and
+  the lead can never change it.
+- **Playbooks come from your existing workflow.** A project that has never saved a workflow runs as
+  before, with a workflow computed from its approval mode, until its first save on the Workflow
+  page. A workflow the project already stored (a version 2 or 3 graph) becomes its default
+  playbook the first time it is read. The old `project_workflow` row is left as it is and is not
+  written again. The first playbook you create becomes the project's default.
+- **The version 1 workflow routes.** `GET` and `PUT /api/projects/:id/workflow-graph` now read and
+  write the default playbook. Before any playbook exists, a `PUT` on `/workflow-graph` or on the
+  version 1 route `/api/projects/:id/workflow` is the first save. **Once a playbook exists, `GET`
+  and `PUT /api/projects/:id/workflow` answer 409 `workflow_is_graph`.** Use `/workflow-graph`, or
+  the Workflow page.
+- **The project lead is off after the upgrade.** Migration 0025 switches every lead off. To use one,
+  open the project's **Lead** page and choose **Switch on** again. Its notes, questions, events and
+  turns are kept. The lead needs a project VM (Settings → Where this project runs).
+- **No new settings or environment variables.**
 
 Before 1.0.0, features and data formats may still change between releases; see
 [CHANGELOG.md](CHANGELOG.md).

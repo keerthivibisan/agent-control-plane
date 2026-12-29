@@ -106,6 +106,7 @@ describe('ticket branch settings and code hosting', () => {
       title: 'x',
       description: '',
       type: 'feature',
+      typeSource: 'owner',
       priority: 'medium',
       labels: [],
       status: 'BACKLOG',

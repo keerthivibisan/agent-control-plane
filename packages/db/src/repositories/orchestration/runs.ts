@@ -1,10 +1,14 @@
 import {
   OrchestrationRunSchema,
   RunBudgetSchema,
+  RunPlaybookSchema,
+  LeadAutonomySchema,
   RunStatusSchema,
   type IsoTimestamp,
   type OrchestrationRun,
+  type LeadAutonomy,
   type RunBudget,
+  type RunPlaybook,
   type RunStatus,
 } from '@acp/core';
 import { DbError } from '../../errors.js';
@@ -73,6 +77,9 @@ export interface RunRemoval {
   activeWorktreePaths: string[];
 }
 
+/** Who leads a run (ADR-0044): its own lead, or the project's standing lead. */
+export type RunLeadMode = 'run' | 'standing';
+
 export interface OrchestrationRunsRepository {
   insert(input: RunInsertInput): OrchestrationRun;
   getById(id: string): OrchestrationRun | undefined;
@@ -94,6 +101,39 @@ export interface OrchestrationRunsRepository {
    * `invalid_input` for anything but 64 lowercase hex characters.
    */
   setPolicySha256(id: string, sha256: string): boolean;
+  /**
+   * ADR-0044 §6 (migration 0024): who leads the run. `null`: its own per-run lead (every run made
+   * without the standing lead, and every run from before 0024). `undefined` for an unknown run.
+   */
+  getLeadMode(id: string): RunLeadMode | null | undefined;
+  /**
+   * Records the mode, once: a mode already there is kept (a run never changes mode). True when this
+   * call wrote it; false when one was already set (the same or another), or the run is unknown.
+   */
+  setLeadMode(id: string, mode: RunLeadMode): boolean;
+  /**
+   * ADR-0046 §2 (migration 0026): the playbook the run followed. `null` for a run made before
+   * 0026; `undefined` for an unknown run. A run made from the workflow computed for a project with
+   * no saved playbook reads `{ id: null, name: null, source: 'default' }`.
+   */
+  getPlaybook(id: string): RunPlaybook | null | undefined;
+  /**
+   * Records the playbook, once: one already there is kept (a run keeps its playbook's name for
+   * good, whatever happens to the playbook). True when this call wrote it.
+   */
+  setPlaybook(id: string, playbook: RunPlaybook): boolean;
+  /**
+   * ADR-0046 §6, §9 (step D): replaces the recorded playbook when the lead's or the owner's choice
+   * during a hold changes it, in the same transaction as the decision. True when the run exists.
+   */
+  replacePlaybook(id: string, playbook: RunPlaybook): boolean;
+  /**
+   * ADR-0046 §3 (migration 0027): the autonomy mode the run started under. `null` for a run made
+   * before 0027 (it ran as strict); `undefined` for an unknown run.
+   */
+  getLeadAutonomy(id: string): LeadAutonomy | null | undefined;
+  /** Records the mode, once: one already there is kept. True when this call wrote it. */
+  setLeadAutonomy(id: string, mode: LeadAutonomy): boolean;
   /**
    * Deletes the run and, by cascade, its agents, sessions links, approvals, artifacts, workspaces,
    * and chat messages (ADR-0015). Returns undefined when it did not exist.
@@ -171,6 +211,30 @@ export function createOrchestrationRunsRepository(
   const policyOf = lazy(() => c.prepare(`SELECT policy_sha256 FROM ${T} WHERE id = ?`));
   const setPolicy = lazy(() =>
     c.prepare(`UPDATE ${T} SET policy_sha256 = ? WHERE id = ? AND policy_sha256 IS NULL`),
+  );
+  const leadModeOf = lazy(() => c.prepare(`SELECT lead_mode FROM ${T} WHERE id = ?`));
+  const setLeadMode = lazy(() =>
+    c.prepare(`UPDATE ${T} SET lead_mode = ? WHERE id = ? AND lead_mode IS NULL`),
+  );
+  // Migration 0026's columns, prepared on first use for the same reason.
+  const playbookOf = lazy(() =>
+    c.prepare(`SELECT playbook_id, playbook_name, playbook_source FROM ${T} WHERE id = ?`),
+  );
+  const setPlaybook = lazy(() =>
+    c.prepare(
+      `UPDATE ${T} SET playbook_id = ?, playbook_name = ?, playbook_source = ?
+        WHERE id = ? AND playbook_source IS NULL`,
+    ),
+  );
+  const replacePlaybook = lazy(() =>
+    c.prepare(
+      `UPDATE ${T} SET playbook_id = ?, playbook_name = ?, playbook_source = ? WHERE id = ?`,
+    ),
+  );
+  // Migration 0027's column.
+  const leadAutonomyOf = lazy(() => c.prepare(`SELECT lead_autonomy FROM ${T} WHERE id = ?`));
+  const setLeadAutonomy = lazy(() =>
+    c.prepare(`UPDATE ${T} SET lead_autonomy = ? WHERE id = ? AND lead_autonomy IS NULL`),
   );
 
   return {
@@ -297,6 +361,52 @@ export function createOrchestrationRunsRepository(
         throw new DbError('invalid_input', 'invalid run policy hash');
       }
       return setPolicy().run(sha256, id).changes > 0;
+    },
+    getLeadMode(id) {
+      const row = leadModeOf().get(id) as { lead_mode: string | null } | undefined;
+      if (row === undefined) return undefined;
+      return row.lead_mode === 'run' || row.lead_mode === 'standing' ? row.lead_mode : null;
+    },
+    setLeadMode(id, mode) {
+      if (mode !== 'run' && mode !== 'standing') {
+        throw new DbError('invalid_input', 'invalid run lead mode');
+      }
+      return setLeadMode().run(mode, id).changes > 0;
+    },
+    getPlaybook(id) {
+      const row = playbookOf().get(id) as
+        | {
+            playbook_id: string | null;
+            playbook_name: string | null;
+            playbook_source: string | null;
+          }
+        | undefined;
+      if (row === undefined) return undefined;
+      if (row.playbook_source === null) return null;
+      return parseStored(
+        RunPlaybookSchema,
+        { id: row.playbook_id, name: row.playbook_name, source: row.playbook_source },
+        T,
+        'playbook_source',
+      );
+    },
+    setPlaybook(id, playbook) {
+      const valid = parseInput(RunPlaybookSchema, playbook, 'run playbook');
+      return setPlaybook().run(valid.id, valid.name, valid.source, id).changes > 0;
+    },
+    replacePlaybook(id, playbook) {
+      const valid = parseInput(RunPlaybookSchema, playbook, 'run playbook');
+      return replacePlaybook().run(valid.id, valid.name, valid.source, id).changes > 0;
+    },
+    getLeadAutonomy(id) {
+      const row = leadAutonomyOf().get(id) as { lead_autonomy: string | null } | undefined;
+      if (row === undefined) return undefined;
+      if (row.lead_autonomy === null) return null;
+      return parseStored(LeadAutonomySchema, row.lead_autonomy, T, 'lead_autonomy');
+    },
+    setLeadAutonomy(id, mode) {
+      const valid = parseInput(LeadAutonomySchema, mode, 'run lead autonomy');
+      return setLeadAutonomy().run(valid, id).changes > 0;
     },
     remove(id) {
       return c.transaction((): RunRemoval | undefined => {

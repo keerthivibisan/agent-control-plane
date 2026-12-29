@@ -9,7 +9,9 @@ import { InfoTip } from '../../components/InfoTip';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryView } from '../../components/QueryView';
 import {
-  isWorkflowGraphPath,
+  isWorkflowOrPlaybookPath,
+  playbookPaths,
+  playbookSchemas,
   projectSetupPaths,
   projectSetupSchemas,
   workflowGraphPaths,
@@ -18,7 +20,7 @@ import {
   workflowSchemas,
   type ApiError,
 } from '../../lib/api';
-import { WORKFLOW_COPY, WORKFLOW_GRAPH_COPY } from '../../lib/copy';
+import { PLAYBOOKS_COPY, WORKFLOW_COPY, WORKFLOW_GRAPH_COPY } from '../../lib/copy';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { harnessForValidation } from './check-blocks';
 import { refusalMessage } from './draft';
@@ -36,6 +38,7 @@ import { historyReducer, initialHistoryState } from './editor/history';
 import { sameGraph, type Selection } from './editor/state';
 import { TemplatePicker } from './editor/TemplatePicker';
 import { useUnsavedGuard } from './editor/useUnsavedGuard';
+import { PlaybookList } from './PlaybookList';
 import { ProjectDefaults } from './ProjectDefaults';
 
 const G = WORKFLOW_GRAPH_COPY;
@@ -76,8 +79,18 @@ function useBannerOffset(): number {
  * The page's header, GitHub-like and sticky under the top bar: the title, its one line and ⓘ, and
  * on the right the problems count, Templates and Save / Discard, so saving is always in reach.
  */
-function EditorHeader({ actions, status }: { actions: ReactNode; status: ReactNode }) {
+function EditorHeader({
+  actions,
+  status,
+  heading,
+}: {
+  actions: ReactNode;
+  status: ReactNode;
+  /** With playbooks the page's own title is above the list; this is the playbook being edited. */
+  heading?: string | undefined;
+}) {
   const offset = useBannerOffset();
+  const Heading = heading === undefined ? 'h1' : 'h2';
   return (
     <header
       className="sticky z-10 -mt-2 flex flex-col gap-3 border-b border-line bg-canvas pt-2 pb-4 sm:flex-row sm:flex-wrap sm:items-end sm:gap-x-6"
@@ -85,10 +98,14 @@ function EditorHeader({ actions, status }: { actions: ReactNode; status: ReactNo
       data-testid="workflow-header"
     >
       <div className="min-w-0 sm:flex-[1_1_18rem]">
-        <h1 className="flex items-center gap-2 text-page font-semibold break-words">
-          <span className="min-w-0">{WORKFLOW_COPY.title}</span>
-          <InfoTip tip={G.tip} label={WORKFLOW_COPY.title} />
-        </h1>
+        <Heading
+          className={`flex items-center gap-2 font-semibold break-words ${
+            heading === undefined ? 'text-page' : 'text-title'
+          }`}
+        >
+          <span className="min-w-0">{heading ?? WORKFLOW_COPY.title}</span>
+          <InfoTip tip={G.tip} label={heading ?? WORKFLOW_COPY.title} />
+        </Heading>
         <p className="mt-1 max-w-3xl text-dim">{G.description}</p>
       </div>
       <div className="flex flex-col items-start gap-1.5 sm:items-end">
@@ -107,7 +124,33 @@ function EditorHeader({ actions, status }: { actions: ReactNode; status: ReactNo
  * page, the editor starts from the saved graph, and after a save the refetched graph equals it,
  * so "Unsaved changes" clears without resetting the canvas.
  */
-function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGraphDto }) {
+function WorkflowEditor({
+  projectId,
+  dto,
+  playbook,
+  onDirtyChange,
+  firstSave,
+  onFirstSave,
+  heading,
+}: {
+  projectId: string;
+  dto: WorkflowGraphDto;
+  /** The playbook being edited (ADR-0046); absent: the project's workflow as before playbooks. */
+  playbook?: { id: string; name: string };
+  onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * The graph was just saved as the project's first playbook: this editor replaced the one that
+   * saved it, so it starts with "Saved" showing, as the saving editor would have.
+   */
+  firstSave?: boolean;
+  /** The project's first playbook was made by this save (an editor with no playbook). */
+  onFirstSave?: () => void;
+  /**
+   * The header's heading when there is no playbook yet but the page has its own title above (the
+   * playbook list): the editor's heading is then a second-level one, never a second page title.
+   */
+  heading?: string;
+}) {
   const store = useQueryStore();
   // The editor and the server both work on version 3 (ADR-0037).
   const saved = dto.graph;
@@ -117,7 +160,7 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
   const [pending, setPending] = useState(false);
   const [refused, setRefused] = useState<Refused | null>(null);
   /** The graph the last save stored, until the refetch brings it back as `dto.graph`. */
-  const [stored, setStored] = useState<WorkflowGraphV3 | null>(null);
+  const [stored, setStored] = useState<WorkflowGraphV3 | null>(firstSave === true ? saved : null);
   const agentFiles = useApiQuery(workflowPaths.agents(projectId), workflowSchemas.agents).data;
   // The harness's checks, for the Checks blocks' picks (ADR-0027); unknown while it loads.
   const harness = useApiQuery(
@@ -171,6 +214,10 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
   const warningCount = issues.length - errorCount;
   const dirty = !sameGraph(graph, saved) && !(stored !== null && sameGraph(graph, stored));
   useUnsavedGuard(dirty, S.leave);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   const agentModels = useMemo(
     () =>
@@ -216,10 +263,11 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
     setPending(true);
     setRefused(null);
     const sent = graph;
-    const result = await saveWorkflowGraph(store.client, projectId, sent);
+    const result = await saveWorkflowGraph(store.client, projectId, sent, playbook?.id);
     setPending(false);
     if (result.ok) {
       setStored(sent);
+      if (playbook === undefined) onFirstSave?.();
     } else {
       setRefused({ error: result.error, graph: sent, issues: result.issues });
       // The server's own issues are in the problems list: show it.
@@ -227,7 +275,8 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
         dispatch({ type: 'select', selection: null });
       }
     }
-    store.invalidate(isWorkflowGraphPath(projectId));
+    // The default playbook answers the workflow-graph route too: both are stale after a save.
+    store.invalidate(isWorkflowOrPlaybookPath(projectId));
   };
 
   const selection = state.selection;
@@ -285,6 +334,7 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
   return (
     <div className="flex flex-col gap-4">
       <EditorHeader
+        heading={playbook === undefined ? heading : PLAYBOOKS_COPY.editing(playbook.name)}
         status={
           // "Unsaved changes" stays readable next to the blocked note.
           blocked && dirty ? (
@@ -437,17 +487,130 @@ function WorkflowEditor({ projectId, dto }: { projectId: string; dto: WorkflowGr
   );
 }
 
-/** `#/p/:projectId/workflow`: the project's workflow as an editable graph (ADR-0023). */
-export function WorkflowPage({ projectId }: { projectId: string }) {
+/** Today's single editor: the project's workflow graph (ADR-0023), for a server without playbooks. */
+function LegacyWorkflow({
+  projectId,
+  onDirtyChange,
+  onFirstSave,
+}: {
+  projectId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  onFirstSave?: () => void;
+}) {
   const q = useApiQuery(workflowGraphPaths.graph(projectId), workflowGraphSchemas.graph);
   return (
-    <div className="flex flex-col">
-      {q.data === undefined ? (
+    <>
+      {q.data === undefined && onDirtyChange === undefined ? (
         <PageHeader title={WORKFLOW_COPY.title} tip={G.tip} description={G.description} />
       ) : null}
       <QueryView query={q} loading={G.loading}>
-        {(dto) => <WorkflowEditor projectId={projectId} dto={dto} />}
+        {(dto) => (
+          <WorkflowEditor
+            projectId={projectId}
+            dto={dto}
+            {...(onDirtyChange !== undefined && {
+              onDirtyChange,
+              heading: PLAYBOOKS_COPY.editing(PLAYBOOKS_COPY.unsaved.name),
+            })}
+            {...(onFirstSave !== undefined && { onFirstSave })}
+          />
+        )}
       </QueryView>
+    </>
+  );
+}
+
+/** One playbook's graph in the editor. */
+function PlaybookEditor({
+  projectId,
+  playbook,
+  onDirtyChange,
+  firstSave,
+}: {
+  projectId: string;
+  playbook: { id: string; name: string };
+  onDirtyChange: (dirty: boolean) => void;
+  firstSave: boolean;
+}) {
+  const q = useApiQuery(playbookPaths.graph(projectId, playbook.id), playbookSchemas.graph);
+  return (
+    <QueryView query={q} loading={G.loading}>
+      {(dto) => (
+        <WorkflowEditor
+          key={playbook.id}
+          projectId={projectId}
+          dto={dto}
+          playbook={playbook}
+          onDirtyChange={onDirtyChange}
+          firstSave={firstSave}
+        />
+      )}
+    </QueryView>
+  );
+}
+
+/**
+ * `#/p/:projectId/workflow`: the project's playbooks (ADR-0046 step C) with the editor of the
+ * selected one below (today's editor, ADR-0023). A project with no playbook saved yet shows its
+ * computed workflow in the editor, and saving it makes the first playbook. A server from before
+ * playbooks answers the list with an error: the page is then today's single editor.
+ */
+export function WorkflowPage({ projectId }: { projectId: string }) {
+  const list = useApiQuery(playbookPaths.list(projectId), playbookSchemas.list);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  // The first save of a project with no playbook makes one, and the editor is replaced by that
+  // playbook's: the owner still sees "Saved" until they pick another playbook or change it.
+  const [firstSave, setFirstSave] = useState(false);
+  const onFirstSave = useCallback(() => setFirstSave(true), []);
+  const onDirtyChange = useCallback((value: boolean) => setDirty(value), []);
+
+  const dto = list.data;
+  if (dto === undefined) {
+    return list.error === null ? (
+      <div className="flex flex-col">
+        <PageHeader title={WORKFLOW_COPY.title} tip={G.tip} description={G.description} />
+        <QueryView query={list} loading={PLAYBOOKS_COPY.loading}>
+          {() => null}
+        </QueryView>
+      </div>
+    ) : (
+      <div className="flex flex-col">
+        <LegacyWorkflow projectId={projectId} />
+      </div>
+    );
+  }
+
+  const defaultId = dto.playbooks.find((p) => p.isDefault)?.id ?? dto.playbooks[0]?.id ?? null;
+  const selectedId =
+    picked !== null && dto.playbooks.some((p) => p.id === picked) ? picked : defaultId;
+  const selected = dto.playbooks.find((p) => p.id === selectedId);
+  const select = (id: string) => {
+    if (id === selectedId) return;
+    if (dirty && !window.confirm(PLAYBOOKS_COPY.leave)) return;
+    setFirstSave(false);
+    setPicked(id);
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader title={WORKFLOW_COPY.title} tip={G.tip} description={G.description} />
+      <PlaybookList projectId={projectId} list={dto} selectedId={selectedId} onSelect={select} />
+      {selected === undefined ? (
+        <LegacyWorkflow
+          projectId={projectId}
+          onDirtyChange={onDirtyChange}
+          onFirstSave={onFirstSave}
+        />
+      ) : (
+        <PlaybookEditor
+          key={selected.id}
+          projectId={projectId}
+          playbook={{ id: selected.id, name: selected.name }}
+          onDirtyChange={onDirtyChange}
+          firstSave={firstSave}
+        />
+      )}
     </div>
   );
 }

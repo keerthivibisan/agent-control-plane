@@ -271,7 +271,13 @@ describe('migration 0008_code_hosting (G-A, ADR-0025)', () => {
         branchesBefore.map((r) => ({ ...r, ...empty })),
       );
       expect(v8.connection.prepare('SELECT * FROM tickets ORDER BY seq').all()).toEqual(
-        ticketsBefore.map((r) => ({ ...r, branch_prefs: null })),
+        ticketsBefore.map((r) => ({
+          ...r,
+          branch_prefs: null,
+          // 0028 (ADR-0046 step F): older tickets' types were set by the owner.
+          type_source: 'owner',
+          type_reason: null,
+        })),
       );
 
       // They read back through the repositories as before, with no pull request.

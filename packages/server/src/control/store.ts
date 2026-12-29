@@ -20,6 +20,7 @@ import {
   DEFAULT_RUN_LIMITS,
   EMPTY_LEDGER,
   isLiveAgentStatus,
+  isTerminalRunStatus,
   type EngineAgent,
   type EngineApproval,
   type EngineChange,
@@ -146,7 +147,9 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       state.integration === undefined &&
       state.approvalPolicy === undefined &&
       autoApprovedPlanOf(state) === undefined &&
-      state.graph === undefined
+      state.graph === undefined &&
+      state.leadAutonomy === undefined &&
+      state.hold === undefined
     ) {
       return null;
     }
@@ -169,6 +172,23 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       snapshot.graph = state.graph;
       snapshot.graphContext = state.graphContext;
     }
+    // ADR-0046 §3, §7: the autonomy the run started under, and an open hold with the briefs the
+    // run starts with, so a restart cannot lose them (the owner's Continue starts the run).
+    if (state.leadAutonomy !== undefined) snapshot.leadAutonomy = state.leadAutonomy;
+    if (state.hold !== undefined) {
+      const { ticket } = state.hold;
+      snapshot.hold = {
+        openedAt: state.hold.openedAt,
+        ...(state.hold.recovered === true && { recovered: true as const }),
+        ticket: {
+          leadPrompt: ticket.leadPrompt,
+          ...(ticket.plannerPrompt !== undefined && { plannerPrompt: ticket.plannerPrompt }),
+          ...(ticket.researcherPrompt !== undefined && {
+            researcherPrompt: ticket.researcherPrompt,
+          }),
+        },
+      };
+    }
     return snapshot;
   }
 
@@ -177,6 +197,27 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
     const before = prev === null ? null : snapshotOf(prev);
     if (JSON.stringify(after) === JSON.stringify(before)) return;
     redesignRepos.runAudit.setRunSnapshot(next.run.id, after);
+  }
+
+  /**
+   * ADR-0046 §6, §9: the decisions the engine numbered since the last commit, and the playbook a
+   * choice replaced, in the transaction that stores the state. A decision is stored once.
+   */
+  function syncDecisions(prev: RunState | null, next: RunState): void {
+    const runId = next.run.id;
+    const decisions = next.decisions ?? [];
+    if (decisions.length > 0) {
+      const last = redesignRepos.runDecisions.lastSeq(runId);
+      for (const decision of decisions) {
+        if (decision.seq > last) redesignRepos.runDecisions.append(runId, decision);
+      }
+    }
+    if (
+      next.playbook !== undefined &&
+      JSON.stringify(next.playbook) !== JSON.stringify(prev?.playbook)
+    ) {
+      repos.runs.replacePlaybook(runId, next.playbook);
+    }
   }
 
   /** The agent's primary session id with its provider (ADR-0031), or `fallback` without one. */
@@ -683,6 +724,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       withTransaction(deps.db, () => {
         syncRun(prev?.run ?? null, next.run);
         syncSnapshot(prev, next);
+        syncDecisions(prev, next);
         const prevAgents = new Map(prev?.agents.map((a) => [a.id, a]));
         for (const agent of next.agents) syncAgent(prevAgents.get(agent.id), agent);
         const prevApprovals = new Map(prev?.approvals.map((a) => [a.id, a]));
@@ -763,7 +805,34 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           state.graph = snapshot.graph;
           state.graphContext = snapshot.graphContext;
         }
+        if (snapshot.leadAutonomy !== undefined) state.leadAutonomy = snapshot.leadAutonomy;
+        // ADR-0046 §7.5: the hold with its briefs. Recovery marks it recovered; the owner's
+        // Continue starts the playbook of the snapshot's graph with these briefs.
+        // Only for a run that can still wait: a run the build before the Stop fix ended while it
+        // was held keeps a stale hold in its snapshot, and a finished run shows none.
+        if (
+          snapshot.hold !== undefined &&
+          snapshot.graph?.version === 3 &&
+          !isTerminalRunStatus(run.status)
+        ) {
+          const briefs = snapshot.hold.ticket;
+          state.hold = {
+            openedAt: snapshot.hold.openedAt,
+            ...(snapshot.hold.recovered === true && { recovered: true as const }),
+            floor: snapshot.graph,
+            ticket: {
+              ticketId: run.ticketId ?? '',
+              leadPrompt: briefs?.leadPrompt ?? '',
+              ...(briefs?.plannerPrompt !== undefined && { plannerPrompt: briefs.plannerPrompt }),
+              ...(briefs?.researcherPrompt !== undefined && {
+                researcherPrompt: briefs.researcherPrompt,
+              }),
+            },
+          };
+        }
       }
+      const decisions = redesignRepos.runDecisions.list(runId);
+      if (decisions.length > 0) state.decisions = decisions;
       if (run.ticketId !== null) {
         state.plans = withPlanDeciders(workspaceRepos.plans.listForRun(runId), snapshot);
         const stepHelpers = stepHelpersOf(state.plans);

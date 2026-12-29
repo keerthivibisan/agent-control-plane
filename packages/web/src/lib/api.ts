@@ -47,7 +47,11 @@ import {
   ProjectAgentSetupDtoSchema,
   ProjectPolicyDtoSchema,
   ProjectRemovalPreviewDtoSchema,
+  ProjectLeadDtoSchema,
   ProjectVmDtoSchema,
+  PostProjectLeadAnswerRequestSchema,
+  PutProjectLeadNoteRequestSchema,
+  PutProjectLeadSettingsRequestSchema,
   PutProjectPolicyRequestSchema,
   CreateProjectVmRequestSchema,
   DependencyCacheRequestSchema,
@@ -98,6 +102,14 @@ import {
   UpdateWorkflowGraphRequestSchema,
   ValidateWorkflowGraphResultDtoSchema,
   WorkflowGraphDtoSchema,
+} from '@acp/core/api';
+// Playbooks (ADR-0046 step C).
+import {
+  CreatePlaybookRequestSchema,
+  PlaybookDtoSchema,
+  PlaybookListDtoSchema,
+  SetPlaybookTypesRequestSchema,
+  UpdatePlaybookRequestSchema,
 } from '@acp/core/api';
 // Code hosting and branching (G-B, ADR-0025).
 import {
@@ -844,6 +856,8 @@ export const ticketPaths = {
   /** ADR-0037 §4: the plan options of the ticket's current run (several planners). */
   planOptionDecision: (id: string) => `${API_BASE}/tickets/${enc(id)}/plan-options/decision`,
   start: (id: string) => `${API_BASE}/tickets/${enc(id)}/start`,
+  /** ADR-0046 §6.4: Keep, on a type the lead proposed. */
+  confirmType: (id: string) => `${API_BASE}/tickets/${enc(id)}/type/confirm`,
   runChecks: (runId: string) => `${API_BASE}/runs/${enc(runId)}/checks`,
   agentChecks: (runId: string, agentId: string) =>
     `${API_BASE}/runs/${enc(runId)}/agents/${enc(agentId)}/checks`,
@@ -1035,13 +1049,21 @@ export function isWorkflowGraphPath(projectId: string): (key: string) => boolean
   return (key) => key.startsWith(graph) || key.startsWith(setup);
 }
 
-/** PUT /api/projects/:id/workflow-graph: the whole graph (422 `workflow_invalid` on an error). */
+/**
+ * PUT /api/projects/:id/workflow-graph: the whole graph (422 `workflow_invalid` on an error). With
+ * a `playbookId` it is that playbook's graph (PUT …/playbooks/:id/graph, ADR-0046); without, the
+ * project's default playbook, which is the first save of one for a project that has none.
+ */
 export async function updateWorkflowGraph(
   client: ApiClient,
   projectId: string,
   input: UpdateWorkflowGraphRequest,
+  playbookId?: string,
 ) {
-  const path = workflowGraphPaths.graph(projectId);
+  const path =
+    playbookId === undefined
+      ? workflowGraphPaths.graph(projectId)
+      : playbookPaths.graph(projectId, playbookId);
   return controlPut(
     client,
     path,
@@ -1063,6 +1085,108 @@ export async function validateWorkflowGraphOnServer(
     checked(UpdateWorkflowGraphRequestSchema, input, path),
     workflowGraphSchemas.validate,
   );
+}
+
+// --- Playbooks (ADR-0046 step C) -----------------------------------------------------------------
+//
+// A project's named workflows. The list, the library's writes (CSRF) and one playbook's graph in
+// the editor's shape. A server from before playbooks answers the list with 404: the Workflow page
+// then shows today's single editor.
+
+export type CreatePlaybookRequest = ReturnType<typeof CreatePlaybookRequestSchema.parse>;
+export type UpdatePlaybookRequest = ReturnType<typeof UpdatePlaybookRequestSchema.parse>;
+export type SetPlaybookTypesRequest = ReturnType<typeof SetPlaybookTypesRequestSchema.parse>;
+
+export const playbookPaths = {
+  list: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/playbooks`,
+  one: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}`,
+  types: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/types`,
+  makeDefault: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/default`,
+  graph: (projectId: string, playbookId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/playbooks/${enc(playbookId)}/graph`,
+} as const;
+
+export const playbookSchemas = {
+  list: PlaybookListDtoSchema,
+  one: PlaybookDtoSchema,
+  graph: WorkflowGraphDtoSchema,
+} as const;
+
+/** True for one project's cached playbook list and playbook graphs. */
+export function isPlaybookPath(projectId: string): (key: string) => boolean {
+  const prefix = playbookPaths.list(projectId);
+  return (key) => key.startsWith(prefix);
+}
+
+/**
+ * What a playbook change makes stale: the playbooks, and the workflow graph route, which answers
+ * for the default playbook (the Start dialog and the run options read it).
+ */
+export function isWorkflowOrPlaybookPath(projectId: string): (key: string) => boolean {
+  const workflow = isWorkflowGraphPath(projectId);
+  const playbooks = isPlaybookPath(projectId);
+  return (key) => workflow(key) || playbooks(key);
+}
+
+/** POST …/playbooks: a new playbook (409 for a taken name or the limit, 422 for a bad graph). */
+export function createPlaybook(client: ApiClient, projectId: string, input: CreatePlaybookRequest) {
+  const path = playbookPaths.list(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(CreatePlaybookRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** PATCH …/playbooks/:id: rename, describe or mark it for the lead. */
+export function updatePlaybook(
+  client: ApiClient,
+  projectId: string,
+  playbookId: string,
+  input: UpdatePlaybookRequest,
+) {
+  const path = playbookPaths.one(projectId, playbookId);
+  return controlPatch(
+    client,
+    path,
+    checked(UpdatePlaybookRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** PUT …/playbooks/:id/types: the ticket types that map to the playbook (409 if one maps elsewhere). */
+export function setPlaybookTypes(
+  client: ApiClient,
+  projectId: string,
+  playbookId: string,
+  input: SetPlaybookTypesRequest,
+) {
+  const path = playbookPaths.types(projectId, playbookId);
+  return controlPut(
+    client,
+    path,
+    checked(SetPlaybookTypesRequestSchema, input, path),
+    playbookSchemas.one,
+  );
+}
+
+/** POST …/playbooks/:id/default: makes it the project's default playbook. */
+export function makePlaybookDefault(client: ApiClient, projectId: string, playbookId: string) {
+  return controlPost(
+    client,
+    playbookPaths.makeDefault(projectId, playbookId),
+    {},
+    playbookSchemas.one,
+  );
+}
+
+/** DELETE …/playbooks/:id (409 for the default one). */
+export function removePlaybook(client: ApiClient, projectId: string, playbookId: string) {
+  return controlDelete(client, playbookPaths.one(projectId, playbookId));
 }
 
 // --- Skills (redesign, wp/r-d-skills) -----------------------------------------------------------
@@ -1222,6 +1346,8 @@ export function commitAgent(client: ApiClient, projectId: string, name: string) 
 export const runWorkflowPaths = {
   workflow: (runId: string) => `${API_BASE}/runs/${enc(runId)}/workflow`,
   continue: (runId: string) => `${API_BASE}/runs/${enc(runId)}/continue`,
+  /** ADR-0046 §7.4: the owner's "Start with <playbook>" while the run's hold is open (CSRF). */
+  playbook: (runId: string) => `${API_BASE}/runs/${enc(runId)}/playbook`,
   /** WG-E: the run's snapshot graph and each block's live state (`RunWorkflowGraphDto`). */
   graph: (runId: string) => `${API_BASE}/runs/${enc(runId)}/workflow-graph`,
 } as const;
@@ -1248,6 +1374,16 @@ export function isGraphUnavailable(error: ApiError | null): boolean {
 /** Continue: starts the post-merge stage a restart held (`code-review` or `unit-tests`). */
 export function continueRun(client: ApiClient, runId: string) {
   return controlPost(client, runWorkflowPaths.continue(runId), {}, RunDetailDtoSchema);
+}
+
+/** Keep: the owner accepts the type the lead proposed (ADR-0046 §6.4); no body. */
+export function confirmTicketType(client: ApiClient, ticketId: string) {
+  return controlPost(client, ticketPaths.confirmType(ticketId), {}, TicketDetailDtoSchema);
+}
+
+/** Start with: closes the run's playbook hold with this playbook (ADR-0046 §7.4). */
+export function startWithPlaybook(client: ApiClient, runId: string, playbookId: string) {
+  return controlPost(client, runWorkflowPaths.playbook(runId), { playbookId }, RunDetailDtoSchema);
 }
 
 export const harnessHistoryPaths = {
@@ -1825,4 +1961,118 @@ export function putProjectPolicy(
     checked(PutProjectPolicyRequestSchema, input, path),
     projectVmSchemas.policy,
   );
+}
+
+// --- The standing project lead (ADR-0044, proposed) --------------------------------------------
+//
+// GET /api/projects/:id/lead → ProjectLeadDto. Every change is the owner's, with the CSRF header,
+// and answers the lead again: PUT …/lead/settings (the opt-in), PUT and DELETE …/lead/notes/:id,
+// DELETE …/lead/questions/:id, POST …/lead/questions/:id/answer, POST …/lead/continue and
+// POST …/lead/template. A server
+// without the lead routes (demo mode, or before 0.6.0) answers 404 to the read (`isLeadUnavailable`).
+
+export const projectLeadPaths = {
+  lead: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead`,
+  settings: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/settings`,
+  note: (projectId: string, noteId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/notes/${enc(noteId)}`,
+  question: (projectId: string, questionId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}`,
+  answer: (projectId: string, questionId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}/answer`,
+  continue: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/continue`,
+  template: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/template`,
+} as const;
+
+export const projectLeadSchemas = { lead: ProjectLeadDtoSchema } as const;
+
+/** The cached lead read of one project. */
+export function isProjectLeadPath(projectId: string): (key: string) => boolean {
+  const lead = projectLeadPaths.lead(projectId);
+  return (key) => key === lead || key.startsWith(`${lead}/`);
+}
+
+/** A 404 on the lead read: this server has no standing lead (demo mode, or an older server). */
+export function isLeadUnavailable(error: ApiError | null): boolean {
+  return error !== null && error.kind === 'http' && error.status === 404;
+}
+
+/** The owner's opt-in: switches the project's lead on or off. 409 `lead_needs_vm` and others. */
+export function setProjectLeadEnabled(client: ApiClient, projectId: string, enabled: boolean) {
+  const path = projectLeadPaths.settings(projectId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectLeadSettingsRequestSchema, { enabled }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+export function editProjectLeadNote(
+  client: ApiClient,
+  projectId: string,
+  noteId: string,
+  text: string,
+) {
+  const path = projectLeadPaths.note(projectId, noteId);
+  return controlPut(
+    client,
+    path,
+    checked(PutProjectLeadNoteRequestSchema, { text }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+async function leadDelete(client: ApiClient, path: string) {
+  const send = async (fresh: boolean) =>
+    client.deleteJson(path, projectLeadSchemas.lead, undefined, {
+      [CSRF_HEADER]: await csrfToken(client, fresh),
+    });
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
+}
+
+export function deleteProjectLeadNote(client: ApiClient, projectId: string, noteId: string) {
+  return leadDelete(client, projectLeadPaths.note(projectId, noteId));
+}
+
+export function deleteProjectLeadQuestion(
+  client: ApiClient,
+  projectId: string,
+  questionId: string,
+) {
+  return leadDelete(client, projectLeadPaths.question(projectId, questionId));
+}
+
+/** The owner's answer to an open question; the lead hears of it and wakes. */
+export function answerProjectLeadQuestion(
+  client: ApiClient,
+  projectId: string,
+  questionId: string,
+  answer: string,
+) {
+  const path = projectLeadPaths.answer(projectId, questionId);
+  return controlPost(
+    client,
+    path,
+    checked(PostProjectLeadAnswerRequestSchema, { answer }, path),
+    projectLeadSchemas.lead,
+  );
+}
+
+/**
+ * ADR-0046 step B: the owner's "Use a lead-ready template". The server replaces the project's
+ * workflow with a supported template, and refuses (409 `project_busy`) while a run is open.
+ */
+export function applyLeadTemplate(client: ApiClient, projectId: string) {
+  return controlPost(client, projectLeadPaths.template(projectId), {}, projectLeadSchemas.lead);
+}
+
+/** The owner's Continue after a restart, or for events that were blocked after three tries. */
+export function continueProjectLead(client: ApiClient, projectId: string) {
+  return controlPost(client, projectLeadPaths.continue(projectId), {}, projectLeadSchemas.lead);
 }

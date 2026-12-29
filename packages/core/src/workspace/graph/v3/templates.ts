@@ -125,6 +125,7 @@ function mergeArrows(): WorkflowEdgeV3[] {
  * - `reviewer-helper-loop`: a change reviewer reworks the pool's changes directly (2 rounds) and
  *   sends its findings to the lead, which merges;
  * - `bdd` (ADR-0039, version 3 only): `bddTemplate`.
+ * - `bug-fix` (ADR-0046 §13, version 3 only): `bugFixTemplate`.
  */
 export function workflowTemplateV3(
   id: WorkflowTemplateId,
@@ -157,6 +158,8 @@ export function workflowTemplateV3(
     }
     case 'bdd':
       return bddTemplate(planner);
+    case 'bug-fix':
+      return bugFixTemplate();
     case 'reviewer-helper-loop': {
       const b = base(planner);
       return {
@@ -276,4 +279,47 @@ function bddTemplate(planner: boolean): WorkflowGraphV3 {
     },
   ];
   return { version: 3, template: 'bdd', nodes, edges };
+}
+
+/**
+ * The bug flow (ADR-0046 §13): Planner → Helpers → Change reviewer → Tester. The planner always
+ * writes the plan (the `planner` option is ignored: a bug needs its cause named first). The
+ * change reviewer sends each change back to the helpers until it is right (2 rounds) and reports
+ * to the lead, which merges; after Checks and the ticket branch the Tester runs the tests, and
+ * failing tests go back to the helpers by a When arrow (2 rounds, the Tester testing again).
+ */
+function bugFixTemplate(): WorkflowGraphV3 {
+  const ids = STAGE_NODE_IDS;
+  const b = base(true);
+  const nodes: WorkflowNodeV3[] = [
+    ...b.nodes,
+    agent(ids.changeReviewer, DEFAULT_LABELS.changeReviewer),
+    agent(ids.tester, DEFAULT_LABELS.tester, { approvalMode: null }),
+    ...b.tail,
+  ];
+  const edges: WorkflowEdgeV3[] = [
+    ...b.edges,
+    arrow('review', ids.pool, ids.changeReviewer),
+    reworkArrow(ids.changeReviewer, ids.pool, DEFAULT_MAX_REWORK_ROUNDS),
+    arrow('findings', ids.changeReviewer, ids.lead),
+    arrow('merge', ids.lead, GATE_IDS.checks),
+    arrow('flow', GATE_IDS.checks, GATE_IDS.ticketMerge),
+    {
+      ...arrow('test', GATE_IDS.ticketMerge, ids.tester),
+      purpose: 'Run the tests on the merged fix, the test that shows the bug included',
+    },
+    arrow('review', ids.tester, ids.changeReviewer),
+    arrow('flow', ids.tester, GATE_IDS.ownerMerge),
+    arrow('flow', GATE_IDS.ownerMerge, GATE_IDS.done),
+    {
+      type: 'when',
+      id: arrowIdFor('when', ids.tester, ids.pool),
+      from: ids.tester,
+      to: ids.pool,
+      on: ['tests-failed'],
+      maxRounds: DEFAULT_MAX_REWORK_ROUNDS,
+      purpose: 'Fix the code the failing tests point at; change a test only when it is wrong',
+    },
+  ];
+  return { version: 3, template: 'bug-fix', nodes, edges };
 }

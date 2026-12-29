@@ -4,9 +4,11 @@ import {
   GIT_BROKER_TOOL_NAMES,
   LEAD_TOOL_NAMES,
   LeadToolInputs,
+  leadMayDecide,
 } from '@acp/core';
 import type { LeadToolName, RunAgentKind } from '@acp/core';
 import type { z } from 'zod';
+import { repeatLoop, skipBlock } from './autonomy.js';
 import { beginChangeMerge, recordChangeDecision } from './change-commands.js';
 import { applyCommand, requestReview, stopAgent } from './commands.js';
 import { formatTokens } from './draft.js';
@@ -127,7 +129,12 @@ function roleControlTools(state: RunState, agent: EngineAgent): readonly string[
           (state.integration !== undefined || n !== 'reroute_fix') &&
           // ADR-0038 §5: a ticket run's workflow; a chat run (Phase 3) has none to show.
           (state.run.ticketId !== null || n !== 'view_workflow') &&
-          !(n === 'submit_plan' && isSeparatePlanner(state)),
+          !(n === 'submit_plan' && isSeparatePlanner(state)) &&
+          // ADR-0046 §6: the autonomy tools by the run's mode; `choose_playbook` only ever goes
+          // to the standing lead (its own list), never to a run's own lead.
+          n !== 'choose_playbook' &&
+          n !== 'classify_ticket' &&
+          (leadMayDecide(state.leadAutonomy) || (n !== 'skip_block' && n !== 'repeat_loop')),
       );
     case 'planner':
       return ['submit_plan'];
@@ -189,6 +196,24 @@ export function leadToolCall(
     return {
       ok: false,
       refusal: refusal('not-lead', 'Only the project assistant has this tool.'),
+    };
+  }
+  // ADR-0046 §7.2: while the hold is open nothing of the run starts or changes. The lead may read
+  // the workflow and choose the playbook; every other tool of the run waits until the hold closes
+  // (a plan, a skip or an agent made now would refer to a graph the choice replaces).
+  if (
+    state.hold !== undefined &&
+    call.name !== 'choose_playbook' &&
+    call.name !== 'view_workflow'
+  ) {
+    return {
+      ok: false,
+      refusal: refusal(
+        'run-not-active',
+        call.name === 'skip_block'
+          ? 'Choose the playbook first; skip blocks after the wait for your choice has ended.'
+          : 'The run waits for the choice of playbook: nothing else can be done until it is made.',
+      ),
     };
   }
   const loop = state.integration !== undefined;
@@ -688,6 +713,51 @@ export function leadToolCall(
         if (lead !== undefined) lead.latestActivity = cleanSummary('Moved a fix', 'Working');
       }
       return moved;
+    }
+
+    // ADR-0046 §6: what a guided or open project lets the lead decide.
+    case 'skip_block': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.skip_block.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      return skipBlock(state, parsed.data, ctx);
+    }
+
+    case 'repeat_loop': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.repeat_loop.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      return repeatLoop(state, parsed.data, ctx);
+    }
+
+    // The standing lead's choice is answered by the server, which resolves the playbook first and
+    // then asks the engine (`chooseRunPlaybook`); a call that reaches here is not that.
+    case 'choose_playbook': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.choose_playbook.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      return {
+        ok: false,
+        refusal: refusal(
+          'not-lead',
+          'Only the project lead can choose the playbook, and only while the run waits for it.',
+        ),
+      };
+    }
+
+    // ADR-0046 §6.4: the standing lead's proposal of the ticket's type is answered by the server,
+    // which owns the ticket (`recordTicketType` is the engine's part). A run's own lead has none.
+    case 'classify_ticket': {
+      if (caller.kind !== 'lead') return leadOnly();
+      const parsed = LeadToolInputs.classify_ticket.safeParse(call.input);
+      if (!parsed.success) return invalid(parsed.error);
+      return {
+        ok: false,
+        refusal: refusal(
+          'not-lead',
+          "Only the project lead can propose the ticket's type, and only while the run waits for the choice of playbook.",
+        ),
+      };
     }
 
     case 'view_workflow': {
