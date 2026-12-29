@@ -295,6 +295,23 @@ flowchart LR
   several planners and review fan-out. A stored version 2 graph and a version 1 workflow are served
   migrated (lossless); a `PUT` stores version 3, and still takes a version 2 graph from an older
   client, migrated first. New runs snapshot version 3; older runs keep their own snapshot.
+- **Playbooks (ADR-0046 step C).** A project's workflows are named playbooks (`project_playbooks`,
+  `project_playbook_types`, migration 0026): a version 3 graph, a name (1–40 characters, unique per
+  project ignoring case), the ticket types it serves (a type maps to at most one playbook) and
+  exactly one default. `GET`/`POST /api/projects/:id/playbooks`, `GET`/`PATCH`/`DELETE
+…/playbooks/:playbookId`, `PUT …/types`, `POST …/default` and `GET`/`PUT …/graph` are owner
+  actions (CSRF). A run resolves its playbook once, at Start: the owner's `playbookId`, else the
+  one mapped to the ticket's type, else the default; it records the playbook id, a name snapshot
+  and the source (`owner`, `mapping`, `default`) next to its own graph snapshot. Materialisation
+  is lazy: only a stored version 2 or 3 `project_workflow` graph becomes the default playbook
+  ("Default workflow", at start-up and on first read); a version 1 or never-saved project keeps
+  computing its graph at each Start from the project's approval mode until the owner first saves a
+  playbook. `project_workflow` is never written again; `GET`/`PUT …/workflow-graph` read and write
+  the default playbook. Before the first playbook, the version 1 `GET …/workflow` computes as
+  before and the version 1 `PUT` converts (with the project's mode now) and saves as the first
+  playbook; once any playbook exists both answer 409 `workflow_is_graph`, as over a graph in 0.5.0
+  (ADR-0023 §9). A first `POST …/playbooks` makes the computed default and the new
+  playbook in one transaction: a refusal leaves the project with no playbook.
 - **Several planners (ADR-0037 §4).** Each planner's plan is stored as a plan option
   (`ticket_plan_options`, migration 0016) and shown side by side on the ticket page. The owner
   approves one (`POST /api/tickets/:id/plan-options/decision` with `planOptionId`), which becomes

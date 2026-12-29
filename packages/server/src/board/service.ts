@@ -110,7 +110,8 @@ import { createRepository } from './create-repo.js';
 import { dbConflict, harnessError } from './errors.js';
 import type { ProjectHarness } from './harness.js';
 import { ensureSetup, legacyAllowlistOf } from './setup.js';
-import { effectiveWorkflow, projectRunDefaults } from '../workflow/graph.js';
+import { projectRunDefaults } from '../workflow/graph.js';
+import { resolveRunWorkflow } from '../workflow/resolve.js';
 import { createTicketTokens } from '../tokens/service.js';
 import {
   createTicketBranchActions,
@@ -1101,10 +1102,15 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       const { limits, budget } = runSettingsFromSetup(setup);
       // Snapshotted with the run: later project changes never reach it (ADR-0021 §1).
       const projectApprovals = approvalsOf(setup);
-      // ADR-0023: the project's graph (stored, or its version 1 workflow migrated), snapshotted.
-      const stored = redesign.workflow.stored(ticket.projectId);
-      if (stored === undefined) throw notFound(`Project ${ticket.projectId} not found`);
-      const workflow = effectiveWorkflow(stored, projectApprovals.mode);
+      // ADR-0023, ADR-0046 §2: the playbook this run follows (the owner's pick, else the one its
+      // ticket's type maps to, else the default; with no playbook saved yet, the workflow
+      // computed from the project's mode as before), snapshotted with the run.
+      const { workflow, playbook } = resolveRunWorkflow(redesign, {
+        projectId: ticket.projectId,
+        ticketType: ticket.type,
+        projectMode: projectApprovals.mode,
+        requestedId: options.playbookId,
+      });
       const legacy = deps.legacyTicketRuns === true;
       const runOptions = compactRunOptions(options);
       // RL-H: the one-run override wins over the ticket's own options, which win over the
@@ -1131,6 +1137,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         run = deps.control.createTicketRun({
           ...runBase(ticket, prompts, limits, budget),
           workflow: workflow.v1,
+          playbook,
         });
       } else {
         // ADR-0023 §5, refinements 5 and 7: the ticket's and the run's modes are ceilings (each
@@ -1183,6 +1190,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
           graph: forTicket.graph,
           graphContext,
+          playbook,
           ...(!legacy && { reviewLoop, approvals }),
         });
       }
@@ -1199,6 +1207,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         // ADR-0039: the ids of the blocks this ticket's type skips (ids, never labels).
         skippedBlocks: skippedBlocks.join(' '),
         workflow: workflow.stored,
+        // ADR-0046: which playbook and who picked it (an id and an enum word, never the name).
+        playbookId: playbook.id,
+        playbookSource: playbook.source,
       });
       return detail(ticketId);
     },

@@ -9,9 +9,24 @@ import { collectingLogger } from './engine-setup.js';
 
 const setup = { allowlist: { editInOwnWorktree: true, runHarnessChecks: true } };
 
-function readerOf(stored: unknown, setupRow: unknown = setup, throws = false) {
+function readerOf(
+  stored: unknown,
+  setupRow: unknown = setup,
+  throws = false,
+  playbook?: { graph: unknown },
+) {
   const log = collectingLogger();
+  const materialised: string[] = [];
   const issues = createLeadFlowIssues({
+    ...(playbook !== undefined && {
+      playbooks: {
+        materialiseStored: (projectId: string) => {
+          materialised.push(projectId);
+          return { made: [], failed: [] };
+        },
+        getDefault: () => playbook as never,
+      },
+    }),
     workflow: {
       stored: () => {
         if (throws) throw new Error('broken row');
@@ -21,12 +36,13 @@ function readerOf(stored: unknown, setupRow: unknown = setup, throws = false) {
     setup: { get: () => setupRow as never },
     logger: log.logger,
   });
-  return { issues, log };
+  return { issues, log, materialised };
 }
 
 const v3 = (planner: boolean) => ({
-  kind: 'v3',
+  kind: 'v3' as const,
   graph: {
+    projectId: 'p1',
     graph: workflowTemplateV3('todays-setup', { planner }),
     updatedAt: '2026-01-01T00:00:00Z',
   },
@@ -59,6 +75,37 @@ describe('the lead’s flow-issues reader', () => {
     expect(readerOf(broken).issues('p1')).toEqual([
       '"Idle one" has no single role from its arrows.',
     ]);
+  });
+
+  it('reads the default playbook when the project has one (ADR-0046 §11), after materialising', () => {
+    // The stored row says no planner; the playbook (the project's workflow now) has one.
+    const reader = readerOf(v3(false), setup, false, {
+      graph: workflowTemplateV3('todays-setup', { planner: true }),
+    });
+    expect(reader.issues('p1')).toEqual([]);
+    expect(reader.materialised).toEqual(['p1']);
+    // And the other way round: the playbook is what is judged, not the stored row.
+    const other = readerOf(v3(true), setup, false, {
+      graph: workflowTemplateV3('todays-setup', { planner: false }),
+    });
+    expect(other.issues('p1')).toEqual([
+      'The workflow has no planner; the standing lead needs one.',
+    ]);
+  });
+
+  it('falls back to the stored or computed workflow when there is no default playbook', () => {
+    const none = {
+      materialiseStored: () => ({ made: [], failed: [] }),
+      getDefault: () => undefined,
+    };
+    const log = collectingLogger();
+    const issues = createLeadFlowIssues({
+      workflow: { stored: () => v3(false) },
+      playbooks: none,
+      setup: { get: () => setup },
+      logger: log.logger,
+    });
+    expect(issues('p1')).toEqual(['The workflow has no planner; the standing lead needs one.']);
   });
 
   it('reads a project with no setup row yet with the default mode, not as unknown', () => {

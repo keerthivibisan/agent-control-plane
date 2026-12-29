@@ -21,7 +21,7 @@ import {
   WorkflowGraphDtoSchema,
 } from '@acp/core/api';
 import { createRedesignRepositories } from '@acp/db';
-import { setupBoard } from '../board/helpers.js';
+import { BOARD_NOW, setupBoard } from '../board/helpers.js';
 
 type Board = Awaited<ReturnType<typeof setupBoard>>;
 
@@ -137,7 +137,12 @@ describe('GET /api/projects/:id/workflow-graph (ADR-0023)', () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
     const v1 = { plannerMode: 'separate' as const, stages: base.stages };
-    expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, v1)).status).toBe(200);
+    // A project that saved a version 1 workflow under 0.5.0: its row, which nothing has
+    // materialised (ADR-0046 §11.2).
+    createRedesignRepositories(s.db, { now: () => BOARD_NOW }).workflow.put({
+      projectId: s.project.id,
+      ...v1,
+    });
     const dto = WorkflowGraphDtoSchema.parse((await s.get(path(s))).body);
     expect(dto.stored).toBe('v1');
     expect(dto.updatedAt).toBe('2026-10-16T09:00:00.000Z');
@@ -176,9 +181,13 @@ describe('PUT /api/projects/:id/workflow-graph (ADR-0023)', () => {
       s.notices.some((n) => n.kind === 'projects-changed' && n.projectIds.includes(s.project.id)),
     ).toBe(true);
     expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body)).toEqual(dto);
-    expect(createRedesignRepositories(s.db).workflow.stored(s.project.id)).toMatchObject({
-      kind: 'v3',
+    // ADR-0046 §11.3: the default playbook holds it; project_workflow is never written again.
+    const repos = createRedesignRepositories(s.db);
+    expect(repos.playbooks.getDefault(s.project.id)).toMatchObject({
+      name: 'Default workflow',
+      graph: migrateWorkflowV2(graph),
     });
+    expect(repos.workflow.isStored(s.project.id)).toBe(false);
   });
 
   it('round-trips a version 3 graph with researchers, two planners and labelled arrows', async () => {
@@ -281,31 +290,63 @@ describe('POST /api/projects/:id/workflow-graph/validate (ADR-0023)', () => {
   });
 });
 
-describe('version 1 routes once a graph is stored (ADR-0023 §9)', () => {
-  it('answer 409 workflow_is_graph and never overwrite the graph', async () => {
+describe('version 1 routes once a graph is stored (ADR-0023 §9, ADR-0046 §11.3)', () => {
+  it('answer 409 workflow_is_graph over a graph, and the PUT never overwrites it', async () => {
     const s = await setupBoard();
     const graph = workflowTemplate('reviewer-helper-loop');
-    expect((await s.send('put', path(s), { graph })).status).toBe(200);
+    const saved = await s.send('put', path(s), { graph });
+    expect(saved.status).toBe(200);
+    const stored = WorkflowGraphDtoSchema.parse(saved.body).graph;
     const get = await s.get(`/api/projects/${s.project.id}/workflow`);
     expect(get.status).toBe(409);
     expect(errorOf(get).code).toBe('workflow_is_graph');
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
-    const put = await s.send('put', `/api/projects/${s.project.id}/workflow`, {
-      plannerMode: 'lead',
-      stages: base.stages,
-    });
+    const body = { plannerMode: 'lead' as const, stages: base.stages };
+    const put = await s.send('put', `/api/projects/${s.project.id}/workflow`, body);
     expect(put.status).toBe(409);
     expect(errorOf(put).code).toBe('workflow_is_graph');
-    expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body).graph).toEqual(
-      migrateWorkflowV2(graph),
-    );
+    // The owner's graph is untouched.
+    expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body).graph).toEqual(stored);
+    expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
   });
 
-  it('keep working for a version 1 project', async () => {
+  it('a version 1 PUT that races a graph PUT never overwrites the graph (ADR-0023 §9)', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const s = await setupBoard();
+      const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
+      const body = { plannerMode: 'lead' as const, stages: base.stages };
+      const [v1, graphPut] = await Promise.all([
+        s.send('put', `/api/projects/${s.project.id}/workflow`, body),
+        s.send('put', path(s), { graph: workflowTemplate('reviewer-helper-loop') }),
+      ]);
+      expect(graphPut.status).toBe(200);
+      expect([200, 409]).toContain(v1.status);
+      // Whichever order the two writes took, the graph the graph PUT answered with is the one
+      // stored: the version 1 PUT either made the first playbook before it, or answered 409.
+      const answered = WorkflowGraphDtoSchema.parse(graphPut.body).graph;
+      expect(WorkflowGraphDtoSchema.parse((await s.get(path(s))).body).graph).toEqual(answered);
+      expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
+    }
+  }, 30_000);
+
+  it('keep working for a version 1 project until the first playbook; then answer 409', async () => {
     const s = await setupBoard();
     const base = defaultProjectWorkflow(s.project.id, s.project.createdAt);
     const body = { plannerMode: 'lead' as const, stages: base.stages };
+    createRedesignRepositories(s.db).workflow.put({ projectId: s.project.id, ...body });
+    const get = await s.get(`/api/projects/${s.project.id}/workflow`);
+    expect(get.status).toBe(200);
+    expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(0);
+    // The first PUT is the first save (ADR-0046 §11.3): the converted graph becomes the default
+    // playbook. From then on both version 1 routes answer 409, so a stale read or an overwrite of
+    // a graph the owner has drawn since cannot happen.
     expect((await s.send('put', `/api/projects/${s.project.id}/workflow`, body)).status).toBe(200);
-    expect((await s.get(`/api/projects/${s.project.id}/workflow`)).status).toBe(200);
+    expect(createRedesignRepositories(s.db).playbooks.count(s.project.id)).toBe(1);
+    const after = await s.get(`/api/projects/${s.project.id}/workflow`);
+    expect(after.status).toBe(409);
+    expect(errorOf(after).code).toBe('workflow_is_graph');
+    const again = await s.send('put', `/api/projects/${s.project.id}/workflow`, body);
+    expect(again.status).toBe(409);
+    expect(errorOf(again).code).toBe('workflow_is_graph');
   });
 });

@@ -437,6 +437,9 @@ export type WorkflowNodeTypeV3 = z.infer<typeof WorkflowNodeTypeV3Schema>;
  * - `ticketTypes` (ADR-0039): the ticket types this block runs for; absent: every type. A run
  *   for another type starts without the block (`specialiseForTicket`), and every type must still
  *   leave a working workflow (`ticket-type-breaks-workflow`).
+ * - `requirement` (ADR-0046 §3): whether the lead may leave this block out of a run. Absent: the
+ *   role's default (a change reviewer is required, every other agent optional). Stored and shown
+ *   from step C; the engine enforces it from step D.
  */
 export const AgentNodeSchema = z.object({
   type: z.literal('agent'),
@@ -453,6 +456,7 @@ export const AgentNodeSchema = z.object({
     .max(TicketTypeSchema.options.length)
     .refine((types) => new Set(types).size === types.length, 'each ticket type once')
     .optional(),
+  requirement: z.enum(['required', 'optional']).optional(),
 });
 export type AgentNode = z.infer<typeof AgentNodeSchema>;
 

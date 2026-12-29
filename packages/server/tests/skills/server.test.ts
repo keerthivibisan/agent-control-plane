@@ -49,6 +49,8 @@ describe('skills through startServer', () => {
       expect((await send('DELETE', `${base}/code-review`, undefined, false)).status).toBe(403);
 
       const { stages, plannerMode } = defaultProjectWorkflow(project.id, new Date().toISOString());
+      // The first save through the version 1 route is a playbook now (ADR-0046 §11.3): its graph's
+      // lead block carries the plan stage's skill, and "used by" names that block.
       const saved = await send('PUT', `/api/projects/${project.id}/workflow`, {
         plannerMode,
         stages: { ...stages, plan: { model: null, skill: 'code-review' } },
@@ -56,7 +58,7 @@ describe('skills through startServer', () => {
       expect(saved.status).toBe(200);
 
       const list = SkillSummaryDtoSchema.array().parse((await b.get(base)).body);
-      expect(list.map((s) => [s.name, s.usedBy])).toEqual([['code-review', ['plan']]]);
+      expect(list.map((s) => [s.name, s.usedBy])).toEqual([['code-review', ['orchestrate']]]);
       const refused = await send('DELETE', `${base}/code-review`);
       expect(refused.status).toBe(409);
       expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(

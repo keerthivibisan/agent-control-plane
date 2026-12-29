@@ -12,8 +12,9 @@ import { loadConfig } from '../../../src/config.js';
 import { createLogger } from '../../../src/logger.js';
 import { createGitRunner } from '../../../src/workspace/index.js';
 import { createFakeManagedAdapter } from '../../control/fake-adapter.js';
+import { seedV1Workflow } from '../../helpers.js';
 import { GIT_TEST_IDENTITY_ENV, tempDir } from '../../workspace/helpers.js';
-import { expectStatus, waitFor, type Reply, type WorkspaceServer } from '../workspace/harness.js';
+import { waitFor, type Reply, type WorkspaceServer } from '../workspace/harness.js';
 
 /*
  * R-V verification harness (redesign): P4-H's set-up (the real server composition through
@@ -201,12 +202,15 @@ export function defaultStages(): UpdateWorkflowRequest['stages'] {
   return defaultProjectWorkflow('x', '2026-10-16T09:00:00.000Z').stages;
 }
 
-export async function saveWorkflow(
+export function saveWorkflow(
   b: WorkspaceServer,
   projectId: string,
   workflow: UpdateWorkflowRequest,
 ): Promise<void> {
-  expectStatus(await b.put(`/api/projects/${projectId}/workflow`, workflow), 200);
+  // The project's version 1 workflow as 0.5.0 saved it; `PUT /workflow` is the first save of a
+  // playbook now (ADR-0046 §11) and these tests are about the stages it configures.
+  seedV1Workflow(b.databasePath, projectId, workflow);
+  return Promise.resolve();
 }
 
 /** A synthetic agent file body for the Skills & Agents write route. */

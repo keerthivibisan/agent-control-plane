@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
+  the project's playbooks: create one from a template, rename it, map ticket types to it, make it
+  the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at
+  Start, else the one mapped to its ticket type, else the default, and keeps its graph and the
+  playbook's name. A project that has never saved a workflow behaves exactly as in 0.5.0 until its
+  first save. Migration 0026 is additive; `project_workflow` is no longer written.
 - **The project lead serves any workflow it can read** (ADR-0046 step B, ADR-0044 step note). The
   lead no longer needs the "simple flow": researchers before the plan, a separate planner, several
   helper blocks, an Author block, testers, final reviewers and When arrows all work with a lead

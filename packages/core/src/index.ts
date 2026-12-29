@@ -25,6 +25,7 @@ export * from './orchestration/failure-context.js';
 export * from './workspace/workspace.js';
 export * from './workspace/workflow.js';
 export * from './workspace/workflow-graph.js';
+export * from './workspace/playbook.js';
 export * from './workspace/plan-options.js';
 export * from './workspace/branching.js';
 export * from './workspace/ticket-activity.js';

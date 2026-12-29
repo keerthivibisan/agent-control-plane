@@ -13,6 +13,7 @@ import {
   TicketBranchReviewDtoSchema,
   type UpdateWorkflowRequest,
 } from '@acp/core/api';
+import { seedV1Workflow } from '../../helpers.js';
 import { git } from '../control/harness.js';
 import { openDatabase } from '@acp/db';
 import { startAutopilot, type AutopilotScript } from './autopilot.js';
@@ -162,7 +163,7 @@ async function comboProjects(b: GraphServer, parentDir: string): Promise<Fixture
             ok(await b.post(`${p}/agents/${AGENT_FILE.name}/commit`), 200, 'agent commit');
           }
           const workflow = v1Workflow(plannerMode, reviewer, codeReview, unitTests, extras);
-          ok(await b.put(`/api/projects/${project.id}/workflow`, workflow), 200, 'v1 workflow');
+          seedV1Workflow(b.databasePath, project.id, workflow);
           out.push({
             id: project.id,
             name,
@@ -332,7 +333,7 @@ export async function buildV010DataDir(make: (prefix: string) => string): Promis
     const wfB = v1Workflow('lead', 'agent', false, false, 'none');
     const pB = await newProject(b, parentDir, 'run-b', PASS_WHEN_FIXED);
     await saveSetup(b, pB.id, 'RB', 'auto-edits');
-    ok(await b.put(`/api/projects/${pB.id}/workflow`, wfB), 200, 'v1 workflow');
+    seedV1Workflow(b.databasePath, pB.id, wfB);
     projects.push({
       id: pB.id,
       name: 'run-b',
@@ -467,7 +468,7 @@ export async function buildV010DataDir(make: (prefix: string) => string): Promis
       ok(await b.post(`${p}/agents`, AGENT_FILE), 201, 'agent file');
       ok(await b.post(`${p}/agents/${AGENT_FILE.name}/commit`), 200, 'agent commit');
     }
-    ok(await b.put(`/api/projects/${pFull.id}/workflow`, wfFull), 200, 'v1 workflow');
+    seedV1Workflow(b.databasePath, pFull.id, wfFull);
     projects.push({
       id: pFull.id,
       name: 'run-full',

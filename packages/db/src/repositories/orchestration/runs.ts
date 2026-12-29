@@ -1,10 +1,12 @@
 import {
   OrchestrationRunSchema,
   RunBudgetSchema,
+  RunPlaybookSchema,
   RunStatusSchema,
   type IsoTimestamp,
   type OrchestrationRun,
   type RunBudget,
+  type RunPlaybook,
   type RunStatus,
 } from '@acp/core';
 import { DbError } from '../../errors.js';
@@ -108,6 +110,17 @@ export interface OrchestrationRunsRepository {
    */
   setLeadMode(id: string, mode: RunLeadMode): boolean;
   /**
+   * ADR-0046 §2 (migration 0026): the playbook the run followed. `null` for a run made before
+   * 0026; `undefined` for an unknown run. A run made from the workflow computed for a project with
+   * no saved playbook reads `{ id: null, name: null, source: 'default' }`.
+   */
+  getPlaybook(id: string): RunPlaybook | null | undefined;
+  /**
+   * Records the playbook, once: one already there is kept (a run keeps its playbook's name for
+   * good, whatever happens to the playbook). True when this call wrote it.
+   */
+  setPlaybook(id: string, playbook: RunPlaybook): boolean;
+  /**
    * Deletes the run and, by cascade, its agents, sessions links, approvals, artifacts, workspaces,
    * and chat messages (ADR-0015). Returns undefined when it did not exist.
    */
@@ -188,6 +201,16 @@ export function createOrchestrationRunsRepository(
   const leadModeOf = lazy(() => c.prepare(`SELECT lead_mode FROM ${T} WHERE id = ?`));
   const setLeadMode = lazy(() =>
     c.prepare(`UPDATE ${T} SET lead_mode = ? WHERE id = ? AND lead_mode IS NULL`),
+  );
+  // Migration 0026's columns, prepared on first use for the same reason.
+  const playbookOf = lazy(() =>
+    c.prepare(`SELECT playbook_id, playbook_name, playbook_source FROM ${T} WHERE id = ?`),
+  );
+  const setPlaybook = lazy(() =>
+    c.prepare(
+      `UPDATE ${T} SET playbook_id = ?, playbook_name = ?, playbook_source = ?
+        WHERE id = ? AND playbook_source IS NULL`,
+    ),
   );
 
   return {
@@ -325,6 +348,27 @@ export function createOrchestrationRunsRepository(
         throw new DbError('invalid_input', 'invalid run lead mode');
       }
       return setLeadMode().run(mode, id).changes > 0;
+    },
+    getPlaybook(id) {
+      const row = playbookOf().get(id) as
+        | {
+            playbook_id: string | null;
+            playbook_name: string | null;
+            playbook_source: string | null;
+          }
+        | undefined;
+      if (row === undefined) return undefined;
+      if (row.playbook_source === null) return null;
+      return parseStored(
+        RunPlaybookSchema,
+        { id: row.playbook_id, name: row.playbook_name, source: row.playbook_source },
+        T,
+        'playbook_source',
+      );
+    },
+    setPlaybook(id, playbook) {
+      const valid = parseInput(RunPlaybookSchema, playbook, 'run playbook');
+      return setPlaybook().run(valid.id, valid.name, valid.source, id).changes > 0;
     },
     remove(id) {
       return c.transaction((): RunRemoval | undefined => {
