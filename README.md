@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-171717">
+  <img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-171717">
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-171717">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-171717">
   <img alt="Node 22" src="https://img.shields.io/badge/node-22-171717">
@@ -24,11 +24,12 @@ built around the Claude Agent SDK. Configure how a team of coding agents takes a
 planning, implementation, review and testing, with policy controls for permissions, approvals,
 branching and delivery. It also shows Claude Code sessions, their relationships and token usage.
 
-> **Experimental POC · v0.5.0.** The core ticket workflow works, but bugs, incomplete recovery
+> **Experimental POC · v0.6.0.** The core ticket workflow works, but bugs, incomplete recovery
 > paths and architectural questions remain. Use a disposable project or a backed-up repository
 > when evaluating it. Workflows are configured by you; ACP does not learn from past runs or
-> automatically improve them. The standing project lead (a lead that keeps its own notes and works
-> across tickets) is not in this release: only its stored state and a session scheduler are.
+> automatically improve them. The project lead (one lead that keeps its own notes and works across a
+> VM project's tickets) is in this release. It is off until you switch it on, and it has had one
+> real run; its playbook, autonomy and ticket-type features are tested with fake agents only.
 
 ACP's server and database run on your computer. Agent execution contacts Anthropic through Claude
 Code; optional GitHub delivery uses your own `git` and `gh` login. Local-first does not mean offline
@@ -162,10 +163,17 @@ allowed them.
   request and Delete branch. Conflict recovery can delegate push/PR delivery under explicit project
   policy; defaults remain manual. The app never reads or stores a token.
 - **Lead** (off by default; only for a project that runs in a VM): one long-lived lead that works
-  the project's tickets one at a time and keeps a few short notes between them. On the project's
-  **Lead** page you switch it on, answer its questions, read, edit and delete its notes, and see
-  its turns and the tokens each used. Tickets already running keep their own lead. Tested with
-  fake agents only; no real run yet. See [START.md](START.md#optional-a-project-lead).
+  the project's tickets one at a time and keeps a few short notes between them, for any workflow it
+  can read. On the project's **Lead** page you switch it on, answer its questions, read, edit and
+  delete its notes, and see its turns and the tokens each used. **Lead autonomy** (Settings)
+  decides how much it may choose: follow the playbook (default), choose among your playbooks, skip
+  optional blocks and repeat a loop, or also add blocks; it can also propose a ticket's type when
+  you leave it open. Tickets already running keep their own lead. See
+  [START.md](START.md#optional-a-project-lead).
+- **Playbooks:** each project has a library of named workflows, mapped to ticket types, with a
+  default. A run uses the playbook you pick at Start, else the one mapped to its ticket type.
+- **Setup wizard:** a new project goes through eight skippable steps (folder, where it runs,
+  checks, team, approvals, files, workflows, lead). Re-open it from Settings → Setup guide.
 - Attachments on tickets (up to 10 MB each); agents get read-only copies, never committed.
 - **Remove from ACP** (Settings, after you type the project's name): deletes the project's
   tickets, runs and the app's own copies of it. The folder, its git repository and every branch,
@@ -276,7 +284,9 @@ automatically on start; back up your data folder before an upgrade). What works 
 - GitHub (create or connect a repository, push, open and merge pull requests) and branching
   strategies;
 - owner-triggered conflict recovery, optional automatic recovery and explicit verification/delivery policies;
-- the opt-in project lead for VM projects (tested with fake agents; ADR-0044);
+- playbooks per project, lead autonomy levels, required blocks and a setup wizard (ADR-0046);
+- the opt-in project lead for VM projects, serving any workflow it can read (ADR-0044; tested
+  with fake agents plus one real run of the lead before playbooks);
 - the demo mode.
 
 It is tested by thousands of unit and integration tests, a browser end-to-end suite and an
@@ -293,7 +303,11 @@ Known limits:
   change for rework after restart is not implemented (ADR-0029).
 - **Claude Code and Codex only.** Codex runs only as a managed provider; ACP does not observe Codex
   sessions yet. Other agents are not supported.
-- **The standing project lead is not in this release.** It is planned for 0.6.0.
+- **The lead is new and thinly tested.** Playbooks, autonomy, the hold and ticket-type
+  proposals have only run against fake agents. The lead works one ticket at a time, only in a
+  project VM.
+- **No downgrade in place.** 0.5.0 will not open a 0.6.0 database. Restore the pre-upgrade
+  backup (START.md) and the work done after the upgrade is lost.
 - **Project VMs are new.** They need `sbx`, and the network allowlist is enforced only with your
   global `sbx` deny-all. See [CHANGELOG.md](CHANGELOG.md).
 - **Costs are estimates.** Token counts are exact where Claude Code reports them; there is no
