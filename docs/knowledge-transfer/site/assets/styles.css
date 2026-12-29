@@ -12,20 +12,29 @@ body {
   clip-path: inset(50%);
 }
 
-/* Layout: chapter list on the left, content on the right, both under the site header. */
+/* Layout: chapter list on the left, content on the right, both under the site header. The
+   sidebar colour is drawn by the grid itself, so it reaches the bottom of the page however tall
+   the chapter is. */
+.layout {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  background: linear-gradient(
+    to right,
+    var(--sunken) 267px,
+    var(--line) 267px 268px,
+    var(--bg) 268px
+  );
+}
 .sidebar {
-  position: fixed;
+  position: sticky;
   top: var(--header-h);
-  bottom: 0;
-  left: 0;
+  align-self: start;
   z-index: 40;
   display: flex;
   flex-direction: column;
-  width: 268px;
+  height: calc(100dvh - var(--header-h));
   padding: 28px 18px 20px;
   overflow-y: auto;
-  background: var(--sunken);
-  border-right: 1px solid var(--line);
 }
 .sidebar .guide-name {
   margin: 0;
@@ -93,7 +102,7 @@ body {
 }
 .workspace {
   min-width: 0;
-  margin-left: 268px;
+  background: var(--bg);
 }
 .topbar {
   display: flex;
@@ -486,16 +495,25 @@ blockquote {
   }
 }
 @media (max-width: 800px) {
+  .layout {
+    display: block;
+    background: none;
+  }
   .sidebar {
+    position: fixed;
+    top: var(--header-h);
+    bottom: 0;
+    left: 0;
+    width: 268px;
+    height: auto;
+    background: var(--sunken);
+    border-right: 1px solid var(--line);
     transform: translateX(-100%);
     transition: transform 0.18s;
     box-shadow: 12px 0 35px rgb(0 0 0 / 15%);
   }
   .menu-open .sidebar {
     transform: none;
-  }
-  .workspace {
-    margin-left: 0;
   }
   #menu {
     display: inline-flex;
@@ -570,8 +588,9 @@ blockquote {
   .tabs {
     display: none !important;
   }
-  .workspace {
-    margin: 0;
+  .layout {
+    display: block;
+    background: none;
   }
   main {
     max-width: none;
