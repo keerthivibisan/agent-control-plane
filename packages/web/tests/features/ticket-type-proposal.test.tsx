@@ -185,14 +185,6 @@ describe('the ticket page: Type proposed by the lead', () => {
     expect(reason.textContent).toContain('<img src=x onerror=alert(1)> **bold**');
   });
 
-  it.each(['owner', 'default'] as const)('shows nothing for a type with the source %s', (src) => {
-    renderWithApi(
-      <TypeProposal ticket={ticketDto({ id: 't-1', key: 'WEB-1', typeSource: src })} />,
-      proposalServer(),
-    );
-    expect(screen.queryByTestId('type-proposal')).toBeNull();
-  });
-
   it('Keep posts the confirmation and sends nothing else', async () => {
     const s = proposalServer();
     renderWithApi(<TypeProposal ticket={proposed()} />, s);
@@ -233,6 +225,34 @@ describe('the ticket page: Type proposed by the lead', () => {
     expect(s.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([
       'POST /api/tickets/t-1/type/confirm',
     ]);
+  });
+
+  it('a type left open reads "Type left open", offers Change only, and Save sets it as the owner’s', async () => {
+    const s = proposalServer();
+    const open = ticketDto({ id: 't-1', key: 'WEB-1', type: 'feature', typeSource: 'default' });
+    renderWithApi(<TypeProposal ticket={open} />, s);
+    const box = screen.getByTestId('type-proposal');
+    expect(box.textContent).toContain(C.openTitle);
+    expect(box.textContent).toContain(C.openHint);
+    expect(screen.queryByTestId('type-proposal-reason')).toBeNull();
+    expect(screen.queryByTestId('type-proposal-keep')).toBeNull();
+    fireEvent.click(screen.getByTestId('type-proposal-change'));
+    // The same type as the stored one is saved as an edit, not a Keep.
+    expect(screen.getByTestId<HTMLSelectElement>('type-proposal-select').value).toBe('feature');
+    fireEvent.click(screen.getByTestId('type-proposal-save'));
+    await waitFor(() => expect(s.calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(s.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([
+      'PATCH /api/tickets/t-1',
+    ]);
+    expect(s.calls.find((c) => c.method === 'PATCH')?.body).toEqual({ type: 'feature' });
+  });
+
+  it('shows nothing for a type the owner set', () => {
+    renderWithApi(
+      <TypeProposal ticket={ticketDto({ id: 't-1', key: 'WEB-1', typeSource: 'owner' })} />,
+      proposalServer(),
+    );
+    expect(screen.queryByTestId('type-proposal')).toBeNull();
   });
 
   it('Cancel closes the picker without a request', () => {

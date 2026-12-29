@@ -5174,6 +5174,10 @@ export const LEAD_AUTONOMY_COPY = {
     cancel: 'Cancel',
     nextRun: 'A change applies to the next run. The run that is under way keeps its playbook.',
     failed: 'The type could not be saved.',
+    /** A type the owner left open and the lead has not proposed (`default`). */
+    openTitle: 'Type left open',
+    openHint:
+      'It is stored as a Feature, but until you set the type a start uses the project’s default playbook with every block. Change it to set the type yourself, even to the same one.',
   },
   /** The run page and the plan approval. */
   run: {

@@ -33,7 +33,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Type proposed by the lead** with its reason and **Keep** or **Change**. The run's own playbook
   does not change: it was fixed at Start, and your later change applies to the next run. A ticket
   whose type you did not set (left open, or only proposed) starts with the default playbook and
-  every block, until you keep or change the type. A type you
+  every block, until you keep or change the type. A type you left open shows **Type left open** on
+  the ticket page; **Change** sets it as yours, also to the same type. A type you
   set yourself is never changed by the lead. Migration 0028 is additive (`tickets.type_source`,
   `tickets.type_reason`; every ticket that exists stays yours). Claude and Codex; tested with fake
   agents only.

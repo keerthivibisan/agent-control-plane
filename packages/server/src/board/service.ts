@@ -1040,9 +1040,13 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           ...(input.title !== undefined && { title: input.title }),
           ...(input.description !== undefined && { description: input.description }),
           // The owner's own change of the type: its source is `owner` from now on (§6.4). An
-          // unchanged type is not a change; Keep is `confirmTicketType`. A run that has started
+          // unchanged type is not a change (Keep is `confirmTicketType`), except on a type left
+          // open: there the owner sets the type, even to the one that is stored. A run that has started
           // keeps its playbook; the new type applies to the next run.
-          ...(input.type !== undefined && input.type !== current.type && { type: input.type }),
+          ...(input.type !== undefined &&
+            (input.type !== current.type || current.typeSource === 'default') && {
+              type: input.type,
+            }),
           ...(input.priority !== undefined && { priority: input.priority }),
           ...(input.labels !== undefined && { labels: input.labels }),
         });

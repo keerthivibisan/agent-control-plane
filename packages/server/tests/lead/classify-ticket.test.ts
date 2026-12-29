@@ -91,18 +91,44 @@ describe('creating a ticket (ADR-0046 §6.4)', () => {
     expect(TicketSchema.parse(own)).toMatchObject({ type: 'bug', typeSource: 'owner' });
   });
 
-  it('an edit that changes the type makes it the owner’s; one that leaves it does not', async () => {
+  it('an edit that leaves the type alone does not touch the source, except on a type left open', async () => {
     const s = await setupBoard();
     const open = await s.createTicket('Left open');
-    const same = await s.send('patch', `/api/tickets/${open.id}`, { type: 'feature', title: 'T2' });
-    expect(same.status).toBe(200);
+    // No type in the edit: the source stays.
+    expect((await s.send('patch', `/api/tickets/${open.id}`, { title: 'T2' })).status).toBe(200);
     expect(s.workspace.tickets.getById(open.id)).toMatchObject({ typeSource: 'default' });
-    const changed = await s.send('patch', `/api/tickets/${open.id}`, { type: 'chore' });
-    expect(changed.status).toBe(200);
+    // A proposal from the lead: the same type again is not the owner's edit (Keep is).
+    s.workspace.tickets.setType(
+      open.id,
+      { type: 'bug', typeSource: 'lead', typeReason: REASON },
+      'default',
+    );
+    expect((await s.send('patch', `/api/tickets/${open.id}`, { type: 'bug' })).status).toBe(200);
+    expect(s.workspace.tickets.getById(open.id)).toMatchObject({
+      type: 'bug',
+      typeSource: 'lead',
+    });
+    // A changed type is the owner's.
+    expect((await s.send('patch', `/api/tickets/${open.id}`, { type: 'chore' })).status).toBe(200);
     expect(s.workspace.tickets.getById(open.id)).toMatchObject({
       type: 'chore',
       typeSource: 'owner',
     });
+  });
+
+  it('a type left open becomes the owner’s when the owner sets it, even to the stored one', async () => {
+    const s = await setupBoard();
+    const open = await s.createTicket('Left open');
+    expect(s.workspace.tickets.getById(open.id)).toMatchObject({
+      type: 'feature',
+      typeSource: 'default',
+    });
+    expect((await s.send('patch', `/api/tickets/${open.id}`, { type: 'feature' })).status).toBe(
+      200,
+    );
+    const after = s.workspace.tickets.getById(open.id);
+    expect(after).toMatchObject({ type: 'feature', typeSource: 'owner' });
+    expect(after).not.toHaveProperty('typeReason');
   });
 });
 
@@ -398,6 +424,32 @@ describe('what a proposed type does to the next Start (ADR-0046 §6.4)', () => {
     expect(run3.playbook).toMatchObject({ source: 'mapping' });
     expect(run3.playbook?.name).toBe('Chore flow');
     expect(snapshotIds(s, third)).not.toContain('behaviour');
+  });
+
+  it('a left-open ticket the lead never classified: the owner sets Feature, and the next Start maps it', async () => {
+    const s = await standingBoard();
+    await putGraph(s, workflowTemplateV3('bdd'));
+    const made = await s.send('post', `${base(s)}/playbooks`, {
+      name: 'Feature flow',
+      graph: workflowTemplateV3('lead-only'),
+      ticketTypes: ['feature'],
+    });
+    expect(made.status, JSON.stringify(made.body).slice(0, 300)).toBe(201);
+    await mode(s, 'guided');
+    const { ticket, runId } = await startTicket(s);
+    // The type was never set by anyone: the default playbook runs, every block in it.
+    expect((await runOf(s, runId)).playbook).toMatchObject({ source: 'default' });
+    expect((await s.post(`/api/runs/${runId}/stop`, {})).status).toBe(200);
+    await s.settle();
+    // The owner sets the type to what is stored (a PATCH of Feature).
+    expect((await s.send('patch', `/api/tickets/${ticket.id}`, { type: 'feature' })).status).toBe(
+      200,
+    );
+    expect(stored(s, ticket.id)).toMatchObject({ type: 'feature', typeSource: 'owner' });
+    const next = await startAgain(s, ticket.id);
+    const run = await runOf(s, next);
+    expect(run.playbook).toMatchObject({ source: 'mapping' });
+    expect(run.playbook?.name).toBe('Feature flow');
   });
 
   it('an owner-set type counts at the first Start, and a left-open one never maps', async () => {

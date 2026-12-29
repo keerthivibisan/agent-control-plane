@@ -12,9 +12,11 @@ import { useTicketAction } from './actions';
 const C = LEAD_AUTONOMY_COPY.typeProposal;
 
 /**
- * ADR-0046 §6.4: "Type proposed by the lead", its reason, Keep and Change. Only for a ticket whose
- * type source is `lead`; Keep and Change both make the type the owner's. The reason is the lead's
- * own text, shown as plain text.
+ * ADR-0046 §6.4: "Type proposed by the lead", its reason, Keep and Change, for a ticket whose type
+ * source is `lead`; Keep and Change both make the type the owner's. The reason is the lead's own
+ * text, shown as plain text. A ticket whose source is `default` (the owner left the type open and
+ * the lead never proposed one) reads "Type left open" with the same picker: Save sets the type as
+ * the owner's, also when it is the same one.
  */
 export function TypeProposal({
   ticket,
@@ -25,7 +27,8 @@ export function TypeProposal({
   const change = useTicketAction(updateTicket);
   const id = useId();
   const [draft, setDraft] = useState<TicketType | null>(null);
-  if (ticket.typeSource !== 'lead') return null;
+  if (ticket.typeSource === 'owner') return null;
+  const open = ticket.typeSource === 'default';
   return (
     <div
       role="status"
@@ -33,25 +36,30 @@ export function TypeProposal({
       className="flex flex-col gap-2 rounded-control border border-accent/30 bg-sunken px-4 py-3 text-caption"
     >
       <p className="font-medium text-ink">
-        {C.title}:{' '}
+        {open ? C.openTitle : C.title}:{' '}
         <span data-testid="type-proposal-type">{TICKET_TYPE_COPY[ticket.type].word}</span>
       </p>
-      {ticket.typeReason !== undefined && ticket.typeReason !== null && ticket.typeReason !== '' ? (
+      {!open &&
+      ticket.typeReason !== undefined &&
+      ticket.typeReason !== null &&
+      ticket.typeReason !== '' ? (
         <p className="text-dim" data-testid="type-proposal-reason">
           <span className="font-medium">{C.reasonLabel}:</span> {ticket.typeReason}
         </p>
       ) : null}
       {draft === null ? (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={keep.pending}
-            onClick={() => void keep.run(ticket.id)}
-            data-testid="type-proposal-keep"
-          >
-            {keep.pending ? C.keeping : C.keep}
-          </Button>
+          {open ? null : (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={keep.pending}
+              onClick={() => void keep.run(ticket.id)}
+              data-testid="type-proposal-keep"
+            >
+              {keep.pending ? C.keeping : C.keep}
+            </Button>
+          )}
           <Button
             size="sm"
             onClick={() => {
@@ -87,10 +95,10 @@ export function TypeProposal({
             size="sm"
             disabled={change.pending || keep.pending}
             onClick={() => {
-              // The same type is a Keep: an edit that leaves the type as it is does not make it the
-              // owner's (the server counts only a changed type as the owner's own edit).
+              // The same type as the lead proposed is a Keep: an edit that leaves the type as it is
+              // does not make a proposal the owner's. A type left open is set by any save.
               const saved =
-                draft === ticket.type
+                !open && draft === ticket.type
                   ? keep.run(ticket.id)
                   : change.run(ticket.id, { type: draft });
               void saved.then((done) => {
@@ -106,7 +114,7 @@ export function TypeProposal({
           </Button>
         </div>
       )}
-      <p className={hintClass}>{C.nextRun}</p>
+      <p className={hintClass}>{open ? C.openHint : C.nextRun}</p>
       <ActionError error={keep.error ?? change.error} message={C.failed} />
     </div>
   );
