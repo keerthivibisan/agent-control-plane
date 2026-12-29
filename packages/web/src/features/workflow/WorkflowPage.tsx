@@ -131,6 +131,7 @@ function WorkflowEditor({
   onDirtyChange,
   firstSave,
   onFirstSave,
+  heading,
 }: {
   projectId: string;
   dto: WorkflowGraphDto;
@@ -144,6 +145,11 @@ function WorkflowEditor({
   firstSave?: boolean;
   /** The project's first playbook was made by this save (an editor with no playbook). */
   onFirstSave?: () => void;
+  /**
+   * The header's heading when there is no playbook yet but the page has its own title above (the
+   * playbook list): the editor's heading is then a second-level one, never a second page title.
+   */
+  heading?: string;
 }) {
   const store = useQueryStore();
   // The editor and the server both work on version 3 (ADR-0037).
@@ -328,7 +334,7 @@ function WorkflowEditor({
   return (
     <div className="flex flex-col gap-4">
       <EditorHeader
-        heading={playbook === undefined ? undefined : PLAYBOOKS_COPY.editing(playbook.name)}
+        heading={playbook === undefined ? heading : PLAYBOOKS_COPY.editing(playbook.name)}
         status={
           // "Unsaved changes" stays readable next to the blocked note.
           blocked && dirty ? (
@@ -502,7 +508,10 @@ function LegacyWorkflow({
           <WorkflowEditor
             projectId={projectId}
             dto={dto}
-            {...(onDirtyChange !== undefined && { onDirtyChange })}
+            {...(onDirtyChange !== undefined && {
+              onDirtyChange,
+              heading: PLAYBOOKS_COPY.editing(PLAYBOOKS_COPY.unsaved.name),
+            })}
             {...(onFirstSave !== undefined && { onFirstSave })}
           />
         )}
