@@ -20,27 +20,32 @@
     <header class="site-header">
       <div class="bar">
         <a class="logo" href="../" aria-label="Agent Control Plane, home">
-          <picture>
-            <source
-              media="(prefers-color-scheme: dark)"
-              srcset="../assets/control-plane-logo-on-dark.svg"
-            />
-            <img
-              src="../assets/control-plane-logo.svg"
-              alt="Agent Control Plane"
-              width="211"
-              height="26"
-            />
-          </picture>
+          <img
+            class="on-light"
+            src="../assets/control-plane-logo.svg"
+            alt="Agent Control Plane"
+            width="211"
+            height="26"
+          />
+          <img
+            class="on-dark"
+            src="../assets/control-plane-logo-on-dark.svg"
+            alt=""
+            width="211"
+            height="26"
+          />
         </a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
           Menu
         </button>
         <nav class="site-nav" id="site-nav" aria-label="Main">
           <ul>
-            <li><a href="../#how">How it works</a></li>
-            <li><a href="../#features">Features</a></li>
-            <li><a href="../#safety">Safety</a></li>
+            <li><a href="../#run">A run</a></li>
+            <li><a href="../#lead">The lead</a></li>
+            <li><a href="../#playbooks">Playbooks</a></li>
+            <li><a href="../#where">Where it runs</a></li>
+            <li><a href="../#control">Control</a></li>
+            <li><a href="../#roadmap">Roadmap</a></li>
             <li class="has-menu">
               <button
                 class="menu-btn"
@@ -101,18 +106,20 @@
                     >Changelog</a
                   >
                 </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/releases"
+                    >Releases</a
+                  >
+                </li>
               </ul>
             </li>
-            <li><a href="../#roadmap">Roadmap</a></li>
             <li class="spacer" aria-hidden="true"></li>
-            <li>
-              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane/releases"
-                >Releases</a
-              >
-            </li>
             <li>
               <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
             </li>
+            <li><a class="btn" href="../#start">Get started</a></li>
           </ul>
         </nav>
       </div>

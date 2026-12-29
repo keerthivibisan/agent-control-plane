@@ -1,61 +1,95 @@
-/* Shared by the landing page (/) and the guide (/docs/): tokens, base type, header, footer, buttons.
-   Static CSS, no build step, no web fonts. The accent is the brand lime (docs/brand). */
+/* Shared by the landing page (/) and the guide (/docs/): fonts, tokens, base type, header, footer, buttons.
+   Static CSS, no build step, fonts self-hosted (assets/fonts, SIL OFL).
+   Idea: the brand lime is a field you stand on, not a sticker. Light is paper and lime; dark is the
+   same palette at night, moss instead of neutral black. Square nodes from the logo are the one
+   recurring mark. */
+
+@font-face {
+  font-family: 'Archivo';
+  src: url('fonts/archivo.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Source Serif 4';
+  src: url('fonts/source-serif-4.woff2') format('woff2');
+  font-weight: 200 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Plex Mono';
+  src: url('fonts/plex-mono-400.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Plex Mono';
+  src: url('fonts/plex-mono-500.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
 
 :root {
   color-scheme: light dark;
-  --bg: #fbfaf7;
-  --surface: #ffffff;
-  --sunken: #f3f1ea;
-  --ink: #171717;
-  --muted: #55524b;
-  --line: #dedbd0;
-  --accent: #d8ff64;
-  --on-accent: #171717;
-  --link: #3f5200;
-  --link-hover: #1f2a00;
-  --focus: #171717;
-  --btn-bg: #171717;
-  --btn-ink: #f4f0e8;
-  --btn-hover: #38362f;
-  --ok-ink: #1d5a2d;
-  --ok-bg: #e3f3e6;
-  --warn-ink: #7a2e1d;
-  --warn-bg: #fbe7e2;
-  --info-ink: #1d4478;
-  --info-bg: #e4edfa;
-  --note-ink: #6b4a00;
-  --note-bg: #faf0d4;
-  --shadow: 0 1px 2px rgb(23 23 23 / 6%), 0 8px 24px rgb(23 23 23 / 6%);
-  --header-h: 64px;
-  --wrap: 1120px;
-  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --lime: #d8ff64;
+  --bg: light-dark(#eff2e4, #151b0e);
+  --alt: light-dark(#e1e8cd, #1d2614);
+  --surface: light-dark(#f8faf0, #1b2412);
+  --field: light-dark(#d8ff64, #212d12);
+  --deep: light-dark(#182010, #0d1207);
+  --ink: light-dark(#141a0b, #eef3dc);
+  --muted: light-dark(#4d5934, #b4c09a);
+  --line: light-dark(#c3cca6, #313e20);
+  --link: light-dark(#34450a, #d8ff64);
+  --link-hover: light-dark(#141a0b, #f0ffc0);
+  --focus: light-dark(#141a0b, #d8ff64);
+  --btn-bg: light-dark(#182010, #d8ff64);
+  --btn-ink: light-dark(#d8ff64, #141a0b);
+  --btn-hover: light-dark(#2d3a1a, #ecffa8);
+  --ok-ink: light-dark(#1d5a2d, #8fe3a0);
+  --warn-ink: light-dark(#7a2e1d, #ffaa98);
+  --ok-bg: light-dark(#e3f3e6, #16301d);
+  --warn-bg: light-dark(#fbe7e2, #3a1c17);
+  --info-ink: light-dark(#1d4478, #a9c9f5);
+  --info-bg: light-dark(#e4edfa, #17263d);
+  --note-ink: light-dark(#6b4a00, #f0cd7a);
+  --note-bg: light-dark(#faf0d4, #35290f);
+  --shadow: 0 1px 2px rgb(20 26 11 / 10%), 0 12px 32px rgb(20 26 11 / 12%);
+  /* Names the guide's own stylesheet still uses. */
+  --sunken: var(--alt);
+  --accent: var(--lime);
+  --on-accent: #141a0b;
+  --header-h: 68px;
+  --wrap: 1240px;
+  --display: 'Archivo', 'Helvetica Neue', Arial, sans-serif;
+  --body: 'Source Serif 4', Charter, 'Iowan Old Style', Georgia, serif;
+  --mono: 'Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
+/* A logo or picture that exists in a light and a dark version. */
+.on-dark {
+  display: none;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121210;
-    --surface: #1a1a17;
-    --sunken: #0d0d0b;
-    --ink: #f4f0e8;
-    --muted: #b5b0a4;
-    --line: #34332d;
-    --link: #d8ff64;
-    --link-hover: #efffb8;
-    --focus: #d8ff64;
-    --btn-bg: #d8ff64;
-    --btn-ink: #171717;
-    --btn-hover: #e8ff9c;
-    --ok-ink: #8fe3a0;
-    --ok-bg: #16301d;
-    --warn-ink: #ffaa98;
-    --warn-bg: #3a1c17;
-    --info-ink: #a9c9f5;
-    --info-bg: #17263d;
-    --note-ink: #f0cd7a;
-    --note-bg: #35290f;
-    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 35%);
+  :root:not([data-theme='light']) .on-dark {
+    display: block;
   }
+  :root:not([data-theme='light']) .on-light {
+    display: none;
+  }
+}
+:root[data-theme='dark'] .on-dark {
+  display: block;
+}
+:root[data-theme='dark'] .on-light {
+  display: none;
 }
 
 * {
@@ -70,7 +104,7 @@ body {
   margin: 0;
   color: var(--ink);
   background: var(--bg);
-  font: 16px/1.65 var(--font);
+  font: 18px/1.6 var(--body);
   overflow-wrap: break-word;
 }
 img,
@@ -98,11 +132,10 @@ button {
   display: none !important;
 }
 code {
-  font: 0.88em/1.5 var(--mono);
-  background: var(--sunken);
-  border: 1px solid var(--line);
-  padding: 1px 5px;
-  border-radius: 4px;
+  font: 0.82em/1.5 var(--mono);
+  background: var(--alt);
+  padding: 1px 6px;
+  border-radius: 3px;
   overflow-wrap: anywhere;
 }
 
@@ -114,7 +147,7 @@ code {
   padding: 10px 16px;
   background: var(--btn-bg);
   color: var(--btn-ink);
-  border-radius: 6px;
+  font-family: var(--display);
 }
 /* Visually hidden until it has keyboard focus. */
 .skip:not(:focus) {
@@ -135,13 +168,14 @@ code {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 10px 20px;
-  border: 1px solid var(--btn-bg);
-  border-radius: 8px;
+  min-height: 48px;
+  padding: 10px 22px;
+  border: 2px solid var(--btn-bg);
+  border-radius: 2px;
   background: var(--btn-bg);
   color: var(--btn-ink);
-  font-weight: 600;
+  font: 600 16px/1.2 var(--display);
+  font-stretch: 108%;
   text-decoration: none;
 }
 .btn:hover {
@@ -155,8 +189,8 @@ code {
   border-color: var(--ink);
 }
 .btn.secondary:hover {
-  background: var(--sunken);
-  color: var(--ink);
+  background: var(--ink);
+  color: var(--bg);
 }
 
 /* Header */
@@ -165,7 +199,7 @@ code {
   top: 0;
   z-index: 60;
   background: var(--bg);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 2px solid var(--ink);
 }
 .site-header .bar {
   display: flex;
@@ -174,15 +208,15 @@ code {
   max-width: var(--wrap);
   height: var(--header-h);
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 0 32px;
 }
 .site-header .logo {
   display: flex;
   flex: none;
   align-items: center;
+  min-height: 44px;
 }
 .site-header .logo img {
-  display: block;
   height: 26px;
   width: auto;
 }
@@ -192,7 +226,7 @@ code {
 .site-nav > ul {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -205,24 +239,35 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 2px;
   background: none;
   color: var(--ink);
-  font-size: 15px;
+  font: 500 15px/1.2 var(--display);
   text-decoration: none;
+  white-space: nowrap;
 }
 .site-nav a:hover,
 .site-nav .menu-btn:hover {
-  background: var(--sunken);
+  background: var(--alt);
   color: var(--ink);
 }
 .site-nav [aria-current='page'] {
-  box-shadow: inset 0 -3px var(--accent);
-  border-radius: 6px 6px 0 0;
+  box-shadow: inset 0 -4px var(--lime);
+}
+.site-nav a.btn {
+  min-height: 44px;
+  padding: 6px 16px;
+  margin-left: 8px;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
   font-weight: 600;
+}
+.site-nav a.btn:hover {
+  background: var(--btn-hover);
+  color: var(--btn-ink);
 }
 .menu-btn .chev {
   width: 10px;
@@ -237,16 +282,16 @@ code {
 }
 .submenu {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 8px);
   left: 0;
-  min-width: 240px;
+  min-width: 260px;
   margin: 0;
   padding: 6px;
   list-style: none;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  box-shadow: 6px 6px 0 var(--lime);
 }
 .submenu a {
   display: flex;
@@ -256,7 +301,7 @@ code {
 .submenu small {
   display: block;
   color: var(--muted);
-  font-size: 12px;
+  font: 400 13px/1.4 var(--body);
 }
 .ext::after {
   content: '\2197';
@@ -267,15 +312,14 @@ code {
   display: none;
   margin-left: auto;
   min-height: 44px;
-  padding: 6px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 6px 16px;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
   background: var(--surface);
-  font-size: 15px;
-  font-weight: 600;
+  font: 600 15px/1.2 var(--display);
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1100px) {
   .site-header .bar {
     padding: 0 16px;
     gap: 12px;
@@ -293,8 +337,7 @@ code {
     overflow-y: auto;
     padding: 8px 16px 20px;
     background: var(--bg);
-    border-bottom: 1px solid var(--line);
-    box-shadow: var(--shadow);
+    border-bottom: 2px solid var(--ink);
   }
   .site-nav > ul {
     flex-direction: column;
@@ -313,16 +356,19 @@ code {
     border-bottom: 1px solid var(--line);
     justify-content: space-between;
   }
+  .site-nav a.btn {
+    justify-content: center;
+    margin: 16px 0 0;
+    border: 2px solid var(--btn-bg);
+  }
   .site-nav [aria-current='page'] {
-    box-shadow: inset 3px 0 var(--accent);
-    border-radius: 0;
+    box-shadow: inset 4px 0 var(--lime);
   }
   .submenu {
     position: static;
     min-width: 0;
     padding: 0 0 0 16px;
     border: 0;
-    border-radius: 0;
     box-shadow: none;
     background: none;
   }
@@ -331,39 +377,51 @@ code {
   }
 }
 
-/* Footer */
+/* Footer: the last band carries the deep colour to the bottom edge. */
 .site-footer {
-  border-top: 1px solid var(--line);
-  background: var(--sunken);
-  color: var(--muted);
-  font-size: 14px;
+  background: var(--deep);
+  color: #b4c09a;
+  font-size: 15px;
 }
 .site-footer .inner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 24px 48px;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 32px 64px;
   max-width: var(--wrap);
   margin: 0 auto;
-  padding: 40px 24px;
+  padding: 56px 32px;
+}
+.site-footer img {
+  display: block;
+  height: 26px;
+  width: auto;
+  margin-bottom: 20px;
 }
 .site-footer p {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
 }
 .site-footer ul {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 20px;
+  gap: 4px 28px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .site-footer a {
-  display: inline-block;
-  padding: 4px 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: #eef3dc;
 }
-.site-footer strong {
-  color: var(--ink);
+.site-footer a:hover {
+  color: var(--lime);
+}
+@media (max-width: 720px) {
+  .site-footer .inner {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 40px 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

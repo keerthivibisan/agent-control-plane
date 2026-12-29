@@ -2,7 +2,7 @@
    (the shared file of the landing page). This file only styles the guide's own layout. */
 
 body {
-  font-size: 16px;
+  font-size: 18px;
 }
 .sr-only {
   position: absolute;
@@ -46,15 +46,12 @@ body {
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font: 600 11px/1.5 var(--mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font: 600 13px/1.4 var(--display);
 }
 .nav-label {
   margin: 32px 0 10px;
   color: var(--muted);
-  font: 600 11px var(--mono);
-  letter-spacing: 0.1em;
+  font: 600 13px/1.4 var(--display);
 }
 .chapters a {
   display: flex;
@@ -63,14 +60,14 @@ body {
   min-height: 40px;
   margin: 2px 0;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 2px;
   color: var(--ink);
   font-size: 14px;
   text-decoration: none;
 }
 .chapters a span {
   color: var(--muted);
-  font: 12px var(--mono);
+  font: 500 13px var(--display);
 }
 .chapters a:hover {
   background: var(--surface);
@@ -86,11 +83,11 @@ body {
   margin-top: auto;
   padding-top: 24px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .sidebar-foot p {
   margin: 6px 0 0;
-  font: 12px/1.7 var(--mono);
+  font: 13px/1.7 var(--display);
 }
 .status-dot {
   display: inline-block;
@@ -129,7 +126,7 @@ body {
   min-height: 40px;
   padding: 6px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 2px;
   background: var(--surface);
   font-size: 13px;
 }
@@ -158,29 +155,37 @@ main:focus {
 .eyebrow {
   margin: 0;
   color: var(--muted);
-  font: 600 12px/1.8 var(--mono);
-  letter-spacing: 0.1em;
+  font: 600 14px/1.8 var(--display);
+}
+h1,
+h2,
+h3 {
+  font-family: var(--display);
+  text-wrap: balance;
 }
 h1 {
   margin: 16px 0 24px;
   font-size: clamp(34px, 4vw, 52px);
-  line-height: 1.1;
+  font-weight: 800;
+  font-stretch: 106%;
+  line-height: 1.05;
   letter-spacing: -0.03em;
 }
 h1 em {
   font-style: normal;
-  background: linear-gradient(transparent 62%, var(--accent) 62% 92%, transparent 92%);
 }
 h2 {
   margin: 40px 0 16px;
-  font-size: 26px;
-  line-height: 1.3;
+  font-size: 28px;
+  font-weight: 760;
+  line-height: 1.15;
   letter-spacing: -0.02em;
 }
 h3 {
   margin: 24px 0 12px;
-  font-size: 18px;
-  line-height: 1.4;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 p {
   margin: 12px 0 20px;
@@ -207,7 +212,7 @@ p {
 .hero-panel {
   padding: 28px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
   background: var(--surface);
 }
 .hero-panel ol {
@@ -230,7 +235,7 @@ p {
   gap: 12px;
   min-height: 44px;
   padding: 10px 20px;
-  border-radius: 8px;
+  border-radius: 2px;
   background: var(--btn-bg);
   color: var(--btn-ink);
   font-weight: 600;
@@ -244,8 +249,7 @@ p {
   display: inline-block;
   padding: 3px 8px;
   border-radius: 4px;
-  font: 600 11px/1.5 var(--mono);
-  letter-spacing: 0.04em;
+  font: 600 13px/1.5 var(--display);
 }
 .implemented {
   color: var(--ok-ink);
@@ -266,8 +270,7 @@ p {
 .callout {
   margin: 28px 0;
   padding: 18px 24px;
-  border-left: 4px solid var(--accent);
-  border-radius: 0 10px 10px 0;
+  border: 2px solid var(--ink);
   background: var(--sunken);
   font-size: 15px;
 }
@@ -289,7 +292,7 @@ p {
 }
 .section-heading > span {
   color: var(--muted);
-  font: 11px var(--mono);
+  font: 13px var(--display);
   text-align: right;
 }
 .cards {
@@ -307,7 +310,7 @@ p {
   min-width: 0;
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
   background: var(--surface);
 }
 .cards h3 {
@@ -324,7 +327,7 @@ p {
   margin: 22px 0;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
   background: var(--surface);
 }
 table {
@@ -344,8 +347,7 @@ caption {
 th {
   padding: 14px 18px;
   background: var(--sunken);
-  font: 600 11px/1.6 var(--mono);
-  letter-spacing: 0.06em;
+  font: 600 13px/1.6 var(--display);
   text-align: left;
 }
 td {
@@ -354,14 +356,14 @@ td {
   vertical-align: top;
 }
 code {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .diagram {
   margin: 28px 0;
   padding: 12px;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
   /* The diagram image draws its own light background. */
   background: #f7f7f2;
 }
@@ -389,7 +391,7 @@ figcaption {
   min-height: 44px;
   padding: 10px 15px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 2px;
   background: var(--surface);
   font-size: 14px;
 }
@@ -404,7 +406,7 @@ figcaption {
 .detail-panel {
   padding: 22px 28px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
   background: var(--surface);
 }
 .detail-panel h3 {
@@ -424,13 +426,13 @@ figcaption {
   padding: 20px;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 2px;
 }
 .flow div {
   flex: 1 0 150px;
   padding: 15px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 2px;
   background: var(--surface);
   font-size: 14px;
   text-align: center;
@@ -443,7 +445,7 @@ figcaption {
   margin: 11px 0;
   padding: 14px 20px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 2px;
   background: var(--surface);
   font-size: 15px;
 }
@@ -464,7 +466,7 @@ figcaption {
 blockquote {
   margin: 20px 0;
   padding: 8px 24px;
-  border-left: 4px solid var(--accent);
+  border: 2px solid var(--ink);
   background: var(--sunken);
 }
 .guide-foot {
@@ -474,8 +476,7 @@ blockquote {
   padding: 24px 46px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font: 12px/1.7 var(--mono);
-  letter-spacing: 0.04em;
+  font: 13px/1.7 var(--display);
 }
 
 @media (max-width: 1150px) {
@@ -524,7 +525,7 @@ blockquote {
     padding: 8px 16px;
   }
   .topbar p {
-    font-size: 12px;
+    font-size: 13px;
   }
   .topbar p span {
     margin: 0 4px;
@@ -648,12 +649,5 @@ blockquote {
   }
   .guide-foot {
     font-size: 7pt;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  h1 em {
-    background: none;
-    color: var(--accent);
   }
 }
