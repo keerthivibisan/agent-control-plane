@@ -259,6 +259,29 @@ export const FailedTestSchema = z.object({
 });
 export type FailedTest = z.infer<typeof FailedTestSchema>;
 
+/**
+ * `reroute_fix`'s fields and its one rule, shared with the standing lead's run-scoped copy
+ * (`standing-lead-tools.ts`): a refined object cannot be extended, so both build from these.
+ */
+export const REROUTE_FIX_SHAPE = {
+  fixId: z.string().trim().min(1).max(100).optional(),
+  changeId: z.string().trim().min(1).max(100).optional(),
+  to: z.string().trim().min(1).max(120),
+  note: z.string().trim().min(1).max(2000).optional(),
+};
+export function refineRerouteFix(
+  v: { fixId?: string | undefined; changeId?: string | undefined },
+  issue: z.RefinementCtx,
+): void {
+  if ((v.fixId === undefined) === (v.changeId === undefined)) {
+    issue.addIssue({
+      code: 'custom',
+      path: ['fixId'],
+      message: 'give either fixId or changeId',
+    });
+  }
+}
+
 /** Inputs of the lead agent's tools (ADR-0012). The engine validates every call (ADR-0013). */
 export const LeadToolInputs = {
   start_agent: z.object({
@@ -426,22 +449,7 @@ export const LeadToolInputs = {
    * it over) or `author` (whoever wrote the failing code). The running fix turn is stopped first.
    * `note` is the lead's own words for the new fixer. Refused for a fix that is not running.
    */
-  reroute_fix: z
-    .object({
-      fixId: z.string().trim().min(1).max(100).optional(),
-      changeId: z.string().trim().min(1).max(100).optional(),
-      to: z.string().trim().min(1).max(120),
-      note: z.string().trim().min(1).max(2000).optional(),
-    })
-    .superRefine((v, issue) => {
-      if ((v.fixId === undefined) === (v.changeId === undefined)) {
-        issue.addIssue({
-          code: 'custom',
-          path: ['fixId'],
-          message: 'give either fixId or changeId',
-        });
-      }
-    }),
+  reroute_fix: z.object(REROUTE_FIX_SHAPE).superRefine(refineRerouteFix),
   /**
    * ADR-0038 §5 (FR-5): the run's workflow in words (every agent and every arrow as a sentence),
    * read-only; the same text as the lead's "Your workflow" brief section.

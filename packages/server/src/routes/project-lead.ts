@@ -33,6 +33,9 @@ export function createProjectLeadRouter(store: ProjectLeadStore, csrfToken: stri
   router.post('/projects/:id/lead/continue', csrf, async (req, res) => {
     res.json(out(ProjectLeadDtoSchema, await store.continueLead(param(req.params['id']))));
   });
+  router.post('/projects/:id/lead/template', csrf, async (req, res) => {
+    res.json(out(ProjectLeadDtoSchema, await store.useLeadTemplate(param(req.params['id']))));
+  });
   router.put('/projects/:id/lead/notes/:noteId', csrf, json, async (req, res) => {
     const body = PutProjectLeadNoteRequestSchema.parse(req.body);
     res.json(

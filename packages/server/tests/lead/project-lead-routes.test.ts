@@ -54,6 +54,7 @@ function setup(
     dispatch?: boolean;
     usageOf?: ProjectLeadStoreDeps['usageOf'];
     workingTicketOf?: ProjectLeadStoreDeps['workingTicketOf'];
+    openRun?: boolean;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-lead-test-'));
@@ -72,7 +73,11 @@ function setup(
       workspace: join(dir, 'projects', project.id),
     });
   }
-  const state = { graph: options.graph ?? workflowTemplateV3('todays-setup', { planner: true }) };
+  const state = {
+    graph: options.graph ?? workflowTemplateV3('todays-setup', { planner: true }),
+    openRun: options.openRun ?? false,
+  };
+  const applied: WorkflowGraphV3[] = [];
   const logged: { message: string; fields: LogFields | undefined }[] = [];
   const logger: Logger = { log: (_level, message, fields) => logged.push({ message, fields }) };
   const switched = { count: 0 };
@@ -85,6 +90,12 @@ function setup(
     onSwitch: () => switched.count++,
     ...(options.dispatch !== undefined && { dispatch: () => options.dispatch === true }),
     onRecorded: () => recorded.count++,
+    applyGraph: (_projectId, graph) => {
+      applied.push(graph);
+      state.graph = graph;
+      return Promise.resolve();
+    },
+    hasOpenRun: () => state.openRun,
     ...(options.usageOf !== undefined && { usageOf: options.usageOf }),
     ...(options.workingTicketOf !== undefined && { workingTicketOf: options.workingTicketOf }),
     logger,
@@ -95,7 +106,18 @@ function setup(
   app.use('/api', notFoundHandler);
   app.use(errorHandler(silentLogger));
   const url = `/api/projects/${project.id}/lead`;
-  return { db, repos, ws, lead, project, state, logged, switched, recorded, app, url };
+  return { db, repos, ws, lead, project, state, applied, logged, switched, recorded, app, url };
+}
+
+/** A workflow the lead cannot serve: the lead block is gone (ADR-0046 step B keeps only these). */
+function withoutLead(): WorkflowGraphV3 {
+  const base = workflowTemplateV3('todays-setup', { planner: true });
+  const gone = new Set(base.nodes.filter((n) => n.type === 'lead').map((n) => n.id));
+  return {
+    ...base,
+    nodes: base.nodes.filter((n) => !gone.has(n.id)),
+    edges: base.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to)),
+  };
 }
 
 function expectError(res: { status: number; body: unknown }, status: number, code: string) {
@@ -144,10 +166,18 @@ describe('GET /projects/:id/lead', () => {
   });
 
   it('reports why the workflow is not supported, and whether the project has a VM', async () => {
-    const s = setup({ vm: false, graph: workflowTemplateV3('todays-setup', { planner: false }) });
+    const s = setup({ vm: false, graph: withoutLead() });
     const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
     expect(body.hasVm).toBe(false);
-    expect(body.flowIssues).toEqual(['The workflow has no planner; the standing lead needs one.']);
+    expect(body.flowIssues).toContain(
+      'The workflow has no lead block; the standing lead needs one.',
+    );
+  });
+
+  it('supports a workflow with no separate planner (ADR-0046 step B)', async () => {
+    const s = setup({ graph: workflowTemplateV3('todays-setup', { planner: false }) });
+    const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
+    expect(body.flowIssues).toEqual([]);
   });
 
   it('shows the notes, open questions, queue counts and the latest turn', async () => {
@@ -220,12 +250,12 @@ describe('PUT /projects/:id/lead/settings', () => {
   });
 
   it('refuses a workflow the lead does not support, and names the first reason', async () => {
-    const s = setup({ graph: workflowTemplateV3('todays-setup', { planner: false }) });
+    const s = setup({ graph: withoutLead() });
     const error = expectError(await put(s, { enabled: true }), 409, 'lead_workflow_unsupported');
-    expect(error.message).toBe(
-      "This project's workflow is not the simple flow the project lead supports yet. " +
-        'The workflow has no planner; the standing lead needs one.',
+    expect(error.message).toMatch(
+      /^This project's workflow is one the project lead cannot serve\. \S/,
     );
+    expect(error.message).toContain('has no single role from its arrows');
     expect(rows(s.db, 'project_leads')).toBe(0);
   });
 
@@ -726,6 +756,48 @@ describe('the owner view (ADR-0044 step 6)', () => {
     const s = working({ workingTicketOf: () => 'ticket-1' });
     const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
     expect(body.queue).toMatchObject({ admittedTicketId: 'ticket-1', queuedTickets: 0 });
+  });
+
+  describe('POST /projects/:id/lead/template', () => {
+    const post = (s: { app: express.Express; url: string }, token: string | null = TOKEN) => {
+      const req = request(s.app).post(`${s.url}/template`);
+      return token === null ? req : req.set(CSRF_HEADER, token);
+    };
+
+    it('replaces a workflow the lead cannot serve with the supported template', async () => {
+      const s = setup({ graph: withoutLead() });
+      const res = await post(s);
+      expect(res.status).toBe(200);
+      expect(s.applied).toEqual([workflowTemplateV3('todays-setup', { planner: true })]);
+      expect(ProjectLeadDtoSchema.parse(res.body).flowIssues).toEqual([]);
+    });
+
+    it('needs the CSRF token and changes nothing without it', async () => {
+      const s = setup({ graph: withoutLead() });
+      expectError(await post(s, null), 403, 'csrf_missing');
+      expect(s.applied).toEqual([]);
+    });
+
+    it('is refused while a run of the project is open', async () => {
+      const s = setup({ graph: withoutLead(), openRun: true });
+      expectError(await post(s), 409, 'project_busy');
+      expect(s.applied).toEqual([]);
+    });
+
+    it('is refused when the workflow already works, so a good workflow is never replaced', async () => {
+      const s = setup();
+      expectError(await post(s), 409, 'lead_workflow_supported');
+      expect(s.applied).toEqual([]);
+    });
+
+    it('is a 404 for an unknown project', async () => {
+      const s = setup();
+      expectError(
+        await request(s.app).post('/api/projects/nope/lead/template').set(CSRF_HEADER, TOKEN),
+        404,
+        'not_found',
+      );
+    });
   });
 
   describe('POST /projects/:id/lead/continue', () => {

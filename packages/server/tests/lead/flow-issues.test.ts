@@ -53,9 +53,27 @@ describe('the lead’s flow-issues reader', () => {
     expect(readerOf(v3(true)).issues('p1')).toEqual([]);
   });
 
-  it('names what is wrong with one it does not support', () => {
-    expect(readerOf(v3(false)).issues('p1')).toEqual([
-      'The workflow has no planner; the standing lead needs one.',
+  it('is empty for a workflow with no planner too (the lead plans), ADR-0046 §12', () => {
+    expect(readerOf(v3(false)).issues('p1')).toEqual([]);
+  });
+
+  it('names what is wrong with one it cannot serve: a block with no single role', () => {
+    const stored = v3(true);
+    const broken = {
+      ...stored,
+      graph: {
+        ...stored.graph,
+        graph: {
+          ...stored.graph.graph,
+          nodes: [
+            ...stored.graph.graph.nodes,
+            { type: 'agent', id: 'idle', label: 'Idle one', model: null },
+          ],
+        },
+      },
+    };
+    expect(readerOf(broken).issues('p1')).toEqual([
+      '"Idle one" has no single role from its arrows.',
     ]);
   });
 

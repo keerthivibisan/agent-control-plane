@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { workflowTemplateV3 } from '@acp/core';
 import { ErrorDtoSchema, TicketDetailDtoSchema } from '@acp/core/api';
 import { setupBoard } from './helpers.js';
@@ -201,18 +201,19 @@ describe('one ticket per project for the standing lead', () => {
     expect((await s.post(`/api/tickets/${second.id}/start`)).status).toBe(200);
   });
 
-  it('gives a run its own lead when the workflow is one the standing lead cannot run', async () => {
+  it('still serves a run when the owner edits the workflow after switching the lead on (ADR-0046 step B)', async () => {
     const s = await setupBoard({ standingLead: true });
     await leadOn(s);
-    // The owner edits the workflow after switching the lead on: the planner goes.
+    // The planner goes: that used to send the run to a lead of its own; the standing lead now
+    // writes the plan itself. The flow-issue fallback is covered in tests/lead/flow-issues.test.ts.
     await supportedWorkflow(s, false);
     const first = await ready(s, 'Dark mode');
 
     const started = await s.post(`/api/tickets/${first.id}/start`);
     expect(started.status).toBe(200);
     const run = TicketDetailDtoSchema.parse(started.body).currentRun;
-    expect(leadModeOf(s, run?.id)).not.toBe('standing');
-    expect(s.board.standingTicketOf(s.project.id)).toBeNull();
+    expect(leadModeOf(s, run?.id)).toBe('standing');
+    expect(s.board.standingTicketOf(s.project.id)).toBe(first.id);
   });
 
   // Review fix (P3): a cancelled ticket's run is still open until the stop is confirmed.
@@ -227,7 +228,15 @@ describe('one ticket per project for the standing lead', () => {
     expect((await s.post(`/api/tickets/${first.id}/move`, { status: 'CANCELLED' })).status).toBe(
       200,
     );
-    // The fake agents stop at once. Put the run back in the state a real stop passes through, with
+    // The fake agents stop at once, but the stop settles asynchronously: wait for it, so it cannot
+    // overwrite the state set below on a slow machine.
+    await vi.waitFor(() => {
+      const row = s.db.connection
+        .prepare('SELECT status FROM orchestration_runs WHERE id = ?')
+        .get(runId) as { status: string } | undefined;
+      expect(row?.status).toBe('CANCELLED');
+    });
+    // Put the run back in the state a real stop passes through, with
     // its ticket already cancelled and the agents' exit not yet confirmed.
     s.db.connection
       .prepare("UPDATE orchestration_runs SET status = 'CANCELLING' WHERE id = ?")
