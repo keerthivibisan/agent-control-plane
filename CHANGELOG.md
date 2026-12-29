@@ -7,114 +7,162 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+The project lead now works, any workflow it can read can use it, and each project has a library
+of named workflows (playbooks) with a setting for how much the lead may decide. New projects go
+through a setup wizard. A database made by 0.5.0 gets migrations 0024 to 0028, with one automatic
+backup before the first. Read **Upgrading to 0.6.0** in [START.md](START.md) first. Tested with fake
+agents only: the lead has had one real run in a project VM (see
+[docs/research/real-lead-run-2026-12.md](docs/research/real-lead-run-2026-12.md)), and the playbook
+and autonomy features have had none.
+
 ### Added
 
-- **Lead autonomy, required blocks and the playbook hold** (ADR-0046 step D). New per-project
-  setting **Lead autonomy** in Settings (shown on the Lead page): _Follow the playbook_ (strict, the
-  default for every project), _Choose, skip and repeat_ (guided) and _Also build the team_ (open).
-  A block can be marked **required** or **optional** in the block panel (a change reviewer is
-  required unless you switch it off). In a guided or open project the project lead may choose among
-  the playbooks you marked as allowed (only one that keeps your required blocks, Checks, Author
-  block, gates and approval modes), skip an optional block that has not started, and send a loop
-  round once more; in open it may add up to four helper, tester or final-review blocks from your
-  other playbooks. A standing run waits up to 10 minutes for the lead's choice and the run page
-  offers **Start with** to end the wait; while it lasts no plan is made or approved and no skip is
-  taken (skip after the choice). If the app restarts during the wait, the run keeps waiting and
-  **Continue** starts it with its own playbook. The floor also keeps a plan gate that asks you, and
-  where a failed check goes. The run page and the plan approval show the playbook, who
-  chose it and every decision and skipped block. Tools `choose_playbook`, `skip_block` and
-  `repeat_loop` on Claude and Codex. Migration 0027 is additive (`project_setup.lead_autonomy`,
-  `orchestration_runs.lead_autonomy` and `run_decisions`). New projects stay strict until the
-  setup wizard (step E); tested with fake agents only.
-- **Let the lead decide a ticket's type** (ADR-0046 step F). In a guided or open project whose lead
-  is on, New ticket offers **Let the lead decide**. The ticket is stored as a Feature and, while the
-  run waits for the lead's choice, the project lead may propose its type with `classify_ticket`
-  (before it chooses the playbook; once; only for a type you left open). The ticket page shows
-  **Type proposed by the lead** with its reason and **Keep** or **Change**. The run's own playbook
-  does not change: it was fixed at Start, and your later change applies to the next run. A ticket
-  whose type you did not set (left open, or only proposed) starts with the default playbook and
-  every block, until you keep or change the type. A type you left open shows **Type left open** on
-  the ticket page; **Change** sets it as yours, also to the same type. A type you
-  set yourself is never changed by the lead. Migration 0028 is additive (`tickets.type_source`,
-  `tickets.type_reason`; every ticket that exists stays yours). Claude and Codex; tested with fake
-  agents only.
-- **The project setup wizard** (ADR-0046 step E). New projects go through eight steps: Folder,
-  Where it runs, Checks, Team, Approvals, Files, Workflows and Lead. Every step after the folder
-  can be skipped, and a skipped step changes nothing, so today's defaults stay. Team adds the
-  default provider and a provider, model and effort per role. Workflows makes a workflow per
-  ticket type: Features follow the behaviour-driven flow, Bugs a new **Bug fix** template (planner,
-  helper, change reviewer, tester, and a When arrow from a test failure back to the helper) and
-  Chores the lead alone. The change reviewer is marked required. Lead switches the lead on or off
-  with the existing rules; its autonomy and required-block choices say "Coming with the lead
-  modes" until those exist; a project the wizard makes gets `guided` with the change reviewer
-  required when it is made. The workflows follow only what was saved with Next (the approval mode
-  and the team), never a choice that was skipped, and a planned name that is taken gets a free one
-  ("Bug flow 2"). Re-open the wizard any time from **Settings → Setup guide**. No new server routes
-  or migrations; the wizard's progress is not stored.
+- **The project lead** (ADR-0044). One long-lived lead per project works the project's tickets and
+  keeps a few short notes between them. It is off until the owner switches it on, and only a project
+  with a VM can have one.
+  - **Lead page.** Every project has a **Lead** page. Switch the lead on (the page says why when it
+    cannot be switched on), answer its questions, read, edit and delete its notes, see its turns
+    with their state and the tokens each turn's own session used ("Not available" is never shown
+    as 0), and **Continue** it after a restart (`POST /api/projects/:id/lead/continue`). The lead's
+    view gains `needsContinue`, `turns` and a `dispatch` that can be `enabled`.
+  - **One ticket at a time.** With the lead on, a second ticket cannot start while another ticket's
+    run follows the lead: **Start is refused** with the working ticket's key (not queued).
+    Switching the lead off lifts the limit. A cancelled ticket's run still counts as the lead's
+    open run until its stop is confirmed, and two Starts that overlap cannot both take the lead.
+  - **Engine.** A run made for a project whose lead is on follows the standing lead (it has no lead
+    session of its own). Its milestones become lead events (ids and keys, never text). A wake loop
+    starts a fresh, read-only lead session in the project's VM through the reserved slot. A restart
+    interrupts running turns, and the lead waits for Continue. A turn that is interrupted three
+    times blocks its events until Continue.
+  - **Tools.** A lead turn gets the lead's ticket tools with a required `runId` (a call without it,
+    naming another run, or from an old turn is refused before any handler; the usual role, budget,
+    approval and review checks still apply), `ask_owner` (a durable question for the owner, at most
+    20 open) and `yield_lead` (one transaction: note changes, handled events, release of the rest;
+    the turn ends `yielded`). The owner's answer is
+    `POST /api/projects/:id/lead/questions/:questionId/answer`, which records an `owner_reply`
+    event and wakes the lead.
+  - **Serving rule.** The lead serves a run only while the project still has its VM and a workflow
+    the lead supports. If the VM is removed or the workflow is edited after the switch, the page
+    says "on, but not working" with the reason, and tickets started then get a lead of their own.
+  - Adds database migrations 0024 (`orchestration_runs.lead_mode`) and 0025 (a turn's provider
+    session id). **Migration 0025 switches every project lead off, once:** a lead switched on
+    earlier through the API does not go live on upgrade, and the owner switches it on again on the
+    Lead page. Its notes, questions, events and turns are kept.
+- **The project lead serves any workflow it can read** (ADR-0046 step B). The lead no longer needs
+  the simple flow: researchers before the plan, a separate planner, several helper blocks, an
+  Author block, testers, final reviewers and When arrows all work with a lead turn. It is refused
+  only for a workflow with no lead block (or two), or an Agent block with no single role. A lead
+  turn also gets `submit_plan` (when the run has no separate planner) and `reroute_fix`, on Claude
+  and on Codex. The engine's messages to a run's lead (start brief, research findings, plan
+  decisions, failures sent to the lead, fixes, a helper's question, the owner's chat text) reach
+  the next lead turn in its brief. They are kept in memory only and lost on a restart. The brief
+  also shows the run's workflow. A decided plan and a helper's question now wake the lead. New on
+  the Lead page: **Use a lead-ready template**, which asks first and replaces the whole workflow
+  (`POST /api/projects/:id/lead/template`; refused while a run is open).
 - **Playbooks: a library of named workflows per project** (ADR-0046 step C). The Workflow page lists
-  the project's playbooks: create one from a template, rename it, map ticket types to it, make it
-  the default, edit it in today's editor or remove it. A run uses the playbook the owner picks at
+  the project's playbooks. Create one from a template, rename it, map ticket types to it, make it
+  the default, edit it in today's editor, or remove it. A run uses the playbook the owner picks at
   Start, else the one mapped to its ticket type, else the default, and keeps its graph and the
-  playbook's name. A project that has never saved a workflow behaves exactly as in 0.5.0 until its
-  first save. Migration 0026 is additive; `project_workflow` is no longer written.
-- **The project lead serves any workflow it can read** (ADR-0046 step B, ADR-0044 step note). The
-  lead no longer needs the "simple flow": researchers before the plan, a separate planner, several
-  helper blocks, an Author block, testers, final reviewers and When arrows all work with a lead
-  turn. It is refused only for a workflow with no lead block (or two), or an Agent block with no
-  single role. A lead turn also gets `submit_plan` (when the run has no separate planner) and
-  `reroute_fix`, on Claude and on Codex. The engine's messages to a run's lead (start brief,
-  research findings, plan decisions, failures sent to the lead, fixes, a helper's question, the
-  owner's chat text) now reach the next lead turn in its brief, kept in memory only and lost on a
-  restart; the turn's brief also shows the run's workflow. A decided plan and a helper's question
-  now wake the lead. New on the Lead page: **Use a lead-ready template**, which asks first and
-  replaces the whole workflow (`POST /api/projects/:id/lead/template`; refused while a run is
-  open). Tested with fake agents only.
-- **The project lead: the owner's page and opt-in** (ADR-0044 §8 step 6, planned for 0.6.0). A new
-  **Lead** page on every project: switch the lead on (only for a project with a VM and a supported
-  workflow; the page says why when it cannot), answer the questions the lead asks, read, edit and
-  delete its notes, see its turns with their state and the tokens each turn's own session used
-  ("Not available" is never shown as 0), and **Continue** it after a restart. The dispatch flag is
-  now on for a live server, and does nothing for a project until its owner switches the lead on;
-  host projects and projects not opted in behave as before. With the lead on, a second ticket
-  cannot start while another ticket's run follows the lead: **Start is refused** with the working
-  ticket's key (not queued), and switching the lead off lifts the limit. New:
-  `POST /api/projects/:id/lead/continue`; the lead's view gains `needsContinue`, `turns` and a
-  `dispatch` that can be `enabled`. Adds database migration 0025 (a turn's provider session id);
-  back up first. **Migration 0025 also switches every project lead off, once:** a lead switched on
-  earlier through the API does not go live on upgrade, and the owner switches it on again on the
-  Lead page (its notes, questions, events and turns are kept). The lead serves a run only while
-  the project still has its VM and a workflow the lead supports; if the VM is removed or the
-  workflow is edited after the switch, the page says "on, but not working" with the reason, and
-  tickets started then get a lead of their own. A cancelled ticket's run still counts as the
-  lead's open run until its stop is confirmed, and two Starts that overlap cannot both take the
-  lead. Tested with fake agents only: no real run with a real lead yet.
-- **The standing lead's tool bridge, switched off** (ADR-0044 §8 step 5). Behind the same
-  server-internal flag, a standing lead's turn gets its own tools: the lead's ticket tools with a
-  required `runId` (a call without it, naming another run or from an old turn is refused before
-  any handler, and today's role, budget, approval and review checks still apply), `ask_owner` (a
-  durable question for the owner, at most 20 open) and `yield_lead` (one transaction: note changes,
-  handled events, release of the rest; the turn ends `yielded`). The owner's answer is a new
-  route, `POST /api/projects/:id/lead/questions/:questionId/answer`, which records an `owner_reply`
-  event and wakes the lead. Nothing an owner does starts a turn yet.
-- **The standing lead's engine side, switched off** (ADR-0044 §8 step 4). Behind a server-internal
-  flag that no owner action can set, a ticket run made for a project whose lead is on follows the
-  standing lead (no lead session of its own), its milestones become lead events (ids and keys,
-  never text), and a wake loop starts a fresh, read-only lead session in the project's VM through
-  the reserved slot. Until the lead can yield (step 5), every turn ends as an interrupt, and the
-  third try blocks the events. A restart interrupts running turns and the lead waits for Continue.
-  Nothing an owner does starts a turn yet. Adds database migration 0024
-  (`orchestration_runs.lead_mode`); back up first.
+  playbook's name. A project that has never saved a workflow behaves as in 0.5.0 until its first
+  save. The Workflow page's two older routes now read and write the default playbook, and
+  `project_workflow` is no longer written. Adds database migration 0026 (additive).
+- **Lead autonomy, required blocks and the playbook hold** (ADR-0046 step D). A new per-project
+  setting, **Lead autonomy** (in Settings, shown on the Lead page), has three levels: _Follow the
+  playbook_ (strict, the level of every existing project), _Choose, skip and repeat_ (guided) and
+  _Also build the team_ (open). A block can be marked **required** or **optional** in the block
+  panel; a change reviewer is required unless you switch it off.
+  - In a guided or open project the lead may choose among the playbooks you marked as allowed (only
+    one that keeps your required blocks, Checks, Author block, gates and approval modes), skip an
+    optional block that has not started, and send a loop round once more. In open it may also add up
+    to four helper, tester or final-review blocks from your other playbooks.
+  - A standing run waits up to 10 minutes for the lead's choice. The run page offers **Start with**
+    to end the wait. During the wait no plan is made or approved and no skip is taken. If the app
+    restarts during the wait, the run keeps waiting, and **Continue** starts it with its own
+    playbook. The floor also keeps a plan gate that asks you, and where a failed check goes.
+  - The run page and the plan approval show the playbook, who chose it, and every decision and
+    skipped block. New tools: `choose_playbook`, `skip_block` and `repeat_loop`, on Claude and on
+    Codex.
+  - Adds database migration 0027 (additive: `project_setup.lead_autonomy`,
+    `orchestration_runs.lead_autonomy` and `run_decisions`).
+- **Let the lead decide a ticket's type** (ADR-0046 step F). In a guided or open project whose lead is
+  on, New ticket offers **Let the lead decide**. The ticket is stored as a Feature. While the run
+  waits for the lead's choice, the lead may propose its type with `classify_ticket` (before it
+  chooses the playbook, once, and only for a type you left open). The ticket page shows **Type
+  proposed by the lead** with its reason and **Keep** or **Change**. A type you left open shows
+  **Type left open**; **Change** sets it as yours, also to the same type. A type you set yourself is
+  never changed by the lead. The run's own playbook does not change, because it was fixed at Start;
+  your later change applies to the next run. A ticket whose type is not yours yet (left open, or
+  only proposed) starts with the default playbook and every block until you keep or change the
+  type. Claude and Codex. Adds database migration 0028 (additive: `tickets.type_source`,
+  `tickets.type_reason`; every ticket that exists stays yours).
+- **The project setup wizard** (ADR-0046 step E). New projects go through eight steps: Folder, Where
+  it runs, Checks, Team, Approvals, Files, Workflows and Lead. Every step after the folder can be
+  skipped, and a skipped step changes nothing. Team sets the default provider and a provider, model
+  and effort per role. Workflows makes a workflow per ticket type: Features follow the
+  behaviour-driven flow, Bugs use a new **Bug fix** template (planner, helper, change reviewer,
+  tester, and a When arrow from a test failure back to the helper) and Chores use the lead alone.
+  The change reviewer is marked required in the workflows it makes. Lead switches the lead on or off
+  under the existing rules. The workflows follow only what was saved with Next, never a skipped choice, and a
+  planned name that is taken gets a free one ("Bug flow 2"). Re-open the wizard any time from
+  **Settings → Setup guide**. The wizard adds no routes or migrations, and its progress is not
+  stored. Its Lead step is not wired to the autonomy setting yet (it says "Coming with the lead
+  modes"), so a project the wizard makes stays on _Follow the playbook_ until you set **Lead
+  autonomy** in Settings.
+
+### Changed
+
+- **The lead is live for a server that runs for real.** The internal dispatch flag is now on. It
+  does nothing for a project until its owner switches the lead on, so host projects and projects
+  that have not opted in behave as in 0.5.0.
+- **The Workflow page edits playbooks.** The older workflow routes (`/workflow` and
+  `/workflow-graph`) now read and write the project's default playbook. A project that has never
+  saved a workflow still gets the workflow computed from its approval mode, as in 0.5.0.
+- **A run on a lead of its own is unchanged** when the project's autonomy is _Follow the playbook_
+  (the default for every project that exists).
 
 ### Fixed
 
 - **Standing lead, found in the first real run** (ADR-0044). Switching the lead off now stops every
   turn that is running for the project at once (reason `lead-off`), so its session ends and the
-  project's VM is no longer in use; before, the turn ran to its five-minute limit and removing the
-  VM was refused meanwhile. `yield_lead` stays refused once the lead is off. A turn's brief now
-  names the run's ticket (key, title and description, quoted as owner text and cut to 2,000
-  characters), so the lead no longer asks the owner what the ticket is. The run page no longer shows
-  the run's lead as starting forever: it says the lead is served by the project lead. A run that
-  the owner stopped records its end for the lead, but does not wake a turn by itself.
+  project's VM is free. Before, the turn ran to its five-minute limit and removing the VM was
+  refused meanwhile. `yield_lead` stays refused once the lead is off. A turn's brief now names the
+  run's ticket (key, title and description, quoted as owner text and cut to 2,000 characters), so
+  the lead no longer asks the owner what the ticket is. The run page no longer shows the run's lead
+  as starting forever: it says the lead is served by the project lead. A run that the owner stopped
+  records its end for the lead, but does not wake a turn by itself.
+
+### Known limitations
+
+- **The lead and the playbook features have been tested with fake agents.** The lead had one real
+  run (a project VM, 2026-12), before playbooks, lead autonomy, ticket-type proposals and the
+  wizard existed. None of those has had a real run with a real lead.
+- **The dependency cache for setup steps has still not been run against a real Docker daemon.**
+  Its tests use a fake `docker`. The opt-in real-Docker test (`ACP_DOCKER_TESTS=1`) could not run
+  because Docker Desktop did not start on the release machine.
+- **The ticket page's "Type proposed by the lead" box has no browser end-to-end test.** It is
+  tested as a component only, and no test starts a second run of a ticket after its type changed.
+- **The setup wizard's Lead step does not set lead autonomy.** It says "Coming with the lead
+  modes" and sends nothing, so a project made with the wizard stays strict until you set **Lead
+  autonomy** in Settings. The wizard's progress is not stored: closing it before the end loses the
+  steps not yet saved with Next.
+- **A lead needs a VM.** A project that runs on this computer cannot have one.
+- **The lead works one ticket at a time.** A second Start is refused while the first run follows
+  the lead.
+- **Messages from the engine to the lead are kept in memory** and are lost when the app restarts.
+- **Codex gaps from 0.5.0 remain:** no project skills on Codex, agent-file tool limits are refused,
+  and reads outside the project are not prompted.
+- **Network enforcement for project VMs still needs your global `sbx` deny-all.** Project VMs and
+  their network allowlist (ADR-0043) are still marked proposed.
+- **No downgrade in place.** 0.5.0 does not open a 0.6.0 database. See START.md.
+
+### Database
+
+- Migrations 0024 to 0028: the run's lead mode, a turn's provider session id (which also switches
+  every project lead off once), project playbooks with the playbook each run followed, lead
+  autonomy with run decisions, and who set a ticket's type. All are additive. The app writes one
+  backup before the first pending migration; see START.md to go back.
 
 ## [0.5.0] - 2026-12-28
 
@@ -835,7 +883,8 @@ an early version: features and data formats may change in any release before 1.0
   - Logs are redacted.
   - The app never reads Claude Code's session credential files, settings files or prompt history.
 
-[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.0...v0.3.1
