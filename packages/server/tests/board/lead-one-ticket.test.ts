@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { workflowTemplateV3 } from '@acp/core';
 import { ErrorDtoSchema, TicketDetailDtoSchema } from '@acp/core/api';
 import { setupBoard } from './helpers.js';
@@ -228,7 +228,15 @@ describe('one ticket per project for the standing lead', () => {
     expect((await s.post(`/api/tickets/${first.id}/move`, { status: 'CANCELLED' })).status).toBe(
       200,
     );
-    // The fake agents stop at once. Put the run back in the state a real stop passes through, with
+    // The fake agents stop at once, but the stop settles asynchronously: wait for it, so it cannot
+    // overwrite the state set below on a slow machine.
+    await vi.waitFor(() => {
+      const row = s.db.connection
+        .prepare('SELECT status FROM orchestration_runs WHERE id = ?')
+        .get(runId) as { status: string } | undefined;
+      expect(row?.status).toBe('CANCELLED');
+    });
+    // Put the run back in the state a real stop passes through, with
     // its ticket already cancelled and the agents' exit not yet confirmed.
     s.db.connection
       .prepare("UPDATE orchestration_runs SET status = 'CANCELLING' WHERE id = ?")

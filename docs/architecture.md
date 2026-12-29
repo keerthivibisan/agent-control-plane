@@ -307,10 +307,10 @@ flowchart LR
   ("Default workflow", at start-up and on first read); a version 1 or never-saved project keeps
   computing its graph at each Start from the project's approval mode until the owner first saves a
   playbook. `project_workflow` is never written again; `GET`/`PUT …/workflow-graph` read and write
-  the default playbook. The version 1 `PUT …/workflow` converts (with the project's mode now) and
-  saves as the default playbook, first save or not; the version 1 `GET` answers with the version 1
-  setup the default playbook was made from, and with 409 `workflow_is_graph` when it has none, as
-  over a graph in 0.5.0. A first `POST …/playbooks` makes the computed default and the new
+  the default playbook. Before the first playbook, the version 1 `GET …/workflow` computes as
+  before and the version 1 `PUT` converts (with the project's mode now) and saves as the first
+  playbook; once any playbook exists both answer 409 `workflow_is_graph`, as over a graph in 0.5.0
+  (ADR-0023 §9). A first `POST …/playbooks` makes the computed default and the new
   playbook in one transaction: a refusal leaves the project with no playbook.
 - **Lead autonomy, required blocks, the hold and decisions (ADR-0046 step D).** A project has a
   lead autonomy: `strict` (the default, and what every existing and every newly made project has

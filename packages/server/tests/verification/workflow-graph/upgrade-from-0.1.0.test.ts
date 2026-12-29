@@ -265,7 +265,7 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     TicketDetailDtoSchema.parse(d);
   });
 
-  it('after a graph is saved, the version 1 GET and PUT still work (ADR-0046 §11.3)', async () => {
+  it('after a graph is saved, the version 1 GET and PUT answer 409 and change nothing (ADR-0023 §9, ADR-0046 §11.3)', async () => {
     const project = fx.projects.find((p) => p.name === 'combo-0');
     if (project?.workflow === undefined) throw new Error('no combo-0');
     savedV2ProjectId = project.id;
@@ -277,10 +277,11 @@ describe('upgrade from v0.1.0 (RESUME.md Step 4b item 3)', { timeout: 120_000 },
     );
     // ADR-0037: a graph is saved as version 3.
     expect(saved.stored).toBe('v3');
+    // A playbook exists now: an older page can neither read a stale setup nor overwrite the graph.
     const v1Get = await b.get(`/api/projects/${project.id}/workflow`);
-    expect(v1Get.status).toBe(200);
+    expect(v1Get.status).toBe(409);
     const v1Put = await b.put(`/api/projects/${project.id}/workflow`, project.workflow);
-    expect(v1Put.status).toBe(200);
+    expect(v1Put.status).toBe(409);
     const again = WorkflowGraphDtoSchema.parse(
       ok(await b.get(`/api/projects/${project.id}/workflow-graph`)),
     );

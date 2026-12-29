@@ -283,7 +283,13 @@ test('run options read the defaults of a graph saved in the editor', async ({ pa
     .click();
   await addLink(page, 'helpers', 'rework');
   await expect(panel(page).getByTestId('edge-panel')).toHaveAttribute('data-type', 'rework');
-  await panel(page).getByRole('radio', { name: '4 rework rounds' }).check({ force: true });
+  // Click the visible "4" the owner clicks (the radio itself is screen-reader only, so a forced
+  // click on it can land beside its label and change nothing).
+  await panel(page)
+    .locator('label')
+    .filter({ has: page.getByRole('radio', { name: '4 rework rounds' }) })
+    .click();
+  await expect(panel(page).getByRole('radio', { name: '4 rework rounds' })).toBeChecked();
   // A block or link is selected: the header's Problems button shows the list again.
   await page.getByTestId('problems-button').click();
   await expect(page.getByTestId('issues-none')).toBeVisible();

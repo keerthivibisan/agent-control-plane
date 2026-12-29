@@ -79,170 +79,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   third try blocks the events. A restart interrupts running turns and the lead waits for Continue.
   Nothing an owner does starts a turn yet. Adds database migration 0024
   (`orchestration_runs.lead_mode`); back up first.
-- **Standing project lead, stored state only** (ADR-0044, accepted by the owner on 2026-12-24). A project can have a lead
-- **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
-  each setup step keeps its downloaded packages in a Docker volume named for the project and its
-  lockfiles (`acp-deps-<project>-<key>`), so the next setup run does not download them again. Only
-  setup steps get it: checks never use the cache, and a project on the host is unchanged. Only the
-  project's two newest volumes are kept, and removing a project removes its volumes. A new switch
-  on the Harness page, "Cache dependencies between setup runs" (on by default), turns it off. A
-  poisoned cache can affect later setup runs of the same project and the same lockfiles, not other
-  projects, other lockfile versions or checks. One short container runs as root to hand a new
-  volume to your user (no network, one capability, no files of the project). No database
-  migration.
-- **Automatic database backup before a migration.** When the app starts with an existing database
-  that needs a newer schema, it first writes a consistent copy to
-  `<ACP_DATA_DIR>/backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (folder 0700, file 0600), keeps
-  the newest 5 and leaves other files in that folder alone. No backup for a new database, demo mode
-  or an ordinary start. If the backup cannot be made (low disk space, folder not writable) the app
-  does not migrate and does not start, and says which folder and how much space it needs. See
-  [START.md](START.md) for how to restore.
-- **Where things run, on the Harness page.** The Status card now says where checks and setup steps
-  run (Host, or Docker with its image and why it is not ready) and where the project's agents run
-  (Host, or Project VM). Checks never run in the project VM. It uses what the API already gives
-  (`execution` of the harness status and the project VM); if the VM cannot be read, it says
-  nothing about agents instead of guessing.
-- **Standing project lead, stored state only** (ADR-0044, proposed). A project can have a lead
-  record with short notes the lead keeps, open questions and their answers, a queue of events and
-  turns, and queued ticket starts, all stored in host SQLite and removed with the project. This is
-  a narrow, capped exception to "no conversation content stored": at most 8 KiB of notes, 1000
-  characters a question and 2000 an answer, never a transcript, and you can read, edit and delete
-  it. New API: `GET /api/projects/:id/lead`, `PUT .../lead/settings` (needs a project VM and the
-  simple planner, helper, review workflow), note edit and delete, and question delete.
-  **Nothing starts a lead session yet**: switching it on only stores the setting, and every answer
-  says dispatch is disabled. Adds database migration 0023; back up first.
-- **One scheduler for every managed session** (ADR-0044 §9, step 3 of the standing lead). A run's
-  lead, a follow-up turn and the project assistant's chat take a slot from one scheduler, and at
-  most three of them run at once on the machine; a running run's own agents (planner, helpers,
-  tester, reviewers) are never held back. A root with no free slot waits as `starting` and starts
-  when a slot frees; Stop, Stop all and closing the app end the wait, and a restart recovers it
-  like any other unfinished start. A slot frees only when the session has really ended: a chat
-  that was ended while its agent still streams, or a VM agent whose stop is not confirmed, keeps
-  its slot. While some project has its standing lead switched on, one of the three slots is held
-  back for the lead's own turns (which do not exist yet).
-- **`ACP_MAX_SESSIONS`** sets how many runs, chats and lead turns run at once: a whole number from
-  2 to 16, default 3. Any other value stops the app at start-up with a message naming the
-  variable.
-- **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
-  the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
-  the folder stays editable. A new folder waits while the project has runs that have not ended or
-  checks running (409 `project_busy`, as for removing a project).
-- **The run map** (ADR-0040). The Workflow canvas reads left to right in run order: Tidy layout
-  puts each block in its numbered stage column, links are coloured by family (work, review, rework,
-  When, research and tests) with larger arrowheads, and pointing at a block or link lights its
-  links with their direction. Every block shows when it is used ("When to use", or what starts
-  it). The "Lead's playbook" below the canvas replaces Flow in words: the workflow step by step,
-  exactly what the lead reads in its brief.
-- **Workflows by ticket type and a BDD template** (ADR-0039). An Agent block can run only for
-  some ticket types ("Runs for" in its settings, shown as a chip such as "Feature only"); a
-  ticket's run uses only the blocks its type runs, and the editor refuses a workflow that a ticket
-  type could not run. New template "Behaviour-driven (BDD)": for a feature ticket a behaviour
-  analyst writes the scenarios first, then scenario tests and the code are written at the same
-  time and a tester runs everything together; bug and other tickets skip the analysis and the
-  scenario tests.
-- **Workflow canvas** labels never cover each other, and a link leaving a block never runs over
-  one arriving at the same spot.
-- **Attach files in the New ticket dialog**: a browse and drag-and-drop control. The files are
-  uploaded to the ticket after it is created; the allowed types and limits are unchanged
-  (ADR-0026).
-- **Git broker for agents in a project VM, host side** (ADR-0043, proposed). Contracts in
-  `@acp/core` and a read-only service in the server answer status, diff, log and show for an
-  agent's workspace and ticket from the host's own records, with bounded output, no change to the
-  repository and no program a tree or the repository's configuration names (a tree that names any
-  filter is refused; no signature verifier or lazy fetch runs).
-- **Git tools for agents in a project VM** (ADR-0043, proposed). The lead, a helper, the tester and a
-  change reviewer of a VM project get `git_status`, `git_diff`, `git_log` and `git_show`, answered by the
-  host from its own records. Each agent sees only its own view (a helper or the tester its own
-  workspace, a change reviewer the change under review, the lead its ticket branch and helpers), chosen by the host
-  from who is asking; answers are cut at 32 KiB, 50 log entries and 200 files, and one tree read
-  per workspace runs at a time. A tree read whose VM generation is not known is refused
-  (`generation_unknown`). The agents are told to use them instead of shell git and that the
-  host commits their work; they cannot commit, fetch or push. Agents on the host and every other
-  role are unchanged.
-- **Where this project runs** (ADR-0043, proposed). The project's Settings page has a new card for
-  the project's VM: it says whether agents run on this computer or in the VM, and offers Create VM
-  (with the VM's memory, 512 to 32,768 MiB, default 3,072), Start, Stop and Remove (which asks
-  first and says the project and its repository stay). A refused action says why in plain words
-  (another project's agents are using the running VM; this project has agents running; another VM
-  action is running), and the card follows a create while it runs. The same card edits the VM's
-  network allowlist (add and remove hosts, each checked before it is added, with the apply state
-  and the short SHA); the editor appears when the server has the policy routes and is hidden
-  otherwise. It says the VM can reach only the listed hosts only while the policy is applied, and
-  says plainly when the list is saved but not enforced. A save sends the revision it started from,
-  and a change made elsewhere never overwrites a draft with unsaved edits. In a run, an agent that
-  runs in the VM carries a small "VM" badge, and an agent now says where it started (`runsIn`:
-  `host` or `vm`, recorded when the agent's `started` event arrives, left out when it never
-  started), kept in the database. This adds database migration 0020 (one nullable column on `agent_runs`); back up
-  first.
-- **A saved policy per project, enforced under the owner's global deny-all** (ADR-0043 §7,
-  proposed). `GET` and `PUT /api/projects/:id/policy` store the project's egress allowlist with its
-  SHA-256 (database migrations 0019 and 0021; back up first). While an agent of the project runs, a
-  change can only tighten it. **Enforcement needs a step only the owner can take**: `sbx policy
-reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is
-  deny-all, ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create,
-  after start, before every agent starts, on every `PUT`), removes the stale ones it added, and
-  refuses an agent start with "The project's network policy could not be applied: …" when that
-  fails, and in every other uncertain case (an `sbx` error or timeout, an unreadable or
-  unrecognised rule list, a rule addition with no known outcome, an unexpected exception). Only
-  when the rules positively show a global allow (such as the "balanced" preset) nothing is
-  applied, the state is `unenforced`, the page says what to run, and agents still start. A rule
-  addition is journalled before `sbx` is called (database migration 0022) so a lost answer never
-  loses a rule, and a rule that was on the VM before the call or cannot be told apart from a new
-  one is never adopted or removed (the apply fails until the owner saves the policy again); the
-  agent's launch is checked again under the gateway's launch lock against the policy it was
-  prepared under (the saved hash, in both modes), with the global policy and the VM's rules read
-  again, so a `PUT`, a failed apply or a switched global policy in between refuses it, and a
-  stop that came during the check starts nothing. A policy save is serialised with launch
-  authorization, and a host that `sbx` reports as already covered by another rule is never
-  adopted or deleted. A run records
-  `policy_sha256` when its policy was applied. Caveats of `sbx policy` (connections it does not
-  decrypt are not checked for the HTTP Host) are in docs/security.md, "VM network". `PUT` needs
-  `expectedSha256` (the hash the editor started from); a stale one is `409 policy_changed` with the
-  stored policy, so two editors cannot overwrite each other.
-- **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
-  (`report_test_results`, shown as a "Test results" box). Every failure (tests, checks, a harness
-  that cannot run, review rework, a merge conflict) comes with a failure context naming the likely
-  authors, which the lead always gets. A new When arrow sends a failure to a helper, the lead or
-  the new Author block, for a set number of fix rounds; the lead is told about every fix and can
-  move it (`reroute_fix`). The lead's brief describes the whole workflow in words, and the editor
-  shows the same "Flow in words". Existing rework arrows and Checks settings work as before.
-  After a routed fix of a tester's failure is merged, the tester runs again ("Test again after
-  the fix", on by default per When arrow), and the live graph shows the rounds each When arrow
-  used.
-- **Flexible workflows: one Agent block, roles from typed arrows** (ADR-0037). Every agent except
-  the lead is an Agent block whose role comes from its arrows, with presets for researcher,
-  planner, helper, reviewer and tester. New arrows: `research` (read-only researchers run before
-  the planner or the lead they feed, on Claude Code or Codex, and their findings go into its
-  brief), `custom` (order and hand-off) and labels and reasons on any arrow, given to agents as
-  quoted data. Two or more planners each write a plan, shown side by side on the ticket page;
-  you approve one (never automatically). A change can go to several reviewers; any rework verdict
-  wins. Workflows are now stored as version 3; saved graphs migrate on read. This release adds
-  database migration 0016; back up first.
-- **Code map** (ADR-0034). ACP indexes each project's repository locally (paths, symbols, imports
-  and tests; no source text; no AI model) at a ticket's base commit, re-reading only changed files.
-  Every agent gets a short repository map and a read-only `code_map` tool; plan steps can name
-  files and notes that helpers start from. A new **Code map** page per project shows the files as
-  a folder-grouped graph with import links, search and file details. `ACP_CODE_MAP=off` turns it
-  off. This release adds database migrations 0014 and 0015; back up first.
-- **Codex as a second managed provider** (ADR-0031). Each workflow block, the lead included, can
-  run on Claude Code or Codex, and one ticket can mix both. Codex runs through `codex app-server`
-  with the owner's own Codex (ChatGPT) login, the same approval modes, lead tools, follow-ups and
-  rework, and per-agent permission profiles that keep `.git` read-only and block private files.
-  A provider picker per block and a project default, provider labels, Codex availability on Data
-  health, and Codex usage on the Tokens page (by provider; no combined dollar total; ADR-0032).
-  Known gaps: no project skills on Codex, agent-file tool limits are refused, reads outside the
-  project are not prompted. This release includes a database migration (0013); back up first.
-- **Lead and agent messaging** (ADR-0033): honest delivery states for `message_agent`, held
-  messages for a blocked lead, `ask_lead` for helpers, reviewers and testers, finish notices,
-  `get_review_findings`, a bounded merge wait, and a metadata-only message list on the ticket.
-
-### Changed
-
-- **At most three runs, chats and lead turns run at once** (ADR-0044 §9), for projects with or
-  without the lead. Before, nothing limited it. A fourth ticket running at the same time, or a
-  fourth chat or follow-up turn, waits for a free slot (it shows as starting). A run that has
-  started keeps all its agents going. Nothing is dropped, and the engine's own limits are
-  unchanged.
 
 ### Fixed
 
@@ -254,14 +90,204 @@ reset`, then `sbx policy init deny-all`. ACP never changes the global `sbx` poli
   characters), so the lead no longer asks the owner what the ticket is. The run page no longer shows
   the run's lead as starting forever: it says the lead is served by the project lead. A run that
   the owner stopped records its end for the lead, but does not wake a turn by itself.
+
+## [0.5.0] - 2026-12-28
+
+Project VMs with a network allowlist, git tools for agents in a VM, flexible workflows and failure
+routing, Codex as a second provider, a code map, and a dependency cache for setup steps. A database
+that was made by 0.4.0 gets migrations 0013 to 0023, with one automatic backup before the first.
+Read **Upgrading to 0.5.0** in [START.md](START.md) first. The standing project lead ships as
+stored state and a scheduler only: it starts no session in this release.
+
+### Added
+
+- **Project VMs** (ADR-0043, status proposed). The project's Settings page has a card, "Where this
+  project runs". It says whether agents run on this computer or in the project's VM. You can
+  Create VM (memory 512 to 32,768 MiB, default 3,072), Start, Stop and Remove. Remove asks first
+  and says that the project and its repository stay. A refused action says why in plain words:
+  another project's agents use the running VM, this project has agents running, or another VM
+  action is running. The card follows a create while it runs.
+  - In a run, an agent that runs in the VM has a small "VM" badge. Each agent records where it
+    started (`runsIn`: `host` or `vm`), when its `started` event arrives. It is left out when the
+    agent never started. Migration 0020 adds the column.
+  - The Status card on the Harness page says where checks and setup steps run (Host, or Docker with
+    its image and why it is not ready) and where the project's agents run (Host, or Project VM).
+    Checks never run in the project VM. If the VM cannot be read, the card says nothing about
+    agents instead of guessing.
+- **A network allowlist per project VM** (ADR-0043 §7, status proposed). The same card edits the
+  VM's allowlist: add and remove hosts, each checked before it is added, with the apply state and
+  the short SHA. The editor is hidden when the server has no policy routes. A save sends the
+  revision it started from, and a change made elsewhere never replaces a draft with unsaved edits.
+  - API: `GET` and `PUT /api/projects/:id/policy` store the list with its SHA-256 (migrations
+    0019, 0021 and 0022). `PUT` needs `expectedSha256`; a stale one is `409 policy_changed` with the
+    stored policy. While an agent of the project runs, a change can only tighten the list.
+  - **Enforcement needs a step only you can take.** Run `sbx policy reset`, then
+    `sbx policy init deny-all`. ACP never changes the global `sbx` policy. When it is deny-all,
+    ACP adds one per-sandbox TCP allow rule per host to the project's VM (after create, after
+    start, before every agent starts and on every `PUT`) and removes the stale rules it added. If a
+    rule cannot be applied, or the result is uncertain for any reason, the agent does not start,
+    and the message starts with "The project's network policy could not be applied:".
+  - When the global policy positively allows all (the "balanced" preset, for example), nothing is
+    applied. The state is `unenforced`, the page says what to run, and agents still start. The
+    page says the VM can reach only the listed hosts only while the list is applied.
+  - A run records `policy_sha256` when its policy was applied. How rules are tracked and how a
+    launch is checked again, and the limits of `sbx policy` (it does not check the HTTP Host in
+    connections it does not decrypt), are in [docs/security.md](docs/security.md), "VM network".
+- **Git tools for agents in a project VM** (ADR-0043, status proposed). The lead, a helper, the
+  tester and a change reviewer of a VM project get `git_status`, `git_diff`, `git_log` and
+  `git_show`. The host answers from its own records: a read-only service with bounded output
+  (32 KiB, 50 log entries and 200 files), no change to the repository, and no program that a tree
+  or the repository's configuration names. A tree that names any filter is refused, and no
+  signature verifier or lazy fetch runs. The contracts are in `@acp/core`.
+  - Each agent sees only its own view, chosen by the host from who asks: a helper or the tester its
+    own workspace, a change reviewer the change under review, the lead its ticket branch and
+    helpers. One tree read per workspace runs at a time. A read whose VM generation is not known is
+    refused (`generation_unknown`).
+  - The agents are told to use these tools instead of shell git, and that the host commits their
+    work. They cannot commit, fetch or push. Agents on the host and every other role are unchanged.
+- **Flexible workflows: one Agent block, roles from typed arrows** (ADR-0037). Every agent except
+  the lead is an Agent block. Its role comes from its arrows, with presets for researcher, planner,
+  helper, reviewer and tester. New arrows:
+  - `research`: read-only researchers, on Claude Code or Codex, run before the planner or lead they
+    feed, and their findings go into its brief;
+  - `custom`: order and hand-off;
+  - labels and reasons on any arrow, given to agents as quoted data.
+
+  Two or more planners each write a plan, shown side by side on the ticket page. You approve one,
+  never automatically. A change can go to several reviewers, and any rework verdict wins.
+  Workflows are stored as version 3; saved graphs migrate on read (migration 0016).
+
+- **Workflows by ticket type and a BDD template** (ADR-0039). An Agent block can run only for some
+  ticket types ("Runs for" in its settings, shown as a chip such as "Feature only"). A ticket's run
+  uses only the blocks its type runs, and the editor refuses a workflow that a ticket type could
+  not run. The new template "Behaviour-driven (BDD)" works like this for a feature ticket: a
+  behaviour analyst writes the scenarios first, then the scenario tests and the code are written
+  at the same time, and a tester runs everything together. Bug and other tickets skip the analysis
+  and the scenario tests.
+- **Failure routing with When arrows** (ADR-0038). A tester reports structured test results
+  (`report_test_results`, shown as a "Test results" box). Every failure comes with a failure
+  context that names the likely authors, and the lead always gets it. A failure can be a test, a
+  check, a harness that cannot run, review rework or a merge conflict. A new When arrow sends a
+  failure to a helper, the lead or the new Author block, for a set number of fix rounds. The lead
+  is told about every fix and can move it (`reroute_fix`). After a routed fix of a tester's
+  failure is merged, the tester runs again ("Test again after the fix", on by default for each
+  When arrow). The live graph shows the rounds each When arrow used. The lead's brief describes
+  the whole workflow in words, and the editor shows the same "Flow in words". Existing rework
+  arrows and Checks settings work as before.
+- **The run map** (ADR-0040). The Workflow canvas reads left to right in run order. Tidy layout
+  puts each block in its numbered stage column. Links are coloured by family (work, review, rework,
+  When, research and tests) and have larger arrowheads. Pointing at a block or link lights its
+  links with their direction. Link labels never cover each other, and a link that leaves a block
+  never runs over one that arrives at the same spot. Every block shows when it is used ("When to
+  use", or what starts it). The "Lead's playbook" below the canvas replaces Flow in words. It shows
+  the workflow step by step, exactly as the lead reads it in its brief.
+- **Codex as a second managed provider** (ADR-0031). Each workflow block, the lead included, can
+  run on Claude Code or Codex, and one ticket can mix both. Codex runs through `codex app-server`
+  with your own Codex (ChatGPT) login. It has the same approval modes, lead tools, follow-ups and
+  rework, and per-agent permission profiles that keep `.git` read-only and block private files.
+  There is a provider picker per block and a project default, provider labels, Codex availability
+  on Data health, and Codex usage on the Tokens page, by provider and with no combined dollar
+  total (ADR-0032). Migration 0013 adds the provider to each agent run. The known gaps are in
+  Known limitations.
+- **Code map** (ADR-0034). ACP indexes each project's repository locally: paths, symbols, imports
+  and tests, with no source text and no AI model. It indexes at a ticket's base commit and re-reads
+  only changed files. Every agent gets a short repository map and a read-only `code_map` tool, and
+  plan steps can name files and notes that helpers start from. A new **Code map** page per project
+  shows the files as a folder-grouped graph with import links, search and file details.
+  `ACP_CODE_MAP=off` turns it off. Migrations 0014 and 0015.
+- **Lead and agent messaging** (ADR-0033). Delivery states for `message_agent` are honest, a blocked
+  lead holds its messages, and helpers, reviewers and testers can use `ask_lead`. There are finish
+  notices, `get_review_findings` and a bounded merge wait. The ticket shows a message list with
+  metadata only.
+- **Project assistant** (ADR-0035). A floating chat on every project page answers questions about
+  your tickets and project, and writes skills and agent definitions from your description. It runs
+  as a read-only agent, on Claude or Codex, and every permission request it makes is denied. In
+  Approve mode you apply each proposed file yourself; in Auto mode the app writes it at once. It
+  writes only `.claude/skills/<slug>/SKILL.md` and `.claude/agents/<slug>.md` (ADR-0018), and never
+  commits. The chat is kept in memory for the session only.
+- **One scheduler for every managed session** (ADR-0044 §9). A run's lead, a follow-up turn and the
+  project assistant's chat each take a slot from one scheduler. At most three of them run at once on
+  the machine. A running run's own agents (planner, helpers, tester, reviewers) are never held back.
+  A root with no free slot waits as `starting` and starts when a slot frees. Stop, Stop all and
+  closing the app end the wait, and a restart recovers it like any other unfinished start. A slot
+  frees only when the session has really ended: a chat that was ended while its agent still
+  streams, or a VM agent whose stop is not confirmed, keeps its slot. While some project has its
+  lead switched on, one of the three slots is held back for lead turns. This release starts no
+  lead turn.
+- **`ACP_MAX_SESSIONS`** sets how many runs, chats and lead turns run at once: a whole number from
+  2 to 16, default 3. Any other value stops the app at start-up with a message that names the
+  variable.
+- **Dependency cache for setup steps** (ADR-0045). In a project that runs setup steps in Docker,
+  each setup step keeps its downloaded packages in a Docker volume named for the project and its
+  lockfiles (`acp-deps-<project>-<key>`). The next setup run does not download them again. Only
+  setup steps get the cache: checks never use it, and a project on the host is unchanged. The
+  project's two newest volumes are kept, and removing a project removes its volumes. The switch
+  "Cache dependencies between setup runs" on the Harness page (on by default) turns it off. A
+  poisoned cache can affect later setup runs of the same project and the same lockfiles. It cannot
+  affect other projects, other lockfile versions or checks. One short container runs as root to
+  give a new volume to your user; it has no network and no files of the project
+  ([docs/security.md](docs/security.md)). No database migration.
+- **Automatic database backup before a migration.** When the app starts with an existing database
+  that needs a newer schema, it first writes a consistent copy to
+  `<ACP_DATA_DIR>/backups/acp-before-<NNNN>-<YYYYMMDD-HHMMSS>.sqlite` (folder 0700, file 0600). It
+  keeps the newest 5 and leaves other files in that folder alone. A new database, demo mode and an
+  ordinary start make no backup. If the backup cannot be made (low disk space, folder not
+  writable), the app does not migrate and does not start. It says which folder and how much space it
+  needs. [START.md](START.md) says how to restore.
+- **Standing project lead, stored state only** (ADR-0044, accepted 2026-12-24). A project can have
+  a lead record: short notes the lead keeps, open questions and their answers, a queue of events
+  and turns, and queued ticket starts. All of it is stored in host SQLite and removed with the
+  project. This is a narrow, capped exception to "no conversation content stored": at most 8 KiB of
+  notes, 1000 characters a question and 2000 an answer, never a transcript, and you can read, edit
+  and delete it. New API: `GET /api/projects/:id/lead`, `PUT .../lead/settings` (needs a project VM
+  and the simple planner, helper, review workflow), note edit and delete, and question delete.
+  **No lead session starts in this release.** Switching the lead on only stores the setting, and
+  every answer says that dispatch is disabled. Migration 0023.
+- **Rename a project or change its folder** in project Settings (`PATCH /api/projects/:id`). Only
+  the database changes; nothing moves on disk. A folder that no longer exists shows a notice, and
+  the folder stays editable. A new folder waits while the project has runs that have not ended or
+  checks running (409 `project_busy`, as for removing a project).
+- **Attach files in the New ticket dialog**, with a browse and drag-and-drop control. The files are
+  uploaded to the ticket after it is created. The allowed types and limits are unchanged
+  (ADR-0026).
+
+### Changed
+
+- **At most three runs, chats and lead turns run at once** (ADR-0044 §9), with or without the lead.
+  Before, nothing limited it. A fourth ticket that runs at the same time, or a fourth chat or
+  follow-up turn, waits for a free slot and shows as starting. A run that has started keeps all its
+  agents going. Nothing is dropped, and the engine's own limits are unchanged.
+
+### Fixed
+
 - **A flaky test of the VM agent scripts** (`TERM stops the group…`) that failed about 17 times in
   20 under CPU load. The test's shell exited by itself when its only child died before its own
-  KILL arrived; the test shell now keeps starting children. Test only: the stop script was correct.
+  KILL arrived. The test shell now keeps starting children. Test only: the stop script was correct.
 - **The "Save folder" button in project Settings** now lines up with the folder input box, also
   when a hint or an error shows below it.
 - **Removing a project's VM under an open run** now says what to do. The 409 `project_busy` text
-  (API and VM card) names a run still open for your review and tells you to stop the run first;
-  the refusal itself is unchanged (ADR-0043).
+  (API and VM card) names a run that is still open for your review and tells you to stop the run
+  first. The refusal itself is unchanged (ADR-0043).
+
+### Known limitations
+
+- **The standing project lead does not run.** Its notes, questions and settings are stored
+  (migration 0023) and one scheduler limits running sessions, but no lead session starts. The lead
+  itself comes in 0.6.0.
+- **Codex gaps:** no project skills on Codex, agent-file tool limits are refused, and reads outside
+  the project are not prompted.
+- **The dependency cache for setup steps has not been run against a real Docker daemon.** Its tests
+  use a fake `docker`. The opt-in real-Docker test (`ACP_DOCKER_TESTS=1`) was not run for this
+  release, because Docker Desktop did not start on the release machine.
+- **Network enforcement for project VMs needs your global `sbx` deny-all.** Without it the page
+  says the allowlist is not enforced (state `unenforced`), and agents still start.
+- Project VMs, their network allowlist and the git tools (ADR-0043) are still marked proposed.
+
+### Database
+
+- Migrations 0013 to 0023: agent provider, code map, tool counts, plan options, project execution,
+  project VM, project policy with its apply and enforcement journals, `runs_in`, and the standing
+  lead. The app writes one backup before the first pending migration; see START.md to go back.
 
 ### Documentation
 
@@ -784,7 +810,8 @@ an early version: features and data formats may change in any release before 1.0
   - Logs are redacted.
   - The app never reads Claude Code's session credential files, settings files or prompt history.
 
-[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/keerthivibisan/agent-control-plane/compare/v0.2.0...v0.3.0

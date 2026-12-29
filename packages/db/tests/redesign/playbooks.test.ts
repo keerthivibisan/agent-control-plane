@@ -277,7 +277,7 @@ describe('materialising the default playbook (ADR-0046 §11)', () => {
   });
 
   it('makes the computed default and the new playbook in one transaction, or neither', () => {
-    const { pb, projectId, otherProject } = setup();
+    const { db, pb, projectId, otherProject } = setup();
     // A name the default is about to take, ignoring case: refused before anything is written.
     expect(
       reason(() =>
@@ -288,7 +288,7 @@ describe('materialising the default playbook (ADR-0046 §11)', () => {
       ),
     ).toBe('name_taken');
     expect(pb.count(projectId)).toBe(0);
-    // A failure after the default was written (an unknown ticket type) rolls the default back too.
+    // An unknown ticket type is refused before the default is written.
     expect(() =>
       pb.createWithComputedDefault(
         { projectId, name: 'Quick', graph: LEAD_ONLY, ticketTypes: ['nope' as never] },
@@ -296,6 +296,18 @@ describe('materialising the default playbook (ADR-0046 §11)', () => {
       ),
     ).toThrow();
     expect(pb.count(projectId)).toBe(0);
+    // A failure at the new playbook's own insert, after the default was written in the same
+    // transaction, rolls the default back too: a trigger refuses only the name 'Quick'.
+    db.connection.exec(
+      `CREATE TEMP TRIGGER refuse_quick BEFORE INSERT ON project_playbooks
+       WHEN NEW.name = 'Quick' BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+    );
+    expect(() =>
+      pb.createWithComputedDefault({ projectId, name: 'Quick', graph: LEAD_ONLY }, LOOP),
+    ).toThrow();
+    expect(pb.count(projectId)).toBe(0);
+    expect(db.connection.prepare('SELECT COUNT(*) FROM project_playbooks').pluck().get()).toBe(0);
+    db.connection.exec('DROP TRIGGER refuse_quick');
     expect(() =>
       pb.createWithComputedDefault({ projectId: 'missing', name: 'Q', graph: LEAD_ONLY }, LOOP),
     ).toThrow(/does not exist/);

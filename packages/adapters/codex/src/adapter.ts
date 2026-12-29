@@ -84,7 +84,7 @@ export class ManagedAgentEndedError extends Error {
   }
 }
 
-const CLIENT_INFO = { name: 'agent-control-plane', title: 'Agent Control Plane', version: '0.4.0' };
+const CLIENT_INFO = { name: 'agent-control-plane', title: 'Agent Control Plane', version: '0.5.0' };
 
 /** The handshake: `initialize` (dynamic tools need `experimentalApi`), then `initialized`. */
 async function initialize(client: JsonRpcClient): Promise<void> {

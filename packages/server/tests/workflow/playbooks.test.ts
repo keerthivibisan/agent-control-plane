@@ -350,32 +350,6 @@ describe('the workflow routes are the default playbook (ADR-0046 §11)', () => {
     expect(repos(s).workflow.isStored(s.project.id)).toBe(false);
   });
 
-  it('keeps the version 1 routes working after a playbook is saved (ADR-0046 §11.3)', async () => {
-    const s = await setupBoard();
-    const stages = defaultProjectWorkflow(s.project.id, s.project.createdAt).stages;
-    const v1 = { plannerMode: 'lead' as const, stages };
-    repos(s).workflow.put({ projectId: s.project.id, ...v1 });
-    expect((await s.get(`${base(s)}/workflow`)).status).toBe(200);
-    // The default made from the project's version 1 setup still answers for it.
-    await create(s, 'Quick fix', LEAD_ONLY);
-    expect((await s.get(`${base(s)}/workflow`)).status).toBe(200);
-    // The PUT is not refused: it converts and replaces the default playbook's graph.
-    const changed = { plannerMode: 'separate' as const, stages };
-    const put = await s.send('put', `${base(s)}/workflow`, changed);
-    expect(put.status).toBe(200);
-    const def = repos(s).playbooks.getDefault(s.project.id);
-    expect(def?.graph).toEqual(migrateWorkflowV1ToV3(changed, { projectMode: 'auto-edits' }));
-    // And the GET now answers with what that PUT saved, the other playbooks untouched.
-    const get = await s.get(`${base(s)}/workflow`);
-    expect(get.status).toBe(200);
-    expect((get.body as { workflow: { plannerMode: string } }).workflow.plannerMode).toBe(
-      'separate',
-    );
-    expect((await list(s)).playbooks.map((p) => p.name)).toEqual(['Default workflow', 'Quick fix']);
-    // project_workflow still holds the row 0.5.0 left.
-    expect(repos(s).workflow.get(s.project.id)?.plannerMode).toBe('lead');
-  });
-
   it('answers the version 1 GET with 409 over a default playbook that has no version 1 setup', async () => {
     const s = await setupBoard();
     repos(s).workflow.putGraph(s.project.id, LOOP);
