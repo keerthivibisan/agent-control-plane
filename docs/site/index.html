@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Agent Control Plane — a local-first control plane for coding agents</title>
+    <meta
+      name="description"
+      content="Agent Control Plane (ACP) is a local-first control plane for an agentic software factory. Bring tickets. A project lead and its agents plan, build, review and test. You approve the merge."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+    <link rel="stylesheet" href="assets/landing.css" />
+    <script src="assets/forward.js"></script>
+    <script src="assets/site.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="bar">
+        <a class="logo" href="./" aria-label="Agent Control Plane, home">
+          <picture>
+            <source
+              media="(prefers-color-scheme: dark)"
+              srcset="assets/control-plane-logo-on-dark.svg"
+            />
+            <img
+              src="assets/control-plane-logo.svg"
+              alt="Agent Control Plane"
+              width="211"
+              height="26"
+            />
+          </picture>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+          Menu
+        </button>
+        <nav class="site-nav" id="site-nav" aria-label="Main">
+          <ul>
+            <li><a href="#how">How it works</a></li>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#safety">Safety</a></li>
+            <li class="has-menu">
+              <button
+                class="menu-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="docs-menu"
+              >
+                Docs
+                <svg class="chev" viewBox="0 0 10 10" aria-hidden="true">
+                  <path
+                    d="M1 3l4 4 4-4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <ul class="submenu" id="docs-menu" hidden>
+                <li>
+                  <a href="docs/">Guide <small>Architecture and knowledge transfer</small></a>
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                    >Getting started</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/architecture.md"
+                    >Architecture</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+                    >Security</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/tree/main/docs/decisions"
+                    >Decisions (ADRs)</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                    >Changelog</a
+                  >
+                </li>
+              </ul>
+            </li>
+            <li><a href="#roadmap">Roadmap</a></li>
+            <li class="spacer" aria-hidden="true"></li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane/releases"
+                >Releases</a
+              >
+            </li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="wrap">
+          <p class="eyebrow">Local-first · Open source · Experimental</p>
+          <h1 id="hero-title">
+            Turn tickets into <mark>reviewed changes</mark> with a team of agents
+          </h1>
+          <p class="lede">
+            Agent Control Plane (ACP) is a local-first control plane for an agentic software
+            factory. You bring the tickets. A project lead and its agents plan, build, review and
+            test the work, on your computer or in a VM for each project. By default, you approve
+            every merge and pull request.
+          </p>
+          <div class="actions">
+            <a
+              class="btn"
+              href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+              >Get started</a
+            >
+            <a class="btn secondary" href="docs/">Read the docs</a>
+            <a
+              class="version"
+              href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
+              ><b>v0.6.0</b> Experimental pre-release</a
+            >
+          </div>
+          <p class="try">
+            Look around first, with sample data and no agents:
+            <code>./start.sh --demo</code> macOS and Linux are tested.
+          </p>
+          <figure class="shot">
+            <div class="frame">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="assets/img/board-dark.png" />
+                <img
+                  src="assets/img/board.png"
+                  alt="The ACP board of a sample project. Tickets sit in the columns Backlog, Ready, Agents working and Needs you."
+                  width="1440"
+                  height="900"
+                />
+              </picture>
+            </div>
+            <figcaption>
+              The board: one per project, from idea to merged change. Sample data from the demo.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="see" aria-labelledby="see-title">
+        <div class="wrap">
+          <div class="head">
+            <p class="eyebrow">The product</p>
+            <h2 id="see-title">See what the agents do. Decide what ships.</h2>
+          </div>
+          <div class="show">
+            <div class="text">
+              <h3>Watch the agents of a run</h3>
+              <p>
+                Every ticket run shows its agent tree: the lead, the helpers, the reviewers and the
+                tester. You see each agent’s state, its budget, and the changes it made. A change
+                that is not right goes back for rework, with the reviewer’s findings.
+              </p>
+            </div>
+            <figure class="shot">
+              <div class="frame">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="assets/img/ticket-run-dark.png"
+                  />
+                  <img
+                    src="assets/img/ticket-run.png"
+                    alt="The Agents tab of a ticket run. A lead agent sits above helper agents and reviewers. A side panel shows a change that went back for rework."
+                    width="1440"
+                    height="1000"
+                    loading="lazy"
+                  />
+                </picture>
+              </div>
+            </figure>
+          </div>
+          <div class="show flip">
+            <figure class="shot">
+              <div class="frame">
+                <img
+                  src="assets/img/workflow.png"
+                  alt="The workflow editor. A planner, the lead, a helper pool, a change reviewer that sends changes back, a tester and the owner’s merge are joined by arrows."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                />
+              </div>
+            </figure>
+            <div class="text">
+              <h3>Draw the workflow for each kind of ticket</h3>
+              <p>
+                A workflow is a graph. Add planners, helpers, reviewers, testers and checks. Join
+                them with arrows that say who hands work to whom, and where a failure goes. Keep one
+                playbook for each ticket type.
+              </p>
+            </div>
+          </div>
+          <div class="show">
+            <div class="text">
+              <h3>Review a change like a pull request</h3>
+              <p>
+                The ticket page has a file tree and side-by-side diffs. Mark files as viewed.
+                Comment on a line, and the comment goes back to the agents as a rework note. Then
+                merge the ticket branch, or push it and open a pull request.
+              </p>
+            </div>
+            <figure class="shot">
+              <div class="frame">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="assets/img/files-changed-dark.png"
+                  />
+                  <img
+                    src="assets/img/files-changed.png"
+                    alt="The Files changed tab of a ticket. A file tree on the left and a side-by-side diff on the right."
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                  />
+                </picture>
+              </div>
+            </figure>
+          </div>
+          <p class="notice">
+            All screenshots show sample data from the built-in demo, not real projects. They were
+            taken on v0.3.1, and the interface has changed since.
+          </p>
+        </div>
+      </section>
+
+      <section id="how" aria-labelledby="how-title">
+        <div class="wrap">
+          <div class="head">
+            <p class="eyebrow">How it works</p>
+            <h2 id="how-title">From ticket to merge, with your gates</h2>
+            <p class="lede">
+              ACP follows your workflow for the ticket. The server checks every step. The model
+              cannot grant itself a permission.
+            </p>
+          </div>
+          <ol class="grid">
+            <li class="card">
+              <span class="num" aria-hidden="true">1</span>
+              <h3>Ticket</h3>
+              <p>
+                You write a ticket on the board and set its type: feature, bug or chore. You can
+                also let the lead pick the type.
+              </p>
+            </li>
+            <li class="card">
+              <span class="num" aria-hidden="true">2</span>
+              <h3>Project lead</h3>
+              <p>
+                A lead agent takes the ticket. In a project VM you can switch on one standing lead
+                that works the tickets one at a time.
+              </p>
+            </li>
+            <li class="card gate">
+              <span class="num" aria-hidden="true">3</span>
+              <h3>Playbook and plan</h3>
+              <p>
+                The playbook for the ticket’s type sets the team. A planner proposes a plan. You
+                approve it or ask for changes.
+              </p>
+              <span class="tag you">Your gate</span>
+            </li>
+            <li class="card">
+              <span class="num" aria-hidden="true">4</span>
+              <h3>Agents at work</h3>
+              <p>
+                Helpers edit in their own git worktree. In a project VM, they run inside it. The
+                approval mode sets what they may do unasked.
+              </p>
+            </li>
+            <li class="card">
+              <span class="num" aria-hidden="true">5</span>
+              <h3>Checks</h3>
+              <p>
+                Your harness checks run. A failure goes where your When arrows send it: to a helper,
+                the lead or the author of the code.
+              </p>
+            </li>
+            <li class="card">
+              <span class="num" aria-hidden="true">6</span>
+              <h3>Review</h3>
+              <p>
+                A read-only review agent reads each change. The lead merges it into the ticket
+                branch, sends it back for rework, or asks you.
+              </p>
+            </li>
+            <li class="card gate">
+              <span class="num" aria-hidden="true">7</span>
+              <h3>Merge or pull request</h3>
+              <p>
+                You merge the ticket branch into its target. Or you push it and open a pull request.
+                By default, only your click does this.
+              </p>
+              <span class="tag you">Your gate</span>
+            </li>
+            <li class="card">
+              <span class="tag">Always yours</span>
+              <h3>The floor</h3>
+              <p>
+                Required blocks, checks, the plan gate and approval modes stay in force. No lead
+                setting can remove them.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="features" aria-labelledby="features-title">
+        <div class="wrap">
+          <div class="head">
+            <p class="eyebrow">Features</p>
+            <h2 id="features-title">What is in v0.6.0</h2>
+          </div>
+          <ul class="grid features">
+            <li class="card">
+              <h3>Project lead and autonomy</h3>
+              <p>
+                One standing lead for a VM project. It keeps short notes that you can read, edit and
+                delete. You set its autonomy: follow the playbook, choose among playbooks and skip
+                or repeat blocks, or also build the team. Off until you switch it on.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Playbooks per ticket type</h3>
+              <p>
+                A project keeps a library of named workflows. Map each ticket type to one. A feature
+                can follow a behaviour-driven flow. A bug can follow its own bug-fix flow.
+              </p>
+            </li>
+            <li class="card">
+              <h3>A VM for each project</h3>
+              <p>
+                Agents can run in a project VM (Docker Sandboxes, the <code>sbx</code> command). A
+                network allowlist opens hosts one by one. It is enforced only with your own global
+                <code>sbx</code> deny-all policy. Project VMs are new.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Claude and Codex</h3>
+              <p>
+                Each workflow block picks its provider, model and effort. Claude Code runs through
+                the Agent SDK. Codex runs through <code>codex app-server</code>. ACP does not
+                observe Codex session files.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Checks and failure routing</h3>
+              <p>
+                Your harness lists setup steps and checks. Checks blocks decide where they run. When
+                arrows send a failed test, check or review to a helper, the lead or the author, with
+                a set number of fix rounds.
+              </p>
+            </li>
+            <li class="card">
+              <h3>GitHub and branches</h3>
+              <p>
+                Create or connect a repository with your own <code>gh</code> login. Pick GitHub
+                flow, Git flow or your own branching strategy. Push, open and merge pull requests
+                from the ticket page.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Token usage and sessions</h3>
+              <p>
+                See your Claude Code sessions and the helpers they start. Each reply is counted
+                once. Each number says if it is observed, derived, estimated or unavailable. Missing
+                usage is never shown as 0.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Setup wizard</h3>
+              <p>
+                A new project goes through eight steps that you can skip: folder, where it runs,
+                checks, team, approvals, files, workflows and lead. Open it again from Settings.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="safety" aria-labelledby="safety-title">
+        <div class="wrap safety">
+          <div>
+            <div class="head">
+              <p class="eyebrow">Trust and safety</p>
+              <h2 id="safety-title">The server holds the authority. Agents only ask.</h2>
+              <p class="lede">
+                ACP runs on your computer and listens on <code>127.0.0.1</code>. It has no
+                telemetry, no update checks and no uploads.
+              </p>
+            </div>
+            <div class="status">
+              <p>
+                <strong>Plain status.</strong> ACP is an experimental pre-release. Back up your data
+                folder before you upgrade, and use a disposable project to try it. The project lead
+                has had one real run. Playbooks and lead autonomy are tested with fake agents only.
+                Windows is untested.
+              </p>
+              <p>
+                <a
+                  href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+                  >Read the security notes</a
+                >
+              </p>
+            </div>
+          </div>
+          <ul class="rules">
+            <li>
+              <strong>The host owns git, merges and the database.</strong>
+              <span>
+                The server and the engine stay on your computer. Agents never get the authority to
+                create, switch, commit to, reset or push a branch.
+              </span>
+            </li>
+            <li>
+              <strong>In a VM, agents get broker tools only.</strong>
+              <span>
+                An agent in a project VM has no git with authority. It asks the host’s git broker,
+                which answers from the host’s own records.
+              </span>
+            </li>
+            <li>
+              <strong>No token is stored.</strong>
+              <span>
+                GitHub features use your own <code>git</code> and <code>gh</code> login. ACP never
+                reads or stores a GitHub token. Agent runs use your own Claude Code or Codex
+                sign-in.
+              </span>
+            </li>
+            <li>
+              <strong>Only your click merges or publishes.</strong>
+              <span>
+                Only the lead merges into a ticket branch. Only your click merges a ticket branch or
+                publishes to a remote. You can delegate delivery after conflict recovery by explicit
+                project policy. It is off by default.
+              </span>
+            </li>
+            <li>
+              <strong>The lead works inside your floor.</strong>
+              <span>
+                Lead autonomy can pick or shrink a workflow only inside your required blocks,
+                checks, gates and approval modes. The engine enforces limits, not the model.
+              </span>
+            </li>
+            <li>
+              <strong>No conversation content is stored.</strong>
+              <span>
+                ACP stores ids, names, models, timestamps, statuses and token counts, plus the text
+                you exchange in the app. Agent runs still talk to Anthropic or OpenAI, as the tools
+                do.
+              </span>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="roadmap" aria-labelledby="roadmap-title">
+        <div class="wrap">
+          <div class="head">
+            <p class="eyebrow">Roadmap</p>
+            <h2 id="roadmap-title">What shipped, and what comes next</h2>
+          </div>
+
+          <h3 class="sub" id="shipped">Shipped</h3>
+          <p class="sub-note">
+            Every release is a pre-release. Details are in the
+            <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+              >changelog</a
+            >.
+          </p>
+          <div class="table-wrap">
+            <table aria-label="Releases of Agent Control Plane">
+              <thead>
+                <tr>
+                  <th scope="col">Release</th>
+                  <th scope="col">Date</th>
+                  <th scope="col">Highlights</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
+                      >v0.6.0</a
+                    >
+                  </td>
+                  <td>2026-12-29</td>
+                  <td>
+                    The project lead, playbooks per ticket type, lead autonomy, a setup wizard, and
+                    ticket types proposed by the lead.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.5.0"
+                      >v0.5.0</a
+                    >
+                  </td>
+                  <td>2026-12-28</td>
+                  <td>
+                    Project VMs with a network allowlist, git tools for agents in a VM, flexible
+                    workflows with failure routing, Codex as a second provider, a code map, and a
+                    dependency cache for setup steps.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/releases/0.4.0.md"
+                      >v0.4.0</a
+                    >
+                  </td>
+                  <td>2026-10-28</td>
+                  <td>
+                    Conflict recovery and delivery policies, no-change ticket actions, and the
+                    knowledge-transfer guide.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.1"
+                      >v0.3.1</a
+                    >
+                  </td>
+                  <td>2026-10-26</td>
+                  <td>
+                    Effort per agent, optional Checks blocks, one Finish block, and runs that no
+                    longer end while they wait for you.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.0"
+                      >v0.3.0</a
+                    >
+                  </td>
+                  <td>2026-10-25</td>
+                  <td>
+                    GitHub and branching strategies, a pull-request-like ticket page, attachments
+                    and agent notes, the harness in the workflow, and the branch guard.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.2.0"
+                      >v0.2.0</a
+                    >
+                  </td>
+                  <td>2026-10-21</td>
+                  <td>Editable workflow graphs for each project.</td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.1.0"
+                      >v0.1.0</a
+                    >
+                  </td>
+                  <td>2026-10-17</td>
+                  <td>
+                    The review loop and the ticket branch, approval modes up to Full auto, and the
+                    new look and brand.
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <a
+                      href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.0.1"
+                      >v0.0.1</a
+                    >
+                  </td>
+                  <td>2026-10-17</td>
+                  <td>
+                    Session observability, projects, the board, plan-first ticket runs, harness
+                    checks, the Workflow and Skills pages, and token usage.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 class="sub" id="next">Next</h3>
+          <p class="sub-note">
+            <strong>Planned, not built.</strong> None of these exists yet, not even in part. The
+            order can change.
+          </p>
+          <ol class="grid next">
+            <li class="card">
+              <h3>The lead as the project’s chat</h3>
+              <p>Talk to the project lead like a session, and give it goals.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li class="card">
+              <h3>Board tools for the lead</h3>
+              <p>The lead creates and starts tickets on the board by itself.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li class="card">
+              <h3>Edit workflows by chat</h3>
+              <p>Ask the lead to change a workflow. You approve the change before it applies.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li class="card">
+              <h3>Ticket sources</h3>
+              <p>Pull tickets in from GitHub Issues first, then from Jira and Linear.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li class="card">
+              <h3>Headless intake</h3>
+              <p>A ticket arrives, the lead runs it, and a pull request comes out.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+          </ol>
+
+          <h3 class="sub" id="also-planned">Also planned</h3>
+          <p class="sub-note">
+            Open phases from the
+            <a
+              href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/roadmap.md"
+              >project roadmap</a
+            >. Nothing here is built.
+          </p>
+          <ul class="plain-list">
+            <li>
+              <strong>Usage reliability</strong>
+              <span>
+                A versioned pricing table with cost estimates, OpenTelemetry as a second usage
+                source, source-missing detection, purge and retention.
+              </span>
+              <span class="tag">Planned</span>
+            </li>
+            <li>
+              <strong>Harness Lab</strong>
+              <span>
+                Compare agent setups with repeated runs: a baseline against harness-assisted runs.
+              </span>
+              <span class="tag">Planned</span>
+            </li>
+            <li>
+              <strong>Codex observation</strong>
+              <span>
+                Observe Codex sessions through the same contracts. Managed Codex runs exist already.
+              </span>
+              <span class="tag">Planned</span>
+            </li>
+            <li>
+              <strong>Rework after a restart</strong>
+              <span>Resume a finished change for rework after the server restarts.</span>
+              <span class="tag">Planned</span>
+            </li>
+            <li>
+              <strong>Recommendations</strong>
+              <span>Suggestions backed by evidence, applied only after your approval.</span>
+              <span class="tag">Research</span>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="inner">
+        <div>
+          <p><strong>Agent Control Plane</strong></p>
+          <p>
+            Open source under the
+            <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/LICENSE"
+              >MIT license</a
+            >.<br />
+            © 2026 Agent Control Plane contributors.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul>
+            <li><a href="docs/">Guide</a></li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                >Getting started</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                >Changelog</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/SECURITY.md"
+                >Security policy</a
+              >
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

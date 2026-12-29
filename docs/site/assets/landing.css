@@ -1,0 +1,459 @@
+/* Landing page only. Tokens, header and footer come from site.css. */
+
+.wrap {
+  max-width: var(--wrap);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+section {
+  padding: 88px 0;
+}
+section + section {
+  border-top: 1px solid var(--line);
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: clamp(28px, 4vw, 38px);
+  max-width: 28ch;
+}
+h3 {
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+p {
+  margin: 0 0 16px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  color: var(--muted);
+  font: 600 13px/1.4 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.eyebrow::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  border: 2px solid var(--ink);
+}
+.lede {
+  max-width: 62ch;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 18px;
+}
+.head {
+  margin-bottom: 40px;
+}
+
+/* Hero */
+.hero {
+  padding: 72px 0 56px;
+}
+.hero h1 {
+  max-width: 20ch;
+  font-size: clamp(38px, 6.2vw, 64px);
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+.hero h1 mark {
+  background: linear-gradient(transparent 62%, var(--accent) 62% 92%, transparent 92%);
+  color: inherit;
+  padding: 0 2px;
+}
+.hero .lede {
+  max-width: 64ch;
+  font-size: 19px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 32px;
+}
+.version {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  text-decoration: none;
+}
+.version:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.version b {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 13px/1.5 var(--mono);
+}
+.try {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 28px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.try code {
+  padding: 6px 10px;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+/* Screenshots */
+.shot {
+  margin: 0;
+}
+.frame {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.frame::before {
+  content: '';
+  display: block;
+  height: 30px;
+  border-bottom: 1px solid var(--line);
+  background:
+    radial-gradient(circle at 18px 15px, var(--line) 5px, transparent 5.5px),
+    radial-gradient(circle at 38px 15px, var(--line) 5px, transparent 5.5px),
+    radial-gradient(circle at 58px 15px, var(--line) 5px, transparent 5.5px), var(--sunken);
+}
+.frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.shot figcaption {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.hero .shot {
+  margin-top: 56px;
+}
+
+/* Showcase */
+.show {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 48px;
+  align-items: center;
+}
+.show + .show {
+  margin-top: 72px;
+}
+.show.flip {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+}
+.show.flip .text {
+  order: 2;
+}
+.show .text h3 {
+  font-size: 26px;
+  margin-bottom: 12px;
+}
+.show .text p {
+  color: var(--muted);
+}
+.notice {
+  margin-top: 40px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* Cards and grids */
+.grid {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.card .num {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 14px/1 var(--mono);
+}
+.card.gate {
+  border-color: var(--ink);
+}
+.tag {
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font: 600 12px/1.5 var(--mono);
+}
+.tag.you {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.features {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.features .card {
+  padding: 22px;
+}
+.features .more {
+  margin-top: auto;
+  padding-top: 6px;
+  font-size: 14px;
+}
+
+/* Safety */
+.safety {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 56px;
+  align-items: start;
+}
+.safety .head {
+  margin: 0;
+}
+.rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.rules li {
+  padding: 20px 0 20px 36px;
+  border-bottom: 1px solid var(--line);
+  position: relative;
+}
+.rules li::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 28px;
+  width: 12px;
+  height: 12px;
+  background: var(--accent);
+  border: 2px solid var(--ink);
+}
+.rules strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.rules span {
+  color: var(--muted);
+}
+.status {
+  margin-top: 32px;
+  padding: 18px 20px;
+  border-left: 4px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--sunken);
+  font-size: 15px;
+}
+.status p:last-child {
+  margin: 0;
+}
+.status strong {
+  color: var(--ink);
+}
+
+/* Roadmap */
+.sub {
+  margin: 56px 0 8px;
+  font-size: 24px;
+}
+.sub-note {
+  margin: 0 0 24px;
+  color: var(--muted);
+}
+.table-wrap {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+th {
+  text-align: left;
+  padding: 12px 18px;
+  background: var(--sunken);
+  color: var(--muted);
+  font: 600 12px/1.4 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+td {
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+}
+td:first-child {
+  white-space: nowrap;
+  font-weight: 600;
+}
+td:nth-child(2) {
+  white-space: nowrap;
+  color: var(--muted);
+}
+.next {
+  counter-reset: next;
+}
+.next .card {
+  counter-increment: next;
+}
+.next .card h3::before {
+  content: counter(next, decimal-leading-zero);
+  display: block;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font: 600 13px/1 var(--mono);
+}
+.plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.plain-list li {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) auto;
+  gap: 8px 24px;
+  align-items: baseline;
+  padding: 14px 18px;
+}
+.plain-list li + li {
+  border-top: 1px solid var(--line);
+}
+.plain-list span {
+  color: var(--muted);
+}
+
+@media (max-width: 1000px) {
+  .features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .show,
+  .show.flip,
+  .safety {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .show.flip .text {
+    order: 0;
+  }
+}
+@media (max-width: 720px) {
+  section {
+    padding: 56px 0;
+  }
+  .wrap {
+    padding: 0 16px;
+  }
+  .hero {
+    padding: 40px 0 40px;
+  }
+  .hero .lede {
+    font-size: 17px;
+  }
+  .hero .shot {
+    margin-top: 36px;
+  }
+  .features {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plain-list li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The releases table becomes one block per release, so nothing scrolls sideways. */
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  tr,
+  td {
+    display: block;
+  }
+  tr + tr {
+    border-top: 1px solid var(--line);
+  }
+  td {
+    border: 0;
+    padding: 4px 16px;
+  }
+  td:first-child {
+    padding-top: 14px;
+  }
+  td:last-child {
+    padding-bottom: 14px;
+  }
+}
+@media (max-width: 480px) {
+  .actions .btn {
+    flex: 1 1 100%;
+  }
+}
+
+/* Light text on a lime marker would not be readable, so in the dark theme the marker becomes the
+   text colour. */
+@media (prefers-color-scheme: dark) {
+  .hero h1 mark {
+    background: none;
+    color: var(--accent);
+  }
+}
