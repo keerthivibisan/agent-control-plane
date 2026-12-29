@@ -252,6 +252,39 @@ export function createMailbox(deps: MailboxDeps) {
       return result;
     },
 
+    /**
+     * ADR-0046 §12: a message for the lead of a run the project's standing lead serves. That lead
+     * has no process to send to; the control service keeps the text for the lead's next turn
+     * brief. The outbox says so as a delivered message (ids, times, length and hash only), as it
+     * does for a message to a lead that runs.
+     */
+    keptForStandingLead(
+      live: MailboxLive,
+      agentRunId: string,
+      text: string,
+      message?: { from: string; kind: AgentMessageKind },
+    ): SendResult {
+      const at = deps.now().toISOString();
+      const entry: OutboxEntry | null =
+        message === undefined
+          ? null
+          : {
+              id: deps.newId(),
+              from: message.from,
+              to: agentRunId,
+              kind: message.kind,
+              state: 'delivered',
+              createdAt: at,
+              deliveredAt: at,
+              length: text.length,
+              sha256: textHash(text),
+            };
+      if (entry !== null) record(live, entry);
+      const result: SendResult = { state: 'delivered', reason: null, entry, to: agentRunId };
+      capture?.push(result);
+      return result;
+    },
+
     /** The agent's process runs: what was queued for it is sent now, in order. */
     started(live: MailboxLive, agentRunId: string): void {
       const list = live.mail.queued.get(agentRunId);

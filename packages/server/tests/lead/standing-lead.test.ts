@@ -116,6 +116,124 @@ describe('milestonesOf', () => {
     expect(milestonesOf(done, done)).toEqual([]);
   });
 
+  // ADR-0046 §12: the milestones of the blocks the simple flow did not have.
+  it('tells it a researcher, a planner, a tester and a final reviewer ended, by agent id', () => {
+    const kinds = ['researcher', 'planner', 'tester', 'reviewer'];
+    const before = state([LEAD, ...kinds.map((kind) => ({ id: `${kind}-1`, kind }))]);
+    const after = state([
+      LEAD,
+      ...kinds.map((kind) => ({ id: `${kind}-1`, kind, status: 'SUCCEEDED' })),
+    ]);
+    expect(milestonesOf(before, after)).toEqual(
+      kinds.map((kind) => ({
+        kind: 'specialist_finished',
+        sourceKey: `agent-run:${kind}-1:finished:0`,
+      })),
+    );
+  });
+
+  it('tells it two helper blocks apart: each helper has its own keys', () => {
+    const before = state([
+      LEAD,
+      { id: 'h1', status: 'AWAITING_REVIEW', change: { round: 0 } },
+      { id: 'h2', status: 'AWAITING_REVIEW', change: { round: 0 } },
+    ]);
+    const after = state([
+      LEAD,
+      { id: 'h1', status: 'AWAITING_REVIEW', change: { round: 0, verdict: 'approve' } },
+      { id: 'h2', status: 'AWAITING_REVIEW', change: { round: 0, verdict: 'rework' } },
+    ]);
+    expect(milestonesOf(before, after)).toEqual([
+      { kind: 'handover_milestone', sourceKey: 'review:h1:0:approve' },
+      { kind: 'review_failed', sourceKey: 'review:h2:0:rework' },
+    ]);
+  });
+
+  it('tells it a specialist asked it a question, once per question', () => {
+    const quiet = state([LEAD, { id: 'qa', kind: 'tester' }]);
+    const asked = state([LEAD, { id: 'qa', kind: 'tester', openQuestions: 1 }], {
+      updatedAt: '2026-12-26T10:05:00.000Z',
+    });
+    const [question] = milestonesOf(quiet, asked);
+    expect(question).toEqual({
+      kind: 'specialist_question',
+      sourceKey: 'question:qa:asked:1:2026-12-26T10:05:00.000Z',
+    });
+    // A second question is a second event; the same state again tells nothing.
+    const again = state([LEAD, { id: 'qa', kind: 'tester', openQuestions: 2 }], {
+      updatedAt: '2026-12-26T10:06:00.000Z',
+    });
+    expect(milestonesOf(asked, again)[0]?.sourceKey).not.toBe(question?.sourceKey);
+    expect(milestonesOf(asked, asked)).toEqual([]);
+  });
+
+  it('tells it a plan the owner decided, from the effect, once per plan and decision', () => {
+    const run = state([LEAD]);
+    const approved = [{ type: 'plan-decided', planId: 'plan-1', status: 'approved' }] as never;
+    const back = [{ type: 'plan-decided', planId: 'plan-1', status: 'changes-requested' }] as never;
+    expect(milestonesOf(run, run, approved)).toEqual([
+      { kind: 'plan_decided', sourceKey: 'plan:plan-1:decided:approved' },
+    ]);
+    expect(milestonesOf(run, run, back)).toEqual([
+      { kind: 'plan_decided', sourceKey: 'plan:plan-1:decided:changes-requested' },
+    ]);
+    // No effect, no event: the plan being submitted is the owner's to decide, not the lead's news.
+    expect(milestonesOf(run, run, [{ type: 'plan-submitted', planId: 'plan-1' }] as never)).toEqual(
+      [],
+    );
+  });
+
+  it('tells it a failure the workflow sent to it, and a fix the workflow started or moved', () => {
+    const run = state([LEAD], { updatedAt: '2026-12-26T10:30:00.000Z' });
+    const toLead = (event: string) =>
+      [
+        {
+          type: 'failure-routed',
+          kind: 'to-lead',
+          event,
+          fixId: null,
+          fixerAgentRunId: null,
+          targetNodeId: null,
+          sourceNodeId: 'qa',
+          round: 2,
+          maxRounds: 2,
+          reason: 'rounds-used',
+        },
+      ] as never;
+    const [tests] = milestonesOf(run, run, toLead('tests-failed'));
+    expect(tests?.kind).toBe('checks_failed');
+    expect(tests?.sourceKey).toBe(
+      'failure:run-1:to-lead:tests-failed:qa:rounds-used:2:2026-12-26T10:30:00.000Z',
+    );
+    expect(milestonesOf(run, run, toLead('review-rework'))[0]?.kind).toBe('review_failed');
+    // The same failure at another time is another event.
+    const later = state([LEAD], { updatedAt: '2026-12-26T11:30:00.000Z' });
+    expect(milestonesOf(later, later, toLead('tests-failed'))[0]?.sourceKey).not.toBe(
+      tests?.sourceKey,
+    );
+    const fix = (kind: string, fixerAgentRunId: string | null) =>
+      [
+        {
+          type: 'failure-routed',
+          kind,
+          event: 'tests-failed',
+          fixId: 'fix-1',
+          fixerAgentRunId,
+          targetNodeId: 'helpers',
+          sourceNodeId: 'qa',
+          round: 1,
+          maxRounds: 2,
+          reason: null,
+        },
+      ] as never;
+    expect(milestonesOf(run, run, fix('fix-started', 'h9'))).toEqual([
+      { kind: 'handover_milestone', sourceKey: 'fix:fix-1:fix-started:h9' },
+    ]);
+    expect(milestonesOf(run, run, fix('rerouted', null))).toEqual([
+      { kind: 'handover_milestone', sourceKey: 'fix:fix-1:rerouted:lead' },
+    ]);
+  });
+
   it('only makes keys the event table accepts', () => {
     const before = state([LEAD, { id: 'h1', openQuestions: 1 }]);
     const after = state(
@@ -130,7 +248,26 @@ describe('milestonesOf', () => {
       ],
       { status: 'FAILED' },
     );
-    const all = [...milestonesOf(null, after), ...milestonesOf(before, after)];
+    const effects = [
+      { type: 'plan-decided', planId: 'p1', status: 'approved' },
+      {
+        type: 'failure-routed',
+        kind: 'to-lead',
+        event: 'merge-conflict',
+        fixId: null,
+        fixerAgentRunId: null,
+        targetNodeId: null,
+        sourceNodeId: null,
+        round: null,
+        maxRounds: null,
+        reason: null,
+      },
+    ] as never;
+    const all = [
+      ...milestonesOf(null, after),
+      ...milestonesOf(before, after),
+      ...milestonesOf(before, after, effects),
+    ];
     expect(all.length).toBeGreaterThan(3);
     for (const m of all)
       expect(ProjectLeadSourceKeySchema.safeParse(m.sourceKey).success).toBe(true);

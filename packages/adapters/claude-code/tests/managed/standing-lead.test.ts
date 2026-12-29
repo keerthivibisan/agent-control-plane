@@ -84,9 +84,23 @@ describe('the standing lead’s tool definitions', () => {
       Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
     expect(keysOf('yield_lead')).toEqual(['runId', 'handledEventIds', 'noteUpdates']);
     expect(keysOf('ask_owner')).toEqual(['runId', 'question']);
-    // Not the lead's usual set: no plan, no re-route, no review-loop ask_owner of the change kind.
-    expect(tools.map((t) => t.name)).not.toContain('submit_plan');
-    expect(tools.map((t) => t.name)).not.toContain('reroute_fix');
+    // ADR-0046 §12: the plan (when no planner is separate) and the fix re-route are offered, each
+    // run-scoped; the review loop's own ask_owner of the change kind is not (ask_owner is the
+    // durable question). The planner's, helpers' and reviewers' tools are not the lead's.
+    expect(keysOf('submit_plan')).toContain('runId');
+    expect(keysOf('reroute_fix')).toEqual(['fixId', 'changeId', 'to', 'note', 'runId']);
+    for (const name of ['post_review', 'submit_review', 'report_work', 'ask_lead']) {
+      expect(tools.map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('says how the standing use of submit_plan and reroute_fix differs from the lead’s own', () => {
+    const tools = standingLeadToolDefinitions(() => Promise.resolve(''));
+    const text = (name: string) => tools.find((t) => t.name === name)?.description ?? '';
+    expect(text('submit_plan')).toContain('no separate planner');
+    expect(text('submit_plan')).toContain('Pass runId');
+    expect(text('reroute_fix')).toContain('changeId');
+    expect(text('reroute_fix')).toContain('Pass runId');
   });
 
   it('tells the model about runId and the yield', () => {
@@ -136,12 +150,19 @@ describe('a standing lead’s session', () => {
     const gate = options.canUseTool;
     if (gate === undefined) throw new Error('no gate');
     const from = { ...toolOpts(), mcpServer: { name: 'acp', source: 'sdk' } } as never;
-    for (const name of ['yield_lead', 'ask_owner', 'list_agents', 'merge_change']) {
+    for (const name of [
+      'yield_lead',
+      'ask_owner',
+      'list_agents',
+      'merge_change',
+      'submit_plan',
+      'reroute_fix',
+    ]) {
       await expect(gate(`mcp__acp__${name}`, {}, from)).resolves.toMatchObject({
         behavior: 'allow',
       });
     }
-    for (const name of ['submit_plan', 'reroute_fix', 'report_work']) {
+    for (const name of ['report_work', 'post_review', 'submit_review']) {
       await expect(gate(`mcp__acp__${name}`, {}, from)).resolves.toMatchObject({
         behavior: 'deny',
       });

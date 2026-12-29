@@ -2,11 +2,16 @@ import {
   LeadToolInputs,
   STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   STANDING_LEAD_TOOL_NAMES,
-  STANDING_RUN_ID_NOTE,
+  standingTicketToolDescription,
   StandingLeadToolInputs,
   managedToolNames,
 } from '@acp/core';
-import type { LeadToolName, ManagedAgentSpec, StandingLeadToolName } from '@acp/core';
+import type {
+  LeadToolName,
+  ManagedAgentSpec,
+  StandingLeadTicketToolName,
+  StandingLeadToolName,
+} from '@acp/core';
 import { z } from 'zod';
 import { cleanFreeText } from './summary.js';
 
@@ -128,7 +133,10 @@ function descriptionOf(spec: ToolSpec, name: string): string {
   if (spec.standingLeadTools === undefined) return DESCRIPTIONS[name as LeadToolName];
   if (name === 'ask_owner' || name === 'yield_lead')
     return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
-  return `${DESCRIPTIONS[name as LeadToolName]} ${STANDING_RUN_ID_NOTE}`;
+  return standingTicketToolDescription(
+    name as StandingLeadTicketToolName,
+    DESCRIPTIONS[name as LeadToolName],
+  );
 }
 
 export function dynamicToolsFor(spec: ToolSpec): DynamicToolSpec[] {

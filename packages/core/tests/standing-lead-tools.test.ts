@@ -32,17 +32,21 @@ describe('the standing lead tool set', () => {
       expect(StandingLeadToolInputs[name]).toBeDefined();
     }
     expect(isStandingLeadTool('yield_lead')).toBe(true);
-    expect(isStandingLeadTool('submit_plan')).toBe(false);
+    // ADR-0046 step B: the run-scoped plan and fix tools are offered.
+    expect(isStandingLeadTool('submit_plan')).toBe(true);
+    expect(isStandingLeadTool('reroute_fix')).toBe(true);
+    expect(isStandingLeadTicketTool('reroute_fix')).toBe(true);
+    expect(isStandingLeadTool('report_work')).toBe(false);
     expect(isStandingLeadTicketTool('ask_owner')).toBe(false);
     expect(isStandingLeadTicketTool('merge_change')).toBe(true);
   });
 
-  it('offers only tools the lead already has, and none of the planner’s, helpers’ or re-routing', () => {
+  it('offers only tools the lead already has, and none of the planner’s, helpers’ or reviewers’', () => {
     for (const name of STANDING_LEAD_TICKET_TOOL_NAMES) {
       expect(LEAD_TOOL_NAMES).toContain(name);
       expect(LEAD_ROLE_TOOL_NAMES).toContain(name);
     }
-    for (const name of ['submit_plan', 'reroute_fix', 'report_work', 'post_review', 'ask_lead']) {
+    for (const name of ['report_work', 'post_review', 'submit_review', 'ask_lead']) {
       expect(isStandingLeadTool(name)).toBe(false);
     }
   });

@@ -67,6 +67,11 @@ export interface LeadWakeLoopDeps {
   logger: Logger;
   /** Limit of one turn; default `PROJECT_LEAD_TURN_TIMEOUT_MS`. */
   turnTimeoutMs?: number;
+  /**
+   * ADR-0046 §12: the run's workflow in words for the brief, or undefined when the run is not
+   * there or has none. It may throw: a turn then goes without it.
+   */
+  workflowOf?: (runId: string) => string | undefined;
   /** Injected for tests. */
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 }
@@ -277,8 +282,15 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
         repos.questions.setDelivery(lead.id, questionId, 'delivered');
       }
     }
+    let workflow: string | undefined;
+    try {
+      workflow = deps.workflowOf?.(runId);
+    } catch (error) {
+      deps.logger.log('warn', 'lead turn workflow unreadable', { runId, ...errorFields(error) });
+    }
     const ticket = ticketId === undefined ? undefined : readTicket(ticketId);
     const prompt = leadTurnBrief({
+      ...(workflow !== undefined && { workflow }),
       runId,
       ticketId: ticketId ?? '',
       ticket,
