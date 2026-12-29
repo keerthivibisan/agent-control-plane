@@ -2,6 +2,7 @@ import {
   STANDING_LEAD_INSTRUCTIONS,
   STANDING_LEAD_TICKET_TOOL_NAMES,
   STANDING_LEAD_TOOL_NAMES,
+  standingLeadToolsFor,
 } from '@acp/core';
 import type { ManagedAgentSpec, ManagedCallbacks, StandingLeadToolName } from '@acp/core';
 import type * as Sdk from '@anthropic-ai/claude-agent-sdk';
@@ -75,8 +76,11 @@ const toolOpts = (): Parameters<Sdk.CanUseTool>[2] => ({
 describe('the standing lead’s tool definitions', () => {
   it('offers the run-scoped ticket tools, ask_owner and yield_lead, and each ticket tool takes runId', () => {
     const tools = standingLeadToolDefinitions(() => Promise.resolve(''));
-    expect(tools.map((t) => t.name)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
-    for (const name of STANDING_LEAD_TICKET_TOOL_NAMES) {
+    // A strict project's lead gets no autonomy tool (ADR-0046 §6).
+    expect(tools.map((t) => t.name)).toEqual([...standingLeadToolsFor(undefined)]);
+    for (const name of standingLeadToolsFor(undefined).filter((n) =>
+      (STANDING_LEAD_TICKET_TOOL_NAMES as readonly string[]).includes(n),
+    )) {
       const keys = Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
       expect(keys).toContain('runId');
     }
@@ -122,7 +126,7 @@ describe('the standing lead’s tool definitions', () => {
       const res = await t.handler({ runId: 'run-1' }, {});
       expect(res).toEqual({ content: [{ type: 'text', text: `done: ${t.name}` }] });
     }
-    expect(calls.map(([n]) => n)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+    expect(calls.map(([n]) => n)).toEqual([...standingLeadToolsFor(undefined)]);
     expect(calls[0]?.[1]).toEqual({ runId: 'run-1' });
   });
 
@@ -141,7 +145,7 @@ describe('the standing lead’s tool definitions', () => {
 describe('a standing lead’s session', () => {
   it('gets the standing server only, and the lead’s usual tools are not offered', () => {
     const options = optionsFor(spec());
-    expect(servers.toolNames).toEqual([[...STANDING_LEAD_TOOL_NAMES]]);
+    expect(servers.toolNames).toEqual([[...standingLeadToolsFor(undefined)]]);
     expect(Object.keys(options.mcpServers ?? {})).toEqual(['acp']);
   });
 
@@ -182,5 +186,43 @@ describe('a standing lead’s session', () => {
     expect(STANDING_LEAD_INSTRUCTIONS).toContain('yield_lead');
     expect(STANDING_LEAD_INSTRUCTIONS).toContain('visible to the owner');
     expect(appended(withoutStandingTools())).not.toContain(STANDING_LEAD_INSTRUCTIONS);
+  });
+});
+
+describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
+  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop'];
+
+  it('offers none of the three to a strict project and all three in a guided or open one', () => {
+    const handler = () => Promise.resolve('');
+    const strict = standingLeadToolDefinitions(handler, standingLeadToolsFor(undefined));
+    for (const tool of AUTONOMY) expect(strict.map((t) => t.name)).not.toContain(tool);
+    for (const mode of ['guided', 'open'] as const) {
+      const tools = standingLeadToolDefinitions(handler, standingLeadToolsFor(mode));
+      expect(tools.map((t) => t.name)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+      for (const name of AUTONOMY) {
+        const keys = Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
+        expect(keys).toContain('runId');
+        expect(keys).toContain('reason');
+      }
+    }
+  });
+
+  it('puts the mode of the spec into the standing server, and the gate follows it', async () => {
+    for (const [mode, offered] of [
+      [undefined, false],
+      ['strict', false],
+      ['guided', true],
+      ['open', true],
+    ] as const) {
+      servers.toolNames.length = 0;
+      const options = optionsFor(spec(mode === undefined ? {} : { leadAutonomy: mode }));
+      const names = servers.toolNames[0] ?? [];
+      for (const tool of AUTONOMY) expect(names.includes(tool as never)).toBe(offered);
+      const gate = options.canUseTool;
+      if (gate === undefined) throw new Error('no gate');
+      const from = { ...toolOpts(), mcpServer: { name: 'acp', source: 'sdk' } } as never;
+      const verdict = await gate('mcp__acp__skip_block', { runId: 'r' }, from);
+      expect(verdict).toMatchObject({ behavior: offered ? 'allow' : 'deny' });
+    }
   });
 });

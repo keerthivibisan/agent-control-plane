@@ -10,6 +10,7 @@ import { createSessionScheduler } from '../../src/control/session-scheduler.js';
 import { createStandingLead, type StandingLead } from '../../src/lead/standing-lead.js';
 import { createLeadWakeLoop } from '../../src/lead/wake-loop.js';
 import { collectingLogger } from './engine-setup.js';
+import type { Logger } from '../../src/logger.js';
 
 /*
  * ADR-0046 §12 (step B): a project whose runs follow the standing lead, over a VM project with a
@@ -23,7 +24,7 @@ afterEach(async () => {
   for (const loop of loops.splice(0)) await loop.close();
 });
 
-export async function standingBoard() {
+export async function standingBoard(options: { controlLogger?: Logger } = {}) {
   const vm = fakeVmRuntime();
   const ref: {
     current: StandingLead | undefined;
@@ -40,6 +41,7 @@ export async function standingBoard() {
   const s = await setupBoard({
     files: FILES,
     vm,
+    ...(options.controlLogger !== undefined && { logger: options.controlLogger }),
     control: {
       standingLead: late,
       leadTurnTools: {
@@ -77,6 +79,7 @@ export async function standingBoard() {
       const state = s.control.peek(runId);
       return state === undefined ? undefined : workflowWords(state);
     },
+    autonomyOf: (runId) => s.control.autonomyBrief(runId),
     logger: log.logger,
   });
   loops.push(loop);

@@ -481,6 +481,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
             ? undefined
             : workflowWords(state);
         },
+        autonomyOf: (runId) => controlService.autonomyBrief(runId),
         ticketOf: (ticketId) => {
           const ticket = workspaceRepos.tickets.getById(ticketId);
           return ticket === undefined

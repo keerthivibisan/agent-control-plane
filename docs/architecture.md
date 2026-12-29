@@ -312,6 +312,32 @@ flowchart LR
   playbook; once any playbook exists both answer 409 `workflow_is_graph`, as over a graph in 0.5.0
   (ADR-0023 §9). A first `POST …/playbooks` makes the computed default and the new
   playbook in one transaction: a refusal leaves the project with no playbook.
+- **Lead autonomy, required blocks, the hold and decisions (ADR-0046 step D).** A project has a
+  lead autonomy: `strict` (the default, and what every existing and every newly made project has
+  until the setup wizard of step E), `guided` or `open` (`project_setup.lead_autonomy`, migration
+  0027; `PUT /api/projects/:id/setup` takes `leadAutonomy`, `null` meaning `strict`). A run copies
+  its project's mode at Start (`orchestration_runs.lead_autonomy`) and keeps it. A strict run is
+  exactly a 0.5.0 run: no hold, none of the new tools, no decision rows. An Agent block is
+  `required` or `optional` (`AgentNode.requirement`; a change reviewer is required unless the
+  owner marks it optional). In a `guided` or `open` run the lead may skip an optional block that
+  has not started (`skip_block`) and send a loop round once more (`repeat_loop`); the engine
+  refuses a required block, a block that has started or one the plan has a step for, a skip whose
+  cascade removes a required block, a Checks block or a started block, the planner, and any graph
+  that does not validate and compile. A standing run of a guided or open project whose playbook the
+  owner did not name at Start opens a **hold**: the run is PLANNING, no agent has started, and the
+  lead's first turn sees the project's playbooks. `choose_playbook` takes only a playbook the
+  owner marked `selectableByLead` whose graph passes the **floor** (the project's own flow's
+  required roles, Checks blocks, Author block, gates and per-role approval modes); in `open` it
+  may add up to 4 helper, tester or final-reviewer blocks from the owner's other playbooks, with the
+  engine's own arrows and the stricter approval mode. The hold closes on the lead's choice, the
+  owner's **Start with** (`POST /api/runs/:id/playbook`, CSRF; any playbook, no floor), the lead
+  being switched off, 10 minutes (`PLAYBOOK_HOLD_MS`), or a restart. Its time is not run time
+  (`runTimeoutMs`). The accepted choice or skip replaces the run's graph snapshot in the same
+  transaction that records the decision (`run_decisions`: kind, who, the subject's id and name,
+  the lead's reason capped at 300 characters, the time); a restart reads the stored snapshot and
+  never replays decisions. `GET /api/runs/:id/decisions` and the run detail list them; the run page
+  and the plan approval show the playbook, who chose it and every decision, and the lead's reason
+  is data: quoted in later briefs and never logged.
 - **Several planners (ADR-0037 §4).** Each planner's plan is stored as a plan option
   (`ticket_plan_options`, migration 0016) and shown side by side on the ticket page. The owner
   approves one (`POST /api/tickets/:id/plan-options/decision` with `planOptionId`), which becomes

@@ -6,6 +6,7 @@ import {
   PlaybookNameSchema,
   PlaybookTicketTypesSchema,
 } from '../workspace/playbook.js';
+import { RunDecisionSchema } from '../workspace/autonomy.js';
 import { WorkflowGraphSchema, WorkflowGraphV3Schema } from '../workspace/workflow-graph.js';
 
 /**
@@ -87,3 +88,14 @@ export const SetPlaybookTypesRequestSchema = z
   .object({ ticketTypes: PlaybookTicketTypesSchema })
   .strict();
 export type SetPlaybookTypesRequest = z.infer<typeof SetPlaybookTypesRequestSchema>;
+
+/**
+ * POST `/api/runs/:id/playbook` (ADR-0046 §7.4): the owner closes a run's open hold and starts it
+ * with this playbook (the one the run has, or another). Only while the hold is open.
+ */
+export const StartWithPlaybookRequestSchema = z.object({ playbookId: PlaybookIdSchema }).strict();
+export type StartWithPlaybookRequest = z.infer<typeof StartWithPlaybookRequestSchema>;
+
+/** GET `/api/runs/:id/decisions` (ADR-0046 §9): the run's decisions, in order. */
+export const RunDecisionsResponseSchema = z.object({ decisions: z.array(RunDecisionSchema) });
+export type RunDecisionsResponse = z.infer<typeof RunDecisionsResponseSchema>;

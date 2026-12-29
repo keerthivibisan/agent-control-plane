@@ -108,6 +108,11 @@ export interface NodePatch {
   provider?: ManagedProviderId | null;
   /** ADR-0039: the ticket types an agent runs for; null or every type: all (the field is dropped). */
   ticketTypes?: TicketType[] | null;
+  /**
+   * ADR-0046 §4.1: whether the lead may leave an agent block out of a run; null: the role's default
+   * (a change reviewer is required, every other block optional), so the field is dropped.
+   */
+  requirement?: 'required' | 'optional' | null;
 }
 
 const TICKET_TYPE_ORDER: readonly TicketType[] = ['feature', 'bug', 'chore', 'harness'];
@@ -812,6 +817,12 @@ function withTicketTypes(node: AgentBlock, types: TicketType[] | null): AgentBlo
     : { ...rest, ticketTypes: set };
 }
 
+/** ADR-0046 §4.1: stored only when it differs from the role's default; null drops it. */
+function withRequirement(node: AgentBlock, value: 'required' | 'optional' | null): AgentBlock {
+  const { requirement: _old, ...rest } = node;
+  return value === null ? rest : { ...rest, requirement: value };
+}
+
 /** Applies the patch's fields that the node has; the others are ignored. */
 export function patchNode(node: GraphNode, patch: NodePatch): GraphNode {
   switch (node.type) {
@@ -827,9 +838,11 @@ export function patchNode(node: GraphNode, patch: NodePatch): GraphNode {
       };
       const typed =
         patch.ticketTypes === undefined ? next : withTicketTypes(next, patch.ticketTypes);
-      if (patch.pool === undefined) return typed;
+      const required =
+        patch.requirement === undefined ? typed : withRequirement(typed, patch.requirement);
+      if (patch.pool === undefined) return required;
       // The pool flag is stored only when set, as core's migration writes it.
-      const { pool: _old, ...rest } = typed;
+      const { pool: _old, ...rest } = required;
       return patch.pool ? { ...rest, pool: true } : rest;
     }
     case 'plan-approval':

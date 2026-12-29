@@ -896,4 +896,32 @@ run (`dispatch` in the answer says which).
   scheduler calls the recovery yet.
 - **Not yet shown.** Nothing here has run against a real lead session; the first step has none.
 
+### Lead autonomy, required blocks and the playbook hold (ADR-0046 step D) [implemented]
+
+What the lead may decide is set by the owner, per project, and checked by the engine on every
+call, not by what a ticket or a lead says.
+
+- **The mode is the owner's.** `leadAutonomy` is set only by `PUT /api/projects/:id/setup` (CSRF).
+  No lead tool and no ticket text can change it, a requirement, a playbook or its `selectableByLead`
+  flag. A run keeps the mode it started with. `strict` is the default for every project and offers
+  none of the three tools.
+- **The floor.** `choose_playbook` takes only an owner-marked `selectableByLead` playbook that has
+  every required role (a change reviewer by default), every Checks block of the project's own
+  flow (same checks, same place), the Author block and the gates it has, and no looser per-role
+  approval mode. A choice that misses any part is refused with the part named, and nothing changes.
+- **Required and started blocks stay.** `skip_block` refuses a required block, a Checks block (also
+  through a cascade), the planner, a block that has started or has a plan step, a change in a gate's
+  arrows and a graph that does not validate. `repeat_loop` shares `request_rework`'s round count.
+- **Open is bounded.** At most 4 helper, tester or final-reviewer blocks from the owner's other
+  playbooks, with the engine's own arrows and the stricter approval mode of the same role. Open
+  cannot add a role the owner does not already have in a playbook.
+- **The hold has an end.** 10 minutes, then the run starts with its own playbook. The owner can end
+  it at any time with **Start with** (CSRF, any of their playbooks).
+- **The lead's reason is data.** At most 300 characters, stored with the decision, shown to the
+  owner as text, quoted when it reaches a later brief, and never written to a log (a test checks
+  it). The decision rows are removed with the run.
+- **No new execution surface.** The tools change the run's graph only through the pure
+  `skipBlocks`, `composeOpenTeam` and the validator. No command, file write or network call.
+- **Adversarial cases.** See "Lead autonomy" in [testing/adversarial.md](testing/adversarial.md).
+
 See [orchestration-lifecycle.md](orchestration-lifecycle.md).

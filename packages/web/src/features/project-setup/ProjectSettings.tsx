@@ -1,3 +1,9 @@
+import {
+  MANAGED_PROVIDERS,
+  approvalsOf,
+  type LeadAutonomy,
+  type ManagedProviderId,
+} from '@acp/core';
 import { approvalsOf, type ManagedProviderId } from '@acp/core';
 import type { ContextCandidateDto, ProjectAgentSetupDto, ProjectDto } from '@acp/core/api';
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
@@ -35,6 +41,7 @@ import {
 } from '../../lib/api';
 import {
   BRANCHING_COPY,
+  LEAD_AUTONOMY_COPY,
   PROJECT_SETUP_COPY,
   PROVIDER_COPY,
   SETUP_WIZARD_COPY,
@@ -48,7 +55,7 @@ import type { QueryState } from '../../lib/query-store';
 import { href } from '../../lib/router';
 import { ActionError } from '../control/bits';
 import { useSetupAction } from './actions';
-import { TextField } from './fields';
+import { ChoiceCards, TextField } from './fields';
 import { isMissingFolder, MissingFolderNotice } from './MissingFolderNotice';
 import { ContextPicker } from './SetupSections';
 import { RemoveProjectButton } from './RemoveProject';
@@ -185,7 +192,12 @@ function SettingsForm({
   const savedProvider = effectiveProvider(undefined, setup.provider);
   const [provider, setProvider] = useState<ManagedProviderId>(savedProvider);
   const providerChanged = provider !== savedProvider;
-  const dirty = !sameSettings(draft, saved) || branchingChanged || providerChanged;
+  // ADR-0046 §3: strict when the setup names none. Choosing strict again saves null.
+  const savedAutonomy: LeadAutonomy = setup.leadAutonomy ?? 'strict';
+  const [autonomy, setAutonomy] = useState<LeadAutonomy>(savedAutonomy);
+  const autonomyChanged = autonomy !== savedAutonomy;
+  const dirty =
+    !sameSettings(draft, saved) || branchingChanged || providerChanged || autonomyChanged;
 
   const change = (patch: Partial<SetupDraft>) => {
     setJustSaved(false);
@@ -205,9 +217,13 @@ function SettingsForm({
     // Absent keeps the stored strategy; `null` removes it (None).
     const withBranching = branchingChanged ? { ...r.request, branching: b.branching } : r.request;
     // Absent keeps the stored provider; `null` removes it (Claude Code).
-    const request = providerChanged
+    const withProvider = providerChanged
       ? { ...withBranching, provider: provider === 'claude-code' ? null : provider }
       : withBranching;
+    // Absent keeps the stored mode; `null` sets it back to strict.
+    const request = autonomyChanged
+      ? { ...withProvider, leadAutonomy: autonomy === 'strict' ? null : autonomy }
+      : withProvider;
     if ((await save.run(project.id, request)) !== null) setJustSaved(true);
   };
 
@@ -271,6 +287,25 @@ function SettingsForm({
         />
       </Card>
       <Card
+        title={LEAD_AUTONOMY_COPY.card.title}
+        tip={LEAD_AUTONOMY_COPY.card.tip}
+        description={LEAD_AUTONOMY_COPY.card.description}
+        testId="settings-autonomy"
+      >
+        <ChoiceCards
+          legend={LEAD_AUTONOMY_COPY.legend}
+          name="lead-autonomy"
+          value={autonomy}
+          options={LEAD_AUTONOMY_COPY.options}
+          columns={3}
+          hint={LEAD_AUTONOMY_COPY.needsLead}
+          onChange={(next) => {
+            setJustSaved(false);
+            setAutonomy(next);
+          }}
+        />
+      </Card>
+      <Card
         title={BRANCHING_COPY.card.title}
         tip={BRANCHING_COPY.card.tip}
         description={BRANCHING_COPY.card.description}
@@ -305,6 +340,7 @@ function SettingsForm({
                 setDraft(saved);
                 setBranching(savedBranching);
                 setProvider(savedProvider);
+                setAutonomy(savedAutonomy);
                 setErrors({});
               }}
               disabled={save.pending}

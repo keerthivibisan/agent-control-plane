@@ -4,6 +4,7 @@ import {
   STANDING_LEAD_INSTRUCTIONS,
   STANDING_LEAD_TICKET_TOOL_NAMES,
   STANDING_LEAD_TOOL_NAMES,
+  standingLeadToolsFor,
 } from '@acp/core';
 import type { ManagedAgentSpec, StandingLeadToolHandler } from '@acp/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,10 +18,14 @@ const standing = (handler: StandingLeadToolHandler = vi.fn(() => Promise.resolve
 describe('the standing lead’s dynamic tools', () => {
   it('offers its own set, with runId on each ticket tool, and not the lead’s usual one', () => {
     const tools = dynamicToolsFor(standing());
-    expect(tools.map((t) => t.name)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+    expect(tools.map((t) => t.name)).toEqual([...standingLeadToolsFor(undefined)]);
     const props = (name: string) =>
       Object.keys(tools.find((t) => t.name === name)?.inputSchema['properties'] ?? {});
-    for (const name of STANDING_LEAD_TICKET_TOOL_NAMES) expect(props(name)).toContain('runId');
+    for (const name of standingLeadToolsFor(undefined)) {
+      if ((STANDING_LEAD_TICKET_TOOL_NAMES as readonly string[]).includes(name)) {
+        expect(props(name)).toContain('runId');
+      }
+    }
     expect(props('yield_lead')).toEqual(['runId', 'handledEventIds', 'noteUpdates']);
     expect(props('ask_owner')).toEqual(['runId', 'question']);
     for (const tool of tools) expect(tool.inputSchema['additionalProperties']).toBe(false);
@@ -96,5 +101,71 @@ describe('the standing lead’s instructions', () => {
     expect(STANDING_LEAD_INSTRUCTIONS).toContain('yield_lead');
     expect(STANDING_LEAD_INSTRUCTIONS).toContain('runId');
     expect(STANDING_LEAD_INSTRUCTIONS).toContain('visible to the owner');
+  });
+});
+
+describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
+  const AUTONOMY = ['choose_playbook', 'skip_block', 'repeat_loop'];
+  const names = (autonomy?: 'strict' | 'guided' | 'open') =>
+    dynamicToolsFor(
+      makeSpec({
+        kind: 'lead',
+        standingLeadTools: vi.fn(() => Promise.resolve('ok')),
+        ...(autonomy !== undefined && { leadAutonomy: autonomy }),
+      }),
+    ).map((t) => t.name);
+
+  it('offers none of the three tools to a strict project, or when the mode is unset', () => {
+    for (const mode of [undefined, 'strict'] as const) {
+      for (const tool of AUTONOMY) expect(names(mode)).not.toContain(tool);
+    }
+  });
+
+  it('offers all three, with runId, in a guided or open project, and nothing else changes', () => {
+    for (const mode of ['guided', 'open'] as const) {
+      expect(names(mode)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+    }
+    const tools = dynamicToolsFor(
+      makeSpec({
+        kind: 'lead',
+        leadAutonomy: 'guided',
+        standingLeadTools: vi.fn(() => Promise.resolve('ok')),
+      }),
+    );
+    const props = (name: string) =>
+      Object.keys(tools.find((t) => t.name === name)?.inputSchema['properties'] ?? {});
+    expect(props('choose_playbook')).toEqual(
+      expect.arrayContaining(['playbook', 'reason', 'addBlocks', 'runId']),
+    );
+    expect(props('skip_block')).toEqual(expect.arrayContaining(['block', 'reason', 'runId']));
+    expect(props('repeat_loop')).toEqual(expect.arrayContaining(['loop', 'reason', 'runId']));
+  });
+
+  it('does not run a tool that the mode did not offer', async () => {
+    const handler = vi.fn(() => Promise.resolve('ok'));
+    const strict = makeSpec({ kind: 'lead', standingLeadTools: handler });
+    const res = await callLeadTool(strict, {
+      tool: 'skip_block',
+      namespace: null,
+      arguments: { runId: 'r', block: 'b', reason: 'x' },
+    });
+    expect(res.success).toBe(false);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('gives the run lead skip_block and repeat_loop in a guided project, and not choose_playbook', () => {
+    const leadTools = () => Promise.resolve('ok');
+    const lead = (autonomy?: 'strict' | 'guided') =>
+      dynamicToolsFor(
+        makeSpec({
+          kind: 'lead',
+          leadTools,
+          ...(autonomy !== undefined && { leadAutonomy: autonomy }),
+        }),
+      ).map((t) => t.name);
+    expect(lead('guided')).toEqual(expect.arrayContaining(['skip_block', 'repeat_loop']));
+    expect(lead('guided')).not.toContain('choose_playbook');
+    expect(lead('strict')).not.toContain('skip_block');
+    expect(lead()).not.toContain('repeat_loop');
   });
 });

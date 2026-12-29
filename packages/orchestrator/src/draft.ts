@@ -1,10 +1,13 @@
 import type {
   AgentRunStatus,
   CompileContext,
+  LeadAutonomy,
   OrchestrationRun,
   PermissionDecision,
   ProjectApprovals,
   ProjectWorkflow,
+  RunDecision,
+  RunPlaybook,
   RunStatus,
   TicketPlan,
   AnyWorkflowGraph,
@@ -59,6 +62,8 @@ import type {
   FollowUpState,
   OwnerWait,
   PlanOption,
+  RecordedFailure,
+  RunHold,
   RunIntegration,
   RunLimits,
   RunState,
@@ -100,8 +105,8 @@ export class Draft {
   /** The run's approval policy (`RunState.approvalPolicy`, ADR-0021). */
   readonly approvalPolicy: ProjectApprovals | undefined;
   /** The run's graph snapshot and its compile context (`RunState.graph`, ADR-0023). */
-  readonly graph: AnyWorkflowGraph | undefined;
-  readonly graphContext: CompileContext | undefined;
+  graph: AnyWorkflowGraph | undefined;
+  graphContext: CompileContext | undefined;
   /** Helper nodes of each submitted plan's steps (`RunState.planStepHelpers`). */
   planStepHelpers: Record<string, readonly WorkflowNodeId[]> | undefined;
   /** Researchers' findings notes by agent run (`RunState.findingsByAgent`, ADR-0037 §3). */
@@ -120,6 +125,13 @@ export class Draft {
   fixes: EngineFix[] | undefined;
   /** Fix rounds per When arrow and lineage (`RunState.failureRounds`, ADR-0038 §4). */
   failureRounds: Record<string, number> | undefined;
+  /** ADR-0046: the lead autonomy mode, the open hold, the decisions and the replaced playbook. */
+  leadAutonomy: LeadAutonomy | undefined;
+  hold: RunHold | undefined;
+  decisions: RunDecision[] | undefined;
+  playbook: RunPlaybook | undefined;
+  /** The last failure routed along each When arrow (`RunState.lastFailures`, ADR-0046 §6.3). */
+  lastFailures: Record<string, RecordedFailure> | undefined;
   readonly effects: EngineEffect[] = [];
   private readonly nowIso: string;
   private readonly hadPlans: boolean;
@@ -169,6 +181,11 @@ export class Draft {
     this.planOptions = state.planOptions?.map((o) => ({ ...o }));
     this.fixes = state.fixes?.map((f) => ({ ...f }));
     this.failureRounds = state.failureRounds === undefined ? undefined : { ...state.failureRounds };
+    this.leadAutonomy = state.leadAutonomy;
+    this.hold = state.hold;
+    this.decisions = state.decisions === undefined ? undefined : [...state.decisions];
+    this.playbook = state.playbook;
+    this.lastFailures = state.lastFailures === undefined ? undefined : { ...state.lastFailures };
     for (const a of this.agents) if (a.change !== undefined) a.change = { ...a.change };
     this.activeAtStart = new Set(
       state.agents.filter((a) => isActiveAgentStatus(a.status)).map((a) => a.id),
@@ -457,6 +474,9 @@ export class Draft {
     // run first and the held planners (or planning lead) start after them; with several planners
     // the run fails only when none is left and no plan option waits.
     if (status === 'PLANNING' || status === 'PLAN_REVIEW') {
+      // ADR-0046 §7: while the hold is open nothing has started: the run waits for the lead's
+      // choice, the owner's or a closing reason, and no agent is missing yet.
+      if (this.hold !== undefined) return;
       advancePrePlan(this);
       openPlanReviewIfReady(this);
       const planner = this.planningAgent();
@@ -551,7 +571,8 @@ export class Draft {
    * helper starting), so its length is known to the millisecond of that command.
    */
   trackOwnerWait(): void {
-    const waiting = waitsOnlyForOwner(this);
+    // ADR-0046 §7: the time a run waits for the playbook choice is not the run's own time either.
+    const waiting = this.hold !== undefined || waitsOnlyForOwner(this);
     const wait = this.ownerWait;
     if (waiting && (wait === undefined || wait.since === null)) {
       this.ownerWait = { since: this.now, totalMs: wait?.totalMs ?? 0 };
@@ -661,6 +682,22 @@ export class Draft {
     });
   }
 
+  /**
+   * ADR-0046 §9: records one decision of this run, numbered after the last. The reason is the
+   * lead's own short text (or empty for what the app decided); it never reaches a log.
+   */
+  decide(
+    kind: RunDecision['kind'],
+    by: RunDecision['by'],
+    subject: RunDecision['subject'],
+    reason: string,
+  ): RunDecision {
+    const seq = (this.decisions?.at(-1)?.seq ?? 0) + 1;
+    const decision: RunDecision = { seq, kind, by, subject, reason, at: this.now };
+    this.decisions = [...(this.decisions ?? []), decision];
+    return decision;
+  }
+
   /** Emits `remove-review-checkout` for reviewers that ended in this command, after any abort. */
   flushCheckoutRemovals(): void {
     for (const agentRunId of this.endedReviewers.splice(0)) {
@@ -697,6 +734,11 @@ export class Draft {
     if (this.planOptions !== undefined) state.planOptions = this.planOptions;
     if (this.fixes !== undefined) state.fixes = this.fixes;
     if (this.failureRounds !== undefined) state.failureRounds = this.failureRounds;
+    if (this.leadAutonomy !== undefined) state.leadAutonomy = this.leadAutonomy;
+    if (this.hold !== undefined) state.hold = this.hold;
+    if (this.decisions !== undefined) state.decisions = this.decisions;
+    if (this.playbook !== undefined) state.playbook = this.playbook;
+    if (this.lastFailures !== undefined) state.lastFailures = this.lastFailures;
     return state;
   }
 

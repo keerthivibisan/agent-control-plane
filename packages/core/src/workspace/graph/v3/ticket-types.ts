@@ -59,13 +59,33 @@ export interface SpecialisedGraph {
  * When arrows from or to a removed block go with it, so that failure goes to the lead.
  */
 export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): SpecialisedGraph {
+  const drop = graph.nodes.filter((n) => !runsForTicket(n, type)).map((n) => n.id);
+  if (!graph.nodes.some((n) => n.type === 'agent' && n.ticketTypes !== undefined)) {
+    return { graph, skipped: [] };
+  }
+  const shrunk = shrink(graph, drop);
+  return {
+    graph: { ...graph, nodes: shrunk.nodes.map(withoutTicketTypes), edges: shrunk.edges },
+    skipped: graph.nodes.filter((n) => shrunk.removed.has(n.id)),
+  };
+}
+
+interface Shrunk {
+  nodes: WorkflowNodeV3[];
+  edges: WorkflowEdgeV3[];
+  removed: Set<WorkflowNodeId>;
+  planRedrawn: boolean;
+}
+
+/**
+ * Removes `drop` and what then has no role or input (steps 1 to 4 of `specialiseForTicket`),
+ * until nothing changes. The shared cascade of a ticket type and of the lead's `skip_block`.
+ */
+function shrink(graph: WorkflowGraphV3, dropIds: readonly WorkflowNodeId[]): Shrunk {
   let nodes = graph.nodes;
   let edges = graph.edges;
   const skipped = new Set<WorkflowNodeId>();
-  let drop = nodes.filter((n) => !runsForTicket(n, type)).map((n) => n.id);
-  if (!nodes.some((n) => n.type === 'agent' && n.ticketTypes !== undefined)) {
-    return { graph, skipped: [] };
-  }
+  let drop = [...dropIds];
   const hadRole = new Set([...deriveRoles(graph)].filter(([, r]) => r.ok).map(([id]) => id));
   const hadPlanner = [...deriveRoles(graph).values()].some((r) => r.claims.includes('planner'));
   const usedIds = new Set(edges.map((e) => e.id));
@@ -85,12 +105,57 @@ export function specialiseForTicket(graph: WorkflowGraphV3, type: TicketType): S
       .map((n) => n.id);
   }
   const roles = deriveRoles({ nodes, edges });
+  let planRedrawn = false;
   if (hadPlanner && ![...roles.values()].some((r) => r.claims.includes('planner'))) {
     edges = redrawPlanPath(nodes, edges, usedIds);
+    planRedrawn = true;
   }
+  // Nothing removed: hand back the same arrays, so a graph that stays is the one it was.
+  if (skipped.size === 0)
+    return { nodes: graph.nodes, edges: graph.edges, removed: skipped, planRedrawn };
+  return { nodes: [...nodes], edges: [...edges], removed: skipped, planRedrawn };
+}
+
+const GATE_NODE_TYPES = new Set(['ticket', 'plan-approval', 'ticket-merge', 'owner-merge', 'done']);
+
+/** What `skipBlocks` did, so the caller can judge it (ADR-0046 §6.2). */
+export interface SkipResult {
+  /** The graph without the skipped blocks and what depended on them. */
+  graph: WorkflowGraphV3;
+  /** Every block removed, in graph order: the ones asked for, then the ones that lost their role or input. */
+  removed: WorkflowNodeV3[];
+  /** The plan path was redrawn because the planner went. */
+  planRedrawn: boolean;
+  /** Arrows between a gate and a block that stays that the removal took away. */
+  gateArrowsLost: WorkflowEdgeV3[];
+}
+
+/**
+ * ADR-0046 §6.2: the graph without the Agent blocks `ids` and what depended on them (arrows,
+ * blocks left with no role or input, an orphaned change-level Checks block, a redrawn plan path
+ * when the planner goes): `specialiseForTicket`'s cascade, for one run's decision. Pure. It does
+ * not judge the result: the caller refuses a cascade that removes a required block or a Checks
+ * block, changes a gate's arrows, or leaves a graph that does not validate and compile. Ids that
+ * are not Agent blocks are ignored (only an Agent block can be skipped).
+ */
+export function skipBlocks(graph: WorkflowGraphV3, ids: readonly WorkflowNodeId[]): SkipResult {
+  const agents = new Set(graph.nodes.filter((n) => n.type === 'agent').map((n) => n.id));
+  const shrunk = shrink(
+    graph,
+    ids.filter((id) => agents.has(id)),
+  );
+  const after = new Set(shrunk.edges.map((e) => e.id));
+  const gateIds = new Set(graph.nodes.filter((n) => GATE_NODE_TYPES.has(n.type)).map((n) => n.id));
+  const gateArrowsLost = graph.edges.filter((e) => {
+    if (after.has(e.id)) return false;
+    const touchesGate = gateIds.has(e.from) || gateIds.has(e.to);
+    return touchesGate && !shrunk.removed.has(e.from) && !shrunk.removed.has(e.to);
+  });
   return {
-    graph: { ...graph, nodes: nodes.map(withoutTicketTypes), edges },
-    skipped: graph.nodes.filter((n) => skipped.has(n.id)),
+    graph: { ...graph, nodes: shrunk.nodes, edges: shrunk.edges },
+    removed: graph.nodes.filter((n) => shrunk.removed.has(n.id)),
+    planRedrawn: shrunk.planRedrawn,
+    gateArrowsLost,
   };
 }
 

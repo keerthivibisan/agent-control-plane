@@ -12,10 +12,12 @@ import {
   isLeadUnavailable,
   projectLeadPaths,
   projectLeadSchemas,
+  projectSetupPaths,
+  projectSetupSchemas,
   setProjectLeadEnabled,
   applyLeadTemplate,
 } from '../../lib/api';
-import { LEAD_COPY } from '../../lib/copy';
+import { LEAD_AUTONOMY_COPY, LEAD_COPY } from '../../lib/copy';
 import { href } from '../../lib/router';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { ConfirmAction } from '../control/bits';
@@ -196,12 +198,38 @@ function Status({ lead, actions }: { lead: Lead; actions: Actions }) {
   );
 }
 
+/**
+ * ADR-0046 §3: how much the lead may decide in this project, read from the project's setup, with
+ * a link to the one place that changes it. A server from before it answers without the field,
+ * which reads as strict.
+ */
+function AutonomyCard({ projectId }: { projectId: string }) {
+  const setup = useApiQuery(projectSetupPaths.setup(projectId), projectSetupSchemas.setup).data;
+  if (setup === undefined) return null;
+  const mode = setup.leadAutonomy ?? 'strict';
+  const A = LEAD_AUTONOMY_COPY;
+  return (
+    <Card title={A.card.title} description={A.card.tip} testId="lead-autonomy">
+      <div className="flex flex-wrap items-center gap-3">
+        <Pill tone={mode === 'strict' ? 'neutral' : 'accent'} testId="lead-autonomy-mode">
+          {A.word[mode]}
+        </Pill>
+        <span className={hintClass}>{A.options.find((o) => o.value === mode)?.hint}</span>
+        <a className="text-accent underline" href={href.projectSettings(projectId)}>
+          {A.card.change}
+        </a>
+      </div>
+    </Card>
+  );
+}
+
 function LeadBody({ lead, actions }: { lead: Lead; actions: Actions }) {
   const hasHistory =
     lead.notes.length > 0 || lead.turns.length > 0 || lead.openQuestions.length > 0;
   return (
     <div className="flex flex-col gap-4">
       <OptIn lead={lead} actions={actions} />
+      {lead.enabled ? <AutonomyCard projectId={lead.projectId} /> : null}
       {lead.enabled || hasHistory ? (
         <>
           <Status lead={lead} actions={actions} />

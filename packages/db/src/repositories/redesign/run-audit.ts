@@ -1,5 +1,7 @@
 import {
   ApprovalModeSchema,
+  IsoTimestampSchema,
+  LeadAutonomySchema,
   ChangeReviewerModeSchema,
   ManagedProviderIdSchema,
   ProjectAgentSetupSchema,
@@ -15,6 +17,8 @@ import {
   type ApprovalMode,
   type ChangeReviewerMode,
   type CompileContext,
+  type IsoTimestamp,
+  type LeadAutonomy,
   type ProjectApprovals,
   type ProjectWorkflow,
   type WorkflowNodeId,
@@ -79,6 +83,62 @@ export interface StoredRunSnapshot extends StoredRunLimits {
    */
   graph?: AnyWorkflowGraph;
   graphContext?: CompileContext;
+  /**
+   * ADR-0046 §3: the lead autonomy mode the run started under. Absent for `strict` and for runs
+   * before it (the engine's `RunState.leadAutonomy`).
+   */
+  leadAutonomy?: LeadAutonomy;
+  /**
+   * ADR-0046 §7: an open playbook hold (the engine's `RunState.hold`): when it opened and the
+   * briefs the run starts with (made from the ticket's own text, which the app stores), so the
+   * owner's Continue can start the playbook after a restart. `recovered`: a restart ended the wait.
+   * Present only while the hold is open or waiting for that Continue.
+   */
+  hold?: StoredRunHold;
+}
+
+/** The stored part of a run's hold (ADR-0046 §7.5). */
+export interface StoredRunHold {
+  openedAt: IsoTimestamp;
+  recovered?: true;
+  ticket?: { leadPrompt: string; plannerPrompt?: string; researcherPrompt?: string };
+}
+
+const BRIEF_MAX = 200_000;
+
+/** The stored hold, checked by hand (this package has no schema library of its own). */
+function parseStoredHold(value: unknown): StoredRunHold | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const opened = IsoTimestampSchema.safeParse(raw['openedAt']);
+  if (!opened.success) return null;
+  const hold: StoredRunHold = { openedAt: opened.data };
+  const allowed = new Set(['openedAt', 'recovered', 'ticket']);
+  if (Object.keys(raw).some((k) => !allowed.has(k))) return null;
+  if (raw['recovered'] !== undefined) {
+    if (raw['recovered'] !== true) return null;
+    hold.recovered = true;
+  }
+  const ticket = raw['ticket'];
+  if (ticket !== undefined) {
+    if (typeof ticket !== 'object' || ticket === null || Array.isArray(ticket)) return null;
+    const t = ticket as Record<string, unknown>;
+    const brief = (v: unknown): v is string => typeof v === 'string' && v.length <= BRIEF_MAX;
+    if (
+      Object.keys(t).some((k) => !['leadPrompt', 'plannerPrompt', 'researcherPrompt'].includes(k))
+    ) {
+      return null;
+    }
+    if (!brief(t['leadPrompt'])) return null;
+    if (t['plannerPrompt'] !== undefined && !brief(t['plannerPrompt'])) return null;
+    if (t['researcherPrompt'] !== undefined && !brief(t['researcherPrompt'])) return null;
+    hold.ticket = {
+      leadPrompt: t['leadPrompt'],
+      ...(t['plannerPrompt'] !== undefined && { plannerPrompt: t['plannerPrompt'] }),
+      ...(t['researcherPrompt'] !== undefined && { researcherPrompt: t['researcherPrompt'] }),
+    };
+  }
+  return hold;
 }
 
 /** The review loop settings the run snapshotted, plus whether the lead has handed over. */
@@ -186,6 +246,8 @@ export const StoredRunSnapshotParser: Parser<StoredRunSnapshot> = {
       autoApprovedPlanId,
       graph,
       graphContext,
+      leadAutonomy,
+      hold,
       ...rest
     } = value as Record<string, unknown>;
     const limits = StoredRunLimitsSchema.safeParse(rest);
@@ -235,6 +297,16 @@ export const StoredRunSnapshotParser: Parser<StoredRunSnapshot> = {
       }
       snapshot.graph = parsedGraph.data;
       snapshot.graphContext = context;
+    }
+    if (leadAutonomy !== undefined) {
+      const parsed = LeadAutonomySchema.safeParse(leadAutonomy);
+      if (!parsed.success) return fail('invalid leadAutonomy');
+      snapshot.leadAutonomy = parsed.data;
+    }
+    if (hold !== undefined) {
+      const parsed = parseStoredHold(hold);
+      if (parsed === null) return fail('invalid hold');
+      snapshot.hold = parsed;
     }
     return { success: true as const, data: snapshot };
   },

@@ -10,6 +10,7 @@ import { ChangeReviewerModeSchema, ReworkRoundsSchema } from '../workspace/workf
 import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
 import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
 import { PlaybookIdSchema } from '../workspace/playbook.js';
+import { LeadAutonomySchema } from '../workspace/lead-autonomy.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -173,6 +174,8 @@ export const UpdateProjectSetupRequestSchema = z.object({
   automation: ProjectAutomationSchema.nullable().optional(),
   /** ADR-0031. Absent: the stored default provider is kept; `null` removes it (Claude Code). */
   provider: ManagedProviderIdSchema.nullable().optional(),
+  /** ADR-0046 §3. Absent: the stored mode is kept; `null` resets it to `strict`. */
+  leadAutonomy: LeadAutonomySchema.nullable().optional(),
 });
 /**
  * POST `/api/tickets/:id/start` body (ADR-0021 §1, §3). Each field overrides the ticket's own

@@ -84,6 +84,10 @@ describe('lead tools', () => {
         // ADR-0038 §4-§5: the lead's fix rerouting and workflow view
         'reroute_fix',
         'view_workflow',
+        // ADR-0046 §6: lead autonomy
+        'choose_playbook',
+        'skip_block',
+        'repeat_loop',
       ].sort(),
     );
     // ADR-0038 §4: reroute_fix names a fix by exactly one of fixId and changeId.

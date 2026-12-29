@@ -7,6 +7,7 @@ import type {
 import type { StandingLeadToolHandler } from '../orchestration/standing-lead-tools.js';
 import type { ManagedProviderId } from '../domain/provider.js';
 import type { ApprovalMode } from '../workspace/workspace.js';
+import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
 
 /**
  * Managed execution contract (ADR-0004, ADR-0012). Separate from `ObservationAdapter`: observation
@@ -74,6 +75,11 @@ export interface ManagedAgentSpec {
    * `agent_status`); never `submit_plan` or `request_review`.
    */
   canStartHelpers?: boolean;
+  /**
+   * ADR-0046 §6: the lead's autonomy mode in this run. `guided` and `open` give the lead
+   * `skip_block` and `repeat_loop`; absent or `strict` gives it neither.
+   */
+  leadAutonomy?: LeadAutonomy | undefined;
   /**
    * Project skills for this agent (ADR-0019 §4, amended 2026-10-16). With `settingSources: []`
    * Claude Code loads no filesystem skills, so the server builds a skills-only plugin directory for

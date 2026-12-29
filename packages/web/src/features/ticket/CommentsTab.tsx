@@ -527,7 +527,7 @@ export function CommentsTab({
       {run !== undefined ? (
         <NeedsYou run={run} reviews={reviews} checks={checks} onOpenAgent={onOpenAgent} />
       ) : null}
-      {plan !== null ? <PlanCard ticketId={detail.ticket.id} plan={plan} /> : null}
+      {plan !== null ? <PlanCard ticketId={detail.ticket.id} plan={plan} run={run} /> : null}
       {plan === null && options.length > 0 ? (
         <PlanOptionsCard ticketId={detail.ticket.id} options={options} />
       ) : null}

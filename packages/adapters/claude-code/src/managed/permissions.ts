@@ -16,6 +16,7 @@ import {
   REVIEWER_TOOL_NAMES,
   specKeepsInputOpen,
   STANDING_LEAD_TOOL_NAMES,
+  standingLeadToolsFor,
 } from '@acp/core';
 import type { AgentRoleKind, ManagedAgentSpec, ManagedCallbacks } from '@acp/core';
 import type { CanUseTool, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
@@ -282,7 +283,9 @@ export function createCanUseTool(spec: ManagedAgentSpec, callbacks: ManagedCallb
   // ADR-0044 §5: a standing lead's turn has its own set (run-scoped ticket tools, `ask_owner`,
   // `yield_lead`); the lead's usual set is not offered to it.
   const ownTools: ReadonlySet<string> = new Set(
-    spec.standingLeadTools === undefined ? managedToolNames(spec) : STANDING_LEAD_TOOL_NAMES,
+    spec.standingLeadTools === undefined
+      ? managedToolNames(spec)
+      : standingLeadToolsFor(spec.leadAutonomy),
   );
   const effective: ReadonlySet<string> = new Set(agentToolNames(spec));
   return async (toolName, input, options): Promise<PermissionResult> => {

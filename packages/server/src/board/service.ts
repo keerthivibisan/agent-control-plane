@@ -111,6 +111,7 @@ import { dbConflict, harnessError } from './errors.js';
 import type { ProjectHarness } from './harness.js';
 import { ensureSetup, legacyAllowlistOf } from './setup.js';
 import { projectRunDefaults } from '../workflow/graph.js';
+import { createHoldPlanner, HoldRefusal } from '../workflow/hold-planner.js';
 import { resolveRunWorkflow } from '../workflow/resolve.js';
 import { createTicketTokens } from '../tokens/service.js';
 import {
@@ -885,6 +886,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         setupNetwork: networkInput,
         automation: automationInput,
         provider: providerInput,
+        leadAutonomy: autonomyInput,
         ...rest
       } = input;
       const branching =
@@ -897,6 +899,10 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       // ADR-0031: an absent default provider keeps the stored one; `null` removes it (Claude Code).
       const provider =
         providerInput === undefined ? stored?.provider : (providerInput ?? undefined);
+      // ADR-0046 §3: an absent mode keeps the stored one; `null` sets it back to strict. Only this
+      // owner route writes it: a creation path, the assistant and the lead never do.
+      const leadAutonomy =
+        autonomyInput === undefined ? stored?.leadAutonomy : (autonomyInput ?? undefined);
       try {
         const saved = ws.projectSetup.upsert({
           projectId,
@@ -908,6 +914,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           ...(setupNetwork !== undefined && { setupNetwork }),
           ...(automation !== undefined && { automation }),
           ...(provider !== undefined && { provider }),
+          ...(leadAutonomy !== undefined && { leadAutonomy }),
         });
         notice('projects-changed', { projectId });
         return saved;
@@ -1157,30 +1164,84 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
             maxReworkRounds: effective.options.maxReworkRounds,
           }),
         };
-        // ADR-0039: the run follows the graph its ticket's type runs; blocks set to other ticket
-        // types are left out before validation, so the engine and the live graph never see them.
-        const forTicket = specialiseForTicket(workflow.graph, ticket.type);
-        skippedBlocks = forTicket.skipped.map((n) => n.id);
-        const program = runnableProgram(workflow.graph, forTicket.graph, graphContext, setup);
         // The run's own mode: the project's, tightened. The engine falls back to it for an agent
         // it cannot map to a node, so that fallback is never looser than the ceilings.
         const approvals = {
           mode: tightenMode(null, projectApprovals.mode, ...approvalCeilings).mode,
           commands: projectApprovals.commands,
         };
-        const prompts = {
-          ...ticketRunPrompts(
-            ticket,
-            limits,
-            { plannerMode: program.planner === null ? 'lead' : 'separate' },
-            // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
-            { fullAuto: program.planAutoApprove },
-          ),
-          // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
-          ...(program.researchers.length > 0 && {
-            researcherPrompt: ticketResearcherPrompt(ticket),
-          }),
+        /**
+         * One playbook's graph made ready for this ticket: ADR-0039, the run follows the graph its
+         * ticket's type runs (blocks set to other ticket types are left out before validation, so
+         * the engine and the live graph never see them), then the compile and the briefs.
+         * `compose` is the lead's Open-mode additions (ADR-0046 §8), applied after that.
+         */
+        const prepareGraph = (
+          stored: WorkflowGraphV3,
+          compose: (g: WorkflowGraphV3) => WorkflowGraphV3 = (g) => g,
+        ) => {
+          const specialised = specialiseForTicket(stored, ticket.type);
+          const graph = compose(specialised.graph);
+          const program = runnableProgram(stored, graph, graphContext, setup);
+          const prompts = {
+            ...ticketRunPrompts(
+              ticket,
+              limits,
+              { plannerMode: program.planner === null ? 'lead' : 'separate' },
+              // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
+              { fullAuto: program.planAutoApprove },
+            ),
+            // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
+            ...(program.researchers.length > 0 && {
+              researcherPrompt: ticketResearcherPrompt(ticket),
+            }),
+          };
+          return { forTicket: { ...specialised, graph }, prompts };
         };
+        const base = prepareGraph(workflow.graph);
+        const forTicket = base.forTicket;
+        skippedBlocks = forTicket.skipped.map((n) => n.id);
+        const prompts = base.prompts;
+        // ADR-0046 §3: the project's lead autonomy, snapshotted with the run. Strict (the default
+        // of every project) stores nothing and changes nothing.
+        const autonomy = setup.leadAutonomy ?? 'strict';
+        // ADR-0046 §7: what lets the standing lead choose the playbook while the run waits.
+        const holdPlanner =
+          autonomy === 'strict' || options.playbookId !== undefined
+            ? undefined
+            : createHoldPlanner({
+                playbooks: () => redesign.playbooks.list(ticket.projectId),
+                autonomy,
+                projectMode: projectApprovals.mode,
+                originalId: playbook.id,
+                prepare: (chosen, chosenGraph, compose) => {
+                  const made = (() => {
+                    try {
+                      return prepareGraph(chosenGraph, compose);
+                    } catch (error) {
+                      if (error instanceof HttpError && error.code === 'workflow_invalid') {
+                        throw new HoldRefusal(error.message);
+                      }
+                      throw error;
+                    }
+                  })();
+                  return {
+                    playbook: chosen,
+                    graph: made.forTicket.graph,
+                    graphContext,
+                    ticket: {
+                      ticketId: ticket.id,
+                      leadPrompt: made.prompts.leadPrompt,
+                      ...(made.prompts.plannerPrompt !== undefined && {
+                        plannerPrompt: made.prompts.plannerPrompt,
+                      }),
+                      ...(made.prompts.researcherPrompt !== undefined && {
+                        researcherPrompt: made.prompts.researcherPrompt,
+                      }),
+                    },
+                  };
+                },
+              });
         checkUnchanged(ticket);
         // The checks above awaited: look again, with nothing awaited before the run is made.
         refuseWhileLeadBusy(ticket);
@@ -1192,6 +1253,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           graphContext,
           playbook,
           ...(!legacy && { reviewLoop, approvals }),
+          ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
+          ...(holdPlanner !== undefined && { holdPlanner }),
         });
       }
       notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: run.id });

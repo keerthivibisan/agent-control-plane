@@ -63,6 +63,10 @@ export function plannedHelpers(steps: readonly Pick<PlanStep, 'role'>[]): number
 
 export { approvedPlan, pendingPlan } from './plan-read.js';
 
+/** ADR-0046 §7.2: no plan exists or is decided while the run waits for the playbook choice. */
+const HOLD_PLAN_REFUSAL =
+  'The run waits for the choice of playbook: no plan can be made or decided until it starts.';
+
 /**
  * The lead's `submit_plan` (input already validated with `LeadToolInputs.submit_plan`). Allowed only
  * while the run is PLANNING; files the next plan version and moves the run to PLAN_REVIEW.
@@ -74,6 +78,7 @@ export function submitPlan(
   ctx: EngineContext,
 ): EngineResult<string> {
   return applyCommand(state, ctx, (d) => {
+    if (d.hold !== undefined) return refusal('run-not-active', HOLD_PLAN_REFUSAL);
     // ADR-0037 §4: with several planners, each live planner submits its own plan option.
     const multi = isMultiPlanner(d);
     const caller = d.agent(callerAgentRunId);
@@ -254,6 +259,7 @@ export function decidePlan(
   comment?: string,
 ): EngineResult<TicketPlan> {
   return applyCommand(state, ctx, (d) => {
+    if (d.hold !== undefined) return refusal('run-not-active', HOLD_PLAN_REFUSAL);
     if (isMultiPlanner(d)) {
       return refusal(
         'plan-not-found',
@@ -315,6 +321,7 @@ export function decidePlanOption(
   input: { planOptionId?: string | undefined; comment?: string | undefined } = {},
 ): EngineResult<PlanOption | null> {
   return applyCommand(state, ctx, (d) => {
+    if (d.hold !== undefined) return refusal('run-not-active', HOLD_PLAN_REFUSAL);
     if (!isMultiPlanner(d)) {
       return refusal('plan-not-found', 'This run has one planner: decide its plan (decidePlan).');
     }
