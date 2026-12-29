@@ -7,25 +7,120 @@
       name="description"
       content="ACP knowledge transfer: deterministic engine authorization, agent workflows, conflict recovery, token-efficiency risks and future provider integrations."
     />
-    <meta name="theme-color" content="#0d1117" />
-    <title>ACP — Architecture & Knowledge Transfer</title>
-    <link rel="icon" href="assets/favicon-blue.svg" type="image/svg+xml" />
+    <title>Guide — Agent Control Plane</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="stylesheet" href="../assets/site.css" />
     <link rel="stylesheet" href="assets/styles.css" />
+    <script src="../assets/site.js"></script>
     <script src="assets/app.js" defer></script>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="bar">
+        <a class="logo" href="../" aria-label="Agent Control Plane, home">
+          <picture>
+            <source
+              media="(prefers-color-scheme: dark)"
+              srcset="../assets/control-plane-logo-on-dark.svg"
+            />
+            <img
+              src="../assets/control-plane-logo.svg"
+              alt="Agent Control Plane"
+              width="211"
+              height="26"
+            />
+          </picture>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+          Menu
+        </button>
+        <nav class="site-nav" id="site-nav" aria-label="Main">
+          <ul>
+            <li><a href="../#how">How it works</a></li>
+            <li><a href="../#features">Features</a></li>
+            <li><a href="../#safety">Safety</a></li>
+            <li class="has-menu">
+              <button
+                class="menu-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="docs-menu"
+              >
+                Docs
+                <svg class="chev" viewBox="0 0 10 10" aria-hidden="true">
+                  <path
+                    d="M1 3l4 4 4-4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <ul class="submenu" id="docs-menu" hidden>
+                <li>
+                  <a href="./" aria-current="page"
+                    >Guide <small>Architecture and knowledge transfer</small></a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                    >Getting started</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/architecture.md"
+                    >Architecture</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+                    >Security</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/tree/main/docs/decisions"
+                    >Decisions (ADRs)</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                    >Changelog</a
+                  >
+                </li>
+              </ul>
+            </li>
+            <li><a href="../#roadmap">Roadmap</a></li>
+            <li class="spacer" aria-hidden="true"></li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane/releases"
+                >Releases</a
+              >
+            </li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
     <aside class="sidebar" id="navigation">
-      <a class="brand" href="#overview" aria-label="Agent Control Plane knowledge transfer"
-        ><img
-          src="assets/acp-logo-blue.svg"
-          alt="Agent Control Plane"
-          width="390"
-          height="48"
-        /><small>KNOWLEDGE TRANSFER</small></a
-      >
+      <p class="guide-name">Guide<small>Knowledge transfer</small></p>
       <p class="nav-label">SYSTEM FIELD GUIDE</p>
-      <nav aria-label="Chapters">
+      <nav class="chapters" aria-label="Chapters">
         <a href="#overview"><span>00</span>Overview</a>
         <a href="#architecture"><span>01</span>Architecture &amp; authority</a>
         <a href="#engine"><span>02</span>Engine in detail</a>
@@ -42,21 +137,14 @@
       </div>
     </aside>
     <div class="workspace">
-      <header class="topbar">
-        <button
-          id="menu"
-          aria-controls="navigation"
-          aria-expanded="false"
-          aria-label="Toggle chapter navigation"
-        >
-          ☰
-        </button>
+      <div class="topbar">
+        <button id="menu" aria-controls="navigation" aria-expanded="false">Chapters</button>
         <p>
           Knowledge transfer <span aria-hidden="true">/</span>
           <strong id="current">Overview</strong>
         </p>
         <button id="print">Print guide <span aria-hidden="true">↗</span></button>
-      </header>
+      </div>
       <main id="main" tabindex="-1">
         <section class="page" id="overview" aria-label="Overview">
           <header class="page-intro">
@@ -1853,8 +1941,9 @@
           </p>
         </section>
       </main>
-      <footer>
-        ACP / ARCHITECTURE & KNOWLEDGE TRANSFER <span>Implementation · Evidence · Proposals</span>
+      <footer class="guide-foot">
+        <span>ACP / Architecture &amp; knowledge transfer</span>
+        <span>Implementation · Evidence · Proposals</span>
       </footer>
     </div>
   </body>
