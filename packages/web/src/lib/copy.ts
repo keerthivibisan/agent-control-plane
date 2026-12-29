@@ -4459,6 +4459,7 @@ export const WORKFLOW_GRAPH_COPY = {
       'reviewer-helper-loop':
         'The reviewer sends changes back to the helper, then the lead merges.',
       bdd: 'Scenarios first, then tests and code in parallel; a tester checks them together.',
+      'bug-fix': 'A planner finds the cause, a helper fixes it, a reviewer and a tester check it.',
     } satisfies Record<WorkflowTemplateId, string>,
     planner: 'Add a planner',
     plannerHint:
@@ -5667,4 +5668,123 @@ export const LEAD_COPY = {
     question_closed: 'This question was already answered or dismissed.',
     lead_notes_full: 'The notes would be over their size limit. Shorten them first.',
   } as Record<string, string>,
+} as const;
+
+/** The setup wizard of ADR-0046 §13: at project creation, and reopened from Settings. */
+export const SETUP_WIZARD_COPY = {
+  reopenTitle: 'Set up this project',
+  reopenDescription:
+    'Go through the setup again: where agents run, checks, the team, workflows by ticket type and the lead. Each step saves on its own, and you can skip any step.',
+  toSettings: 'Settings',
+  reopenButton: 'Open the setup guide',
+  reopenCard: {
+    title: 'Setup guide',
+    description:
+      'The steps you took when you created this project, again: where agents run, checks, the team, one workflow for each ticket type and the lead.',
+  },
+  skip: 'Skip this step',
+  skipNote: 'Skipping keeps what the project has now.',
+  doneReopen: 'Finish',
+  steps: {
+    source: 'Folder',
+    runs: 'Where it runs',
+    harness: 'Checks',
+    agents: 'Team',
+    allowlist: 'Approvals',
+    context: 'Files',
+    playbooks: 'Workflows',
+    lead: 'Lead',
+  },
+  runs: {
+    title: 'Where do agents run?',
+    description:
+      'On this computer (the default), or in a virtual machine that only this project uses. You can change it later in Settings.',
+    skipNote: 'Skipping keeps agents on this computer.',
+  },
+  harness: {
+    title: 'Checks',
+    description:
+      'The commands that must pass before a change is merged. The harness holds them; you can add them now or later.',
+  },
+  team: {
+    title: 'Who works on your tickets?',
+    description:
+      'The provider, model and effort each role uses. They are written into the workflows you make in the next steps; a role you leave alone uses the project’s defaults.',
+    defaultProviderLegend: 'Default provider',
+    defaultProviderHint: 'Used by every role that does not choose its own.',
+    rolesTitle: 'Roles',
+    rolesHint:
+      'Leave a role alone to use the project’s default provider, its default model and the model’s own effort.',
+    provider: 'Provider',
+    model: 'Model',
+    effort: 'Effort',
+    projectDefault: 'Project default',
+    modelPlaceholder: 'Default',
+    effortDefault: 'Model default',
+    effortWord: { low: 'Low', medium: 'Medium', high: 'High' } as const,
+    roles: {
+      researcher: { name: 'Researcher', hint: 'Reads the code and reports before a plan is made.' },
+      planner: { name: 'Planner', hint: 'Writes the plan you approve.' },
+      helper: { name: 'Helper', hint: 'Edits the code, in its own worktree.' },
+      reviewer: {
+        name: 'Reviewer',
+        hint: 'Reads each change and sends it back until it is right.',
+      },
+      tester: { name: 'Tester', hint: 'Runs the tests on the merged work.' },
+    },
+  },
+  playbooks: {
+    title: 'Which workflow for which ticket?',
+    description:
+      'Each ticket type can follow its own workflow. Pick one for each, or keep the project’s one workflow. Every workflow you make keeps its change reviewer required.',
+    type: { feature: 'Features', bug: 'Bugs', chore: 'Chores' },
+    keep: 'Keep the default workflow',
+    templateLabel: (type: string) => `Workflow for ${type}`,
+    planner: 'Add a planner',
+    plannerHint:
+      'A read-only planner writes the plan for feature and chore tickets before you approve it. Bug flows always have one.',
+    usesAlready: (name: string) => `Already follows “${name}”.`,
+    willMake: (n: number) =>
+      n === 0
+        ? 'Nothing will be made.'
+        : `Next makes ${n === 1 ? '1 workflow' : `${n} workflows`}.`,
+    made: (name: string) => `Made “${name}”.`,
+    failed: 'A workflow could not be made. What you chose is kept; fix the problem and press Next.',
+    limit: 'This project has no room for more workflows. Keep the default for these types.',
+    skipNote: 'Skipping keeps one workflow for every ticket.',
+  },
+  lead: {
+    title: 'Should the lead run this project?',
+    description:
+      'The lead picks up tickets by itself, asks you when it needs you and keeps notes. It needs a project VM and a workflow it can follow.',
+    switchLabel: 'Switch the lead on',
+    switchHint: 'You can switch it off again on the Lead page.',
+    needsVm: 'The lead needs a project VM. Make one in the “Where it runs” step.',
+    flowIssues: 'The project’s workflow is not one the lead can follow yet:',
+    autonomyLegend: 'How much the lead decides',
+    autonomy: {
+      strict: { name: 'Strict', hint: 'Follows the workflow exactly.' },
+      guided: {
+        name: 'Guided',
+        hint: 'Picks the workflow for a ticket, skips optional blocks and repeats a loop within its cap.',
+      },
+      open: {
+        name: 'Open',
+        hint: 'Guided, and builds the team for a ticket from the project’s roles.',
+      },
+    } as const,
+    requiredLegend: 'Blocks that are always required',
+    required: {
+      'change-reviewer': 'Change reviewer',
+      tester: 'Tester',
+      researcher: 'Researcher',
+    } as const,
+    requiredHint: 'The lead can skip every block that is not required.',
+    comingTitle: 'Coming with the lead modes',
+    coming:
+      'How much the lead decides, and which blocks are required, arrive with the lead modes. Until then the lead follows the workflow exactly, and the change reviewer of every workflow you make is already marked required.',
+    saved: 'Lead settings saved.',
+    failed: 'The lead settings could not be saved.',
+    skipNote: 'Skipping leaves the lead off.',
+  },
 } as const;

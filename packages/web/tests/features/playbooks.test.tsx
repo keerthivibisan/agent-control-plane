@@ -394,6 +394,8 @@ describe('a project with no playbook saved yet', () => {
     // Afterwards the list has the playbook.
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(screen.queryByTestId('playbook-unsaved')).toBeNull();
+    // The editor of the new playbook replaced the one that saved; "Saved" still shows.
+    expect((await screen.findByTestId('saved')).textContent).toContain('Saved');
   });
 });
 

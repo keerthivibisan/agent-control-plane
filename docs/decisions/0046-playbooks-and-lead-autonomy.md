@@ -340,6 +340,8 @@ In `strict` a run is the run of 0.5.0:
    - `GET` and `PUT /api/projects/:id/workflow` (the version 1 shape, `routes/workflow.ts`) convert
      as today (`migrateWorkflowV1ToV3` with the project's mode) and `PUT` saves the converted graph
      as the default playbook, as the first save of item 2;
+     once any playbook exists, both answer 409 `workflow_is_graph`, as over a graph in 0.5.0
+     (ADR-0023 §9 holds: an older page never reads a stale setup or overwrites a graph);
    - `POST /api/projects/:id/workflow-graph/validate` writes nothing and is unchanged.
 
    The `project_workflow` rows are **left untouched** in 0.6.0 (not written, not deleted) and

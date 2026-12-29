@@ -354,6 +354,8 @@ export const WorkflowTemplateIdSchema = z.enum([
   ...WORKFLOW_TEMPLATE_IDS_V2,
   // ADR-0039: behaviour first (feature tickets), then scenario tests and code in parallel.
   'bdd',
+  // ADR-0046 §13: the setup wizard's bug flow (planner, helper, change reviewer, tester).
+  'bug-fix',
 ]);
 export type WorkflowTemplateId = z.infer<typeof WorkflowTemplateIdSchema>;
 export const WORKFLOW_TEMPLATE_IDS = WorkflowTemplateIdSchema.options;

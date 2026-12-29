@@ -202,7 +202,9 @@ export function Palette({
           loop
           aria-label={P.label}
           data-testid="palette"
-          className={`${floatingClass} flex w-80 max-w-[calc(100vw-1rem)] flex-col p-2 focus:outline-none`}
+          // The palette is long: it scrolls inside the room Radix measured, so its last blocks stay
+          // reachable when the Add block button sits low (the playbook list is above the canvas).
+          className={`${floatingClass} flex max-h-[var(--radix-dropdown-menu-content-available-height)] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-2 focus:outline-none`}
         >
           {GROUPS.map((group, i) => (
             <RadixMenu.Group key={group.label}>

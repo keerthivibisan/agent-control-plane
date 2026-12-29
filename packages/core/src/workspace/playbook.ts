@@ -98,3 +98,22 @@ export function requiredAgentIds(graph: Pick<WorkflowGraphV3, 'nodes' | 'edges'>
   }
   return out;
 }
+
+/**
+ * The graph with every change reviewer marked `required` explicitly (ADR-0046 §13: a playbook the
+ * setup wizard makes keeps its change reviewer required whatever the default later becomes).
+ * A block the owner already set either way is left as it is. Pure; the input is not changed.
+ */
+export function markChangeReviewersRequired(graph: WorkflowGraphV3): WorkflowGraphV3 {
+  const roles = deriveRoles(graph);
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      if (node.type !== 'agent' || node.requirement !== undefined) return node;
+      const r = roles.get(node.id);
+      return r?.ok === true && r.role.role === 'reviewer' && r.role.scope === 'change'
+        ? { ...node, requirement: 'required' as const }
+        : node;
+    }),
+  };
+}
