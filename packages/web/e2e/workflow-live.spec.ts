@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { STEP, nextTo, toTeam } from './setup-wizard.js';
 
 /*
  * WG-D: the Workflow page's graph editor against the REAL routes (WG-C), on the workspace e2e
@@ -8,8 +9,8 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
  * so the server refuses it with its own issues.
  *
  * Covered: a default project, a version 1 project and a version 2 project load; a graph saves and
- * is stored as version 2 (the version 1 route then answers 409); a 422 lists the server's issues;
- * the new-project wizard's template choice is saved; WG-F: the run options read a saved graph's
+ * is stored as version 3 (the version 1 route then answers 409); a 422 lists the server's issues;
+ * the setup wizard makes a workflow per ticket type; WG-F: the run options read a saved graph's
  * defaults. With ACP_SCREENSHOT_DIR set, it saves light and dark screenshots at 1440 and 1024
  * pixels wide.
  */
@@ -120,7 +121,8 @@ test('a default project: the migrated workflow loads; a saved graph is stored as
     label: 'Frontend helper',
   });
   expect(after.graph.legacyV1).toBeDefined();
-  // The version 1 route can no longer overwrite it.
+  // The version 1 route can no longer read or overwrite it: once a playbook exists it answers 409
+  // (ADR-0046 §11.3, ADR-0023 §9).
   const v1 = await request.get(`/api/projects/${projectId}/workflow`);
   expect(v1.status()).toBe(409);
   expect(((await v1.json()) as { error: { code: string } }).error.code).toBe('workflow_is_graph');
@@ -153,7 +155,11 @@ test('a version 1 project: its stages load as blocks; a template, then the earli
     headers: { 'X-ACP-CSRF': await token(request) },
   });
   expect(put.ok(), await put.text()).toBe(true);
-  expect((await graphOf(request, projectId)).stored).toBe('v1');
+  // ADR-0046 §11.3: the version 1 route converts and saves it as the default playbook, and the
+  // playbook keeps the earlier setup for "Restore my earlier setup".
+  const stored = await graphOf(request, projectId);
+  expect(stored.stored).toBe('v3');
+  expect(stored.graph.legacyV1).toBeDefined();
 
   await openWorkflow(page, projectId);
   await expect(block(page, 'plan')).toHaveAttribute('data-kind', 'planner');
@@ -209,7 +215,7 @@ test('a refused save (422) lists the server’s own issues and stores nothing', 
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-test('the new-project wizard saves the chosen template as the project’s graph', async ({
+test('the setup wizard makes a workflow for each ticket type and marks the change reviewer required', async ({
   page,
   request,
 }) => {
@@ -223,37 +229,54 @@ test('the new-project wizard saves the chosen template as the project’s graph'
   await page.getByLabel('Repository name').fill('delta');
   await page.getByRole('button', { name: 'Create repository' }).click();
   const wizard = page.getByRole('form', { name: 'New project' });
-  const choice = wizard.getByTestId('wizard-workflow');
+  // Folder, Where it runs, Checks and Team need nothing from this path; Approvals and Files keep
+  // today's defaults.
+  await toTeam(wizard);
+  await nextTo(wizard, STEP.approvals);
+  await nextTo(wizard, STEP.files);
+  await nextTo(wizard, STEP.workflows);
+  const choice = wizard.getByTestId('wizard-playbooks');
   await expect(choice).toBeVisible();
-  await choice.getByLabel(/^Reviewer ↔ helper loop/).check();
-  await choice.getByRole('checkbox', { name: 'Add a planner' }).check();
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 3 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 4 of 5');
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await expect(wizard).toContainText('Step 5 of 5');
-  await wizard.getByRole('button', { name: 'Finish and open the board' }).click();
+  await shoot(page, 'wizard-playbooks');
+  // The defaults: Features follow BDD, Bugs the bug-fix flow, Chores the lead alone. Next makes them.
+  await nextTo(wizard, STEP.lead);
+  // No project VM here, so the lead cannot be switched on; skipping the last step finishes.
+  await wizard.getByRole('button', { name: 'Skip this step' }).click();
   await expect(page).toHaveURL(/#\/p\/[^/]+\/board$/);
   const projectId = /#\/p\/([^/]+)\/board$/.exec(page.url())?.[1] ?? '';
 
-  const dto = await graphOf(request, projectId);
-  expect(dto.stored).toBe('v3');
-  expect(dto.graph.template).toBe('reviewer-helper-loop');
-  expect(dto.graph.edges).toContainEqual(expect.objectContaining({ type: 'plan', from: 'plan' }));
-  expect(dto.graph.edges).toContainEqual(
-    expect.objectContaining({ type: 'rework', from: 'review', to: 'helpers' }),
-  );
-
-  await openWorkflow(page, projectId);
-  await expect(block(page, 'plan')).toHaveAttribute('data-kind', 'planner');
-  await expect(page.getByTestId('issues-none')).toBeVisible();
-  await expect(page.getByText('Rework ×2').first()).toBeVisible();
-  await shoot(page, 'wizard-template');
+  const res = await request.get(`/api/projects/${projectId}/playbooks`);
+  expect(res.ok(), await res.text()).toBe(true);
+  const list = (await res.json()) as {
+    playbooks: {
+      name: string;
+      ticketTypes: string[];
+      isDefault: boolean;
+      selectableByLead: boolean;
+      requiredCount: number;
+    }[];
+  };
+  const byName = new Map(list.playbooks.map((p) => [p.name, p]));
+  // The first playbook also makes the computed default a playbook, which stays the default.
+  expect([...byName.keys()].sort()).toEqual([
+    'Bug flow',
+    'Chore flow',
+    'Default workflow',
+    'Feature flow',
+  ]);
+  expect(byName.get('Default workflow')?.isDefault).toBe(true);
+  expect(byName.get('Default workflow')?.ticketTypes).toEqual([]);
+  expect(byName.get('Feature flow')?.ticketTypes).toEqual(['feature']);
+  expect(byName.get('Bug flow')?.ticketTypes).toEqual(['bug']);
+  expect(byName.get('Chore flow')?.ticketTypes).toEqual(['chore']);
+  // The Bug flow has a change reviewer, marked required (the BDD flow has none); no lead pick.
+  expect(byName.get('Bug flow')?.requiredCount).toBeGreaterThan(0);
+  expect(list.playbooks.every((p) => !p.selectableByLead)).toBe(true);
+  expect(list.playbooks.filter((p) => p.isDefault)).toHaveLength(1);
 });
 
 /*
- * WG-F: once a project stores a graph, the version 1 `GET /workflow` answers 409; the run options
+ * WG-F: once a project stores a graph, the version 1 `GET /workflow` is only a converted view; the run options
  * read the project's defaults from the graph instead. The owner saves "Lead only" with 4 rework
  * rounds in the editor; the New ticket dialog, the ticket's Run options and "Start with options…"
  * show the lead and 4 rounds as the project's settings, and nothing asks the version 1 route.
@@ -356,7 +379,7 @@ test('run options read the defaults of a graph saved in the editor', async ({ pa
     'Project default (4 rework rounds)',
   );
 
-  // Nothing asked the version 1 route, which answers 409 for this project; nothing started.
+  // Nothing asked the version 1 route (it answers 409 now); nothing started.
   expect(v1Requests).toEqual([]);
   const ticketId = /tickets\/([^/]+)$/.exec(page.url())?.[1] ?? '';
   const detail = (await (await request.get(`/api/tickets/${ticketId}`)).json()) as {

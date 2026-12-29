@@ -281,8 +281,9 @@ export function downgradeWorkflowV3(graph: WorkflowGraphV3): DowngradeResult {
     ok: true,
     graph: {
       version: 2,
-      // A version 3 template (ADR-0039's BDD) has no version 2 form: the graph is then custom.
-      template: graph.template === 'bdd' ? 'custom' : graph.template,
+      // A version 3 template (ADR-0039's BDD, ADR-0046's bug fix) has no version 2 form: custom.
+      template:
+        graph.template === 'bdd' || graph.template === 'bug-fix' ? 'custom' : graph.template,
       nodes,
       edges,
       ...copyLegacy(graph),

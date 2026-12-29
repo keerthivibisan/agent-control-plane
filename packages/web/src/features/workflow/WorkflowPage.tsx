@@ -129,12 +129,21 @@ function WorkflowEditor({
   dto,
   playbook,
   onDirtyChange,
+  firstSave,
+  onFirstSave,
 }: {
   projectId: string;
   dto: WorkflowGraphDto;
   /** The playbook being edited (ADR-0046); absent: the project's workflow as before playbooks. */
   playbook?: { id: string; name: string };
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * The graph was just saved as the project's first playbook: this editor replaced the one that
+   * saved it, so it starts with "Saved" showing, as the saving editor would have.
+   */
+  firstSave?: boolean;
+  /** The project's first playbook was made by this save (an editor with no playbook). */
+  onFirstSave?: () => void;
 }) {
   const store = useQueryStore();
   // The editor and the server both work on version 3 (ADR-0037).
@@ -145,7 +154,7 @@ function WorkflowEditor({
   const [pending, setPending] = useState(false);
   const [refused, setRefused] = useState<Refused | null>(null);
   /** The graph the last save stored, until the refetch brings it back as `dto.graph`. */
-  const [stored, setStored] = useState<WorkflowGraphV3 | null>(null);
+  const [stored, setStored] = useState<WorkflowGraphV3 | null>(firstSave === true ? saved : null);
   const agentFiles = useApiQuery(workflowPaths.agents(projectId), workflowSchemas.agents).data;
   // The harness's checks, for the Checks blocks' picks (ADR-0027); unknown while it loads.
   const harness = useApiQuery(
@@ -252,6 +261,7 @@ function WorkflowEditor({
     setPending(false);
     if (result.ok) {
       setStored(sent);
+      if (playbook === undefined) onFirstSave?.();
     } else {
       setRefused({ error: result.error, graph: sent, issues: result.issues });
       // The server's own issues are in the problems list: show it.
@@ -475,9 +485,11 @@ function WorkflowEditor({
 function LegacyWorkflow({
   projectId,
   onDirtyChange,
+  onFirstSave,
 }: {
   projectId: string;
   onDirtyChange?: (dirty: boolean) => void;
+  onFirstSave?: () => void;
 }) {
   const q = useApiQuery(workflowGraphPaths.graph(projectId), workflowGraphSchemas.graph);
   return (
@@ -491,6 +503,7 @@ function LegacyWorkflow({
             projectId={projectId}
             dto={dto}
             {...(onDirtyChange !== undefined && { onDirtyChange })}
+            {...(onFirstSave !== undefined && { onFirstSave })}
           />
         )}
       </QueryView>
@@ -503,10 +516,12 @@ function PlaybookEditor({
   projectId,
   playbook,
   onDirtyChange,
+  firstSave,
 }: {
   projectId: string;
   playbook: { id: string; name: string };
   onDirtyChange: (dirty: boolean) => void;
+  firstSave: boolean;
 }) {
   const q = useApiQuery(playbookPaths.graph(projectId, playbook.id), playbookSchemas.graph);
   return (
@@ -518,6 +533,7 @@ function PlaybookEditor({
           dto={dto}
           playbook={playbook}
           onDirtyChange={onDirtyChange}
+          firstSave={firstSave}
         />
       )}
     </QueryView>
@@ -534,6 +550,10 @@ export function WorkflowPage({ projectId }: { projectId: string }) {
   const list = useApiQuery(playbookPaths.list(projectId), playbookSchemas.list);
   const [picked, setPicked] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  // The first save of a project with no playbook makes one, and the editor is replaced by that
+  // playbook's: the owner still sees "Saved" until they pick another playbook or change it.
+  const [firstSave, setFirstSave] = useState(false);
+  const onFirstSave = useCallback(() => setFirstSave(true), []);
   const onDirtyChange = useCallback((value: boolean) => setDirty(value), []);
 
   const dto = list.data;
@@ -559,6 +579,7 @@ export function WorkflowPage({ projectId }: { projectId: string }) {
   const select = (id: string) => {
     if (id === selectedId) return;
     if (dirty && !window.confirm(PLAYBOOKS_COPY.leave)) return;
+    setFirstSave(false);
     setPicked(id);
   };
 
@@ -567,13 +588,18 @@ export function WorkflowPage({ projectId }: { projectId: string }) {
       <PageHeader title={WORKFLOW_COPY.title} tip={G.tip} description={G.description} />
       <PlaybookList projectId={projectId} list={dto} selectedId={selectedId} onSelect={select} />
       {selected === undefined ? (
-        <LegacyWorkflow projectId={projectId} onDirtyChange={onDirtyChange} />
+        <LegacyWorkflow
+          projectId={projectId}
+          onDirtyChange={onDirtyChange}
+          onFirstSave={onFirstSave}
+        />
       ) : (
         <PlaybookEditor
           key={selected.id}
           projectId={projectId}
           playbook={{ id: selected.id, name: selected.name }}
           onDirtyChange={onDirtyChange}
+          firstSave={firstSave}
         />
       )}
     </div>

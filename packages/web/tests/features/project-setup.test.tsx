@@ -1,6 +1,4 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { validateWorkflowGraph } from '@acp/core';
-import { sentAsV2 } from './sent-graph';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NewProjectWizard } from '../../src/features/project-setup/NewProjectWizard';
 import { ProjectSettings } from '../../src/features/project-setup/ProjectSettings';
@@ -47,7 +45,7 @@ afterEach(() => {
 });
 
 describe('New project wizard (#/projects/new)', () => {
-  it('adds an existing folder, then walks through the four setup steps and saves them', async () => {
+  it('adds an existing folder, then walks through the setup steps and saves each on its own', async () => {
     const s = server({
       'POST /api/projects': (body: unknown) =>
         jsonResponse(201, project({ id: PROJECT_ID, ...(body as object) })),
@@ -56,8 +54,8 @@ describe('New project wizard (#/projects/new)', () => {
 
     // Step 1: progress dots, the two sources, the Setup page's fields.
     const nav = screen.getByRole('navigation', { name: 'Setup steps' });
-    expect(within(nav).getAllByRole('listitem')).toHaveLength(5);
-    expect(within(nav).getByText('Project').closest('li')?.getAttribute('aria-current')).toBe(
+    expect(within(nav).getAllByRole('listitem')).toHaveLength(8);
+    expect(within(nav).getByText('Folder').closest('li')?.getAttribute('aria-current')).toBe(
       'step',
     );
     expect(screen.getByLabelText(/Add an existing folder/)).toBeTruthy();
@@ -66,9 +64,27 @@ describe('New project wizard (#/projects/new)', () => {
     fireEvent.change(screen.getByLabelText('Folder path'), { target: { value: '/work/web-app' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
 
-    // Step 2: the server's defaults; plan first is fixed on.
+    // Step 2: where it runs. Nothing to save here, so Next sends nothing.
+    const runs = await step('runs');
+    expect(within(runs).getByText('Step 2 of 8')).toBeTruthy();
+    next();
+
+    // Step 3: the checks: the harness is explained and the ticket can be created.
+    const h = await step('harness');
+    expect(within(h).getByText('None')).toBeTruthy();
+    expect(within(h).getByText(/has no harness yet/)).toBeTruthy();
+    fireEvent.click(within(h).getByRole('button', { name: 'Create a ‘Build the harness’ ticket' }));
+    const created = await within(h).findByText('Added WEB-1 “Build the harness” to the board.');
+    const notice = created.closest('[role="status"]') as HTMLElement;
+    expect(within(notice).getByRole('link', { name: 'Open ticket' }).getAttribute('href')).toBe(
+      `#/p/${PROJECT_ID}/tickets/t-harness`,
+    );
+    expect(s.calls.some((c) => c.method === 'PUT')).toBe(false);
+    next();
+
+    // Step 4: the team; the server's defaults, plan first fixed on. Saved on Next, on its own.
     const agents = await step('agents');
-    expect(within(agents).getByText('Step 2 of 5')).toBeTruthy();
+    expect(within(agents).getByText('Step 4 of 8')).toBeTruthy();
     expect(await within(agents).findByText('On')).toBeTruthy();
     expect(within(agents).getByLabelText<HTMLInputElement>('Ticket prefix').value).toBe('WEB');
     expect(within(agents).getByLabelText<HTMLInputElement>('3 helpers').checked).toBe(true);
@@ -80,10 +96,9 @@ describe('New project wizard (#/projects/new)', () => {
     expect(within(agents).getByText(/250,000 budget tokens/)).toBeTruthy();
     next();
 
-    // Step 3 (ADR-0021): the approval mode. A new project starts in Auto edits, with the plain
+    // Step 5 (ADR-0021): the approval mode. A new project starts in Auto edits, with the plain
     // warning that agent-written code can then run without asking; Manual has no warning.
     const allow = await step('allowlist');
-    expect(within(allow).getByText('Step 3 of 5')).toBeTruthy();
     expect(
       within(allow).getByLabelText<HTMLInputElement>(/Auto edits \(recommended\)/).checked,
     ).toBe(true);
@@ -98,7 +113,7 @@ describe('New project wizard (#/projects/new)', () => {
     expect(within(allow).queryByTestId('full-auto-warning')).toBeNull();
     next();
 
-    // Step 4: suggested files are pre-selected, with the limits counted.
+    // Step 6: suggested files are pre-selected, with the limits counted.
     const ctx = await step('context');
     await waitFor(() =>
       expect(within(ctx).getByLabelText<HTMLInputElement>('CLAUDE.md').checked).toBe(true),
@@ -109,103 +124,32 @@ describe('New project wizard (#/projects/new)', () => {
     expect(within(ctx).getByTestId('context-usage').textContent).toContain('21 KB of 32 KB');
     next();
 
-    // Step 5: saved with CSRF; the harness is explained and the ticket can be created.
-    const h = await step('harness');
-    const put = s.calls.find((c) => c.method === 'PUT');
-    expect(put?.path).toBe(`${P}/setup`);
-    expect(put?.body).toEqual({
+    // Each saving step sent its own PUT, with CSRF; the others' values stayed as the project had.
+    await step('playbooks');
+    const puts = s.calls.filter((c) => c.method === 'PUT');
+    expect(puts.map((c) => c.path)).toEqual([`${P}/setup`, `${P}/setup`, `${P}/setup`]);
+    expect(puts[0]?.body).toEqual({
       projectKey: 'WEB',
       maxConcurrentHelpers: 4,
       maxDepth: 2,
       defaultBudgetTokensPerAgent: 250_000,
       model: null,
-      approvals: { mode: 'auto-edits', commands: [] },
-      contextFiles: ['CLAUDE.md', 'AGENTS.md'],
+      contextFiles: [],
     });
-    expect(within(h).getByText('None')).toBeTruthy();
-    expect(within(h).getByText(/has no harness yet/)).toBeTruthy();
-    fireEvent.click(within(h).getByRole('button', { name: 'Create a ‘Build the harness’ ticket' }));
-    const created = await within(h).findByText('Added WEB-1 “Build the harness” to the board.');
-    const notice = created.closest('[role="status"]') as HTMLElement;
-    expect(within(notice).getByRole('link', { name: 'Open ticket' }).getAttribute('href')).toBe(
-      `#/p/${PROJECT_ID}/tickets/t-harness`,
-    );
+    expect(puts[1]?.body).toMatchObject({ approvals: { mode: 'auto-edits', commands: [] } });
+    expect(puts[2]?.body).toMatchObject({ contextFiles: ['CLAUDE.md', 'AGENTS.md'] });
     // Every mutation sends the CSRF token, including adding an existing folder (P4-H finding).
-    expect(s.csrf).toEqual([CSRF, CSRF, CSRF]);
+    expect(s.csrf).toEqual([CSRF, CSRF, CSRF, CSRF, CSRF]);
 
-    // Back keeps the project (no second POST); Finish opens the board.
-    fireEvent.click(screen.getByRole('button', { name: 'Finish and open the board' }));
+    // Skip the last two: nothing else is sent, and Finish opens the board.
+    fireEvent.click(screen.getByRole('button', { name: 'Skip this step' }));
+    await step('lead');
+    fireEvent.click(screen.getByRole('button', { name: 'Skip this step' }));
     expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`);
     expect(s.calls.filter((c) => c.path === '/api/projects' && c.method === 'POST')).toHaveLength(
       1,
     );
-  });
-
-  it('WG-D: the workflow choice in step 2 is saved as the project’s graph on finish', async () => {
-    let refuse = true;
-    const s = server({
-      'POST /api/projects': (body: unknown) =>
-        jsonResponse(201, project({ id: PROJECT_ID, ...(body as object) })),
-      [`PUT ${P}/workflow-graph`]: (body: unknown) =>
-        refuse
-          ? jsonResponse(500, { error: { code: 'internal', message: 'disk full', requestId: 'r' } })
-          : jsonResponse(200, {
-              graph: (body as { graph: unknown }).graph,
-              stored: 'v3',
-              issues: [],
-              setup: setup(),
-              skills: [],
-              agents: [],
-              updatedAt: '2026-10-13T10:00:00.000Z',
-            }),
-    });
-    renderWithApi(<NewProjectWizard />, s);
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'web-app' } });
-    fireEvent.change(screen.getByLabelText('Folder path'), { target: { value: '/work/web-app' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
-
-    // Step 2: the three templates with their review styles, "Build my own", the planner switch.
-    const agents = await step('agents');
-    await within(agents).findByLabelText('Ticket prefix');
-    const choice = within(agents).getByTestId('wizard-workflow');
-    expect(within(choice).getByLabelText<HTMLInputElement>(/^Today’s setup/).checked).toBe(true);
-    expect(within(choice).getByText(/The lead reviews and merges/)).toBeTruthy();
-    expect(within(choice).getByText(/A reviewer checks, the lead decides/)).toBeTruthy();
-    expect(
-      within(choice).getByText(
-        /The reviewer sends changes back to the helper, then the lead merges/,
-      ),
-    ).toBeTruthy();
-    expect(within(choice).getByLabelText(/^Build my own/)).toBeTruthy();
-    fireEvent.click(within(choice).getByLabelText(/^Reviewer ↔ helper loop/));
-    fireEvent.click(within(choice).getByLabelText('Add a planner'));
-    next();
-    const allow = await step('allowlist');
-    fireEvent.click(within(allow).getByLabelText(/^Full auto/));
-    next();
-    await step('context');
-    next();
-    await step('harness');
-    expect(s.calls.some((c) => c.path === `${P}/workflow-graph`)).toBe(false);
-
-    // A refused save keeps you here and says so; the next try saves and opens the board.
-    fireEvent.click(screen.getByRole('button', { name: 'Finish and open the board' }));
-    expect(await screen.findByText(/The workflow wasn’t saved/)).toBeTruthy();
-    expect(window.location.hash).not.toBe(`#/p/${PROJECT_ID}/board`);
-    refuse = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Finish and open the board' }));
-    await waitFor(() => expect(window.location.hash).toBe(`#/p/${PROJECT_ID}/board`));
-    const put = s.calls
-      .filter((c) => c.method === 'PUT' && c.path === `${P}/workflow-graph`)
-      .at(-1);
-    // ADR-0037: the wizard saves version 3; read here in its version 2 form.
-    const graph = sentAsV2((put?.body as { graph: unknown }).graph);
-    expect(graph.template).toBe('reviewer-helper-loop');
-    expect(graph.nodes.some((n) => n.type === 'planner')).toBe(true);
-    // A Full auto project: the plan step approves automatically, as before graphs.
-    expect(graph.nodes.find((n) => n.type === 'plan-approval')).toMatchObject({ auto: true });
-    expect(validateWorkflowGraph(graph, { projectMode: 'full-auto' })).toEqual([]);
-    expect(s.csrf.at(-1)).toBe(CSRF);
+    expect(s.calls.filter((c) => c.method !== 'GET')).toHaveLength(5);
   });
 
   it('creates a new repository, with sentence validation before calling the server', async () => {
@@ -224,7 +168,7 @@ describe('New project wizard (#/projects/new)', () => {
     fireEvent.change(screen.getByLabelText('Repository name'), { target: { value: 'new-app' } });
     expect(screen.getByText('/code/new-app')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Create repository' }));
-    await step('agents');
+    await step('runs');
     expect(s.calls.find((c) => c.path === '/api/projects/new')?.body).toEqual({
       parentDir: '/code',
       name: 'new-app',
@@ -263,6 +207,10 @@ describe('New project wizard (#/projects/new)', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'x' } });
     fireEvent.change(screen.getByLabelText('Folder path'), { target: { value: '/x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+    await step('runs');
+    next();
+    await step('harness');
+    next();
     const agents = await step('agents');
     fireEvent.change(await within(agents).findByLabelText('Ticket prefix'), {
       target: { value: 'w' },
@@ -285,9 +233,11 @@ describe('New project wizard (#/projects/new)', () => {
     fireEvent.change(within(agents).getByLabelText('Budget per agent'), {
       target: { value: '500000' },
     });
+    // The team step saves on its own; the approvals step is next, then the files.
     next();
+    await step('allowlist');
     next();
-    // The saved files are too large together: the sentence shows and nothing is saved.
+    // The saved files are too large together: the sentence shows and no files are saved.
     const ctx = await step('context');
     await within(ctx).findByLabelText('AGENTS.md');
     next();
@@ -296,7 +246,7 @@ describe('New project wizard (#/projects/new)', () => {
         'The chosen files are larger than 32 KB together. Leave some out.',
       ),
     ).toBeTruthy();
-    expect(s.calls.some((c) => c.method === 'PUT')).toBe(false);
+    expect(s.calls.filter((c) => c.method === 'PUT')).toHaveLength(2);
   });
 });
 
