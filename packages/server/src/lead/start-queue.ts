@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { performance } from 'node:perf_hooks';
 import {
   START_DECISION_MS,
   leadMayStartReadyTickets,
@@ -5,11 +7,13 @@ import {
   startTicketModeFor,
   ticketCapacity,
   type CapacityBackend,
+  type CapacityHold,
   type CapacityInUse,
   type ConcurrentTicketsSetting,
   type HostFacts,
   type ProjectAgentSetup,
   type ProjectLeadAdmittedBy,
+  type ProjectLeadResumeAction,
   type ProjectLeadStartRequestOrigin,
   type RunStatus,
   type StartTicketMode,
@@ -17,12 +21,21 @@ import {
   type TicketRunOptions,
   type TicketStatus,
 } from '@acp/core';
-import type { CapacityDto, LeadQueueDto, StartQueuedDto, StartRequestDto } from '@acp/core/api';
+import type {
+  CapacityDto,
+  LeadQueueDto,
+  ResumeQueuedDto,
+  ResumeRequestDto,
+  StartQueuedDto,
+  StartRequestDto,
+} from '@acp/core/api';
 import type {
   ProjectLeadRecord,
   ProjectLeadRepositories,
+  ProjectLeadResumeRecord,
   ProjectLeadStartRequestRecord,
 } from '@acp/db';
+import { HttpError } from '../errors.js';
 import { errorFields, type Logger } from '../logger.js';
 import type { HostProbe } from './host-probe.js';
 import { quoted } from './turn-brief.js';
@@ -31,17 +44,23 @@ import { quoted } from './turn-brief.js';
  * ADR-0048 §1 to §3: the start queue of a project whose standing lead is on, admitted within the
  * machine's capacity.
  *
- * - A Start (or an approved Start card, or auto-queue) makes a `queued` request; nothing runs yet.
+ * - A Start (or an approved Start card, or auto-queue) makes a `queued` request once the board's
+ *   own checks pass; nothing runs yet.
  * - A request is **admitted**, and its run made, only when a slot is free, no pressure hold is on
  *   and the lead chose it (`start_ticket`), or the engine's fallback admits the oldest: after
  *   `START_DECISION_MS` with a slot free, or at once when the project has no open run for the lead
  *   to decide in (a turn serves a run; with none, the lead cannot be asked).
- * - The count is checked again in the same synchronous step, inside the database transaction
- *   that makes the run (`AdmissionGuard`): two admissions that both passed the early check cannot
- *   both pass the ceiling.
- * - The capacity bounds resources and grants nothing. The run made is the one a Start makes
- *   today, with every check of today. Running tickets are never stopped by a hold.
- * - After a restart a lead with queued requests waits for the owner's Continue (ADR-0044 §6).
+ * - The count covers every open run on the machine, of every project, standing or not, lead on
+ *   or off; each costs its own project's backend.
+ * - The count is checked again inside the database transaction that makes the run
+ *   (`AdmissionGuard`, run by `createTicketRun` before its effects): two admissions that both
+ *   passed the early check cannot both pass the ceiling, and a refused one leaves no run behind.
+ * - An owner action that would make a run that waits for the owner work again (approve a plan,
+ *   rework, continue) takes a slot the same way (`reserveResume`). With none free it waits, ahead
+ *   of every start request, and the queue carries it out when a slot frees (`queueResume`).
+ * - The pressure hold has hysteresis and a minimum time (core `ticketCapacity`); the lead is woken
+ *   only when a hold starts or lifts, or a slot frees. Running tickets are never stopped by it.
+ * - After a restart a lead with waiting requests waits for the owner's Continue (ADR-0044 §6).
  *
  * Logs carry ids, counts, codes and the capacity numbers; never ticket text.
  */
@@ -55,21 +74,26 @@ export interface QueueTicket {
   status: TicketStatus;
 }
 
-/** An open run made for a standing lead, of any project, and whether it holds a slot now. */
-export interface OpenStandingRun {
+/** An open run of the machine, of any project and mode, and whether it holds a slot now. */
+export interface OpenTicketRun {
   runId: string;
   projectId: string;
   ticketId: string | null;
+  status: RunStatus;
+  /** Made for the standing lead (its turns, its events, its brief). */
+  standing: boolean;
   holdsSlot: boolean;
+  createdAt: string;
 }
 
 /**
- * The admission's two synchronous steps, run by the board in the run's transaction: `before`
- * right before the run is made (checks, then marks the request admitted; throws `StartRefusal`),
- * `after` once it exists (records the run on the request).
+ * The admission's two synchronous steps, run in the new run's own commit transaction
+ * (`createTicketRun`'s `inTransaction`), after its row is written and before any effect: `before`
+ * checks the slot again (the new run itself not counted) and marks the request admitted, throwing
+ * `StartRefusal`; `after` records the run on the request. A throw rolls the run back.
  */
 export interface AdmissionGuard {
-  before(): void;
+  before(runId: string): void;
   after(runId: string): void;
 }
 
@@ -81,6 +105,11 @@ export class StartRefusal extends Error {
   ) {
     super(message);
   }
+}
+
+/** A refusal that means "no slot now": the owner's action may wait in the queue instead. */
+export function isSlotRefusal(error: unknown): error is StartRefusal {
+  return error instanceof StartRefusal && (error.code === 'no-slot' || error.code === 'hold');
 }
 
 /** What a run's state needs to say whether it holds a slot (`RunState`, or only a stored status). */
@@ -121,8 +150,9 @@ const ACTIVE_AGENT: ReadonlySet<string> = new Set([
  * ADR-0048 §2: a run holds a slot while it works: it starts, plans, runs, is blocked on an
  * approval or is stopping; or it has an open playbook hold; or a specialist of it is active. A
  * run that waits only for the owner (a plan approval, a review, the publish click) holds none.
- * The standing run's lead agent is left out: it has no process of its own (its turns are served),
- * and so are the planners of a run in PLAN_REVIEW, which only wait for the owner's decision.
+ * The lead agent is left out: a standing lead has no process of its own (its turns are served),
+ * and a run's own lead only waits for the owner too in these states. So are the planners of a run
+ * in PLAN_REVIEW, which only wait for the owner's decision.
  */
 export function runHoldsSlot(view: SlotView): boolean {
   if (WORKING.has(view.status)) return true;
@@ -139,25 +169,39 @@ export function runHoldsSlot(view: SlotView): boolean {
   );
 }
 
+/** A run an owner action would make work again. */
+export interface ResumeTarget {
+  runId: string;
+  projectId: string;
+  ticketId: string;
+}
+
+/** A slot taken for an owner action while it is carried out; released when it is done. */
+export interface SlotReservation {
+  release(): void;
+}
+
 export interface StartQueueDeps {
-  repos: Pick<ProjectLeadRepositories, 'leads' | 'startRequests' | 'events'>;
+  repos: Pick<ProjectLeadRepositories, 'leads' | 'startRequests' | 'events' | 'resumes'>;
   probe: HostProbe;
   /** Where the project's agents run, and its VM's memory for a VM project. */
   backendOf(projectId: string): { backend: CapacityBackend; vmMemoryBytes: number | null };
   setupOf(projectId: string): ProjectAgentSetup | undefined;
-  /** Every open standing run of the machine. */
-  openStandingRuns(): OpenStandingRun[];
+  /** Every open run of the machine: every project, standing or not, the lead on or off. */
+  openTicketRuns(): OpenTicketRun[];
   /** A run's stored status; undefined for a run that is gone. */
   runStatus(runId: string): RunStatus | undefined;
   ticketOf(ticketId: string): QueueTicket | undefined;
   /**
-   * Makes the run for the ticket exactly as a Start does, with these options, and calls the
-   * guard in the run's transaction. Throws what a Start throws, or the guard's `StartRefusal`.
+   * Makes the run for the ticket exactly as a Start does, with these options, and runs the guard
+   * in the run's own commit transaction. Throws what a Start throws, or the guard's refusal.
    */
   startRun(
     input: { ticketId: string; options: TicketRunOptions },
     guard: AdmissionGuard,
   ): Promise<{ runId: string }>;
+  /** Carries out a waiting owner action as the owner asked it. Throws what the action would. */
+  replayResume(resume: ProjectLeadResumeRecord): Promise<void>;
   /** Whether a run made now for the project is the standing lead's (`StandingLead.serves`). */
   serves(projectId: string): boolean;
   /** A lead event was recorded: the wake loop looks again. */
@@ -169,6 +213,8 @@ export interface StartQueueDeps {
   count?: (name: string) => void;
   /** How often the queue is looked at while one is not empty; default 30 s (ADR-0048 §2). */
   pollMs?: number;
+  /** How long measured host facts are reused; default 5 s. Tests pass 0. */
+  factsTtlMs?: number;
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 }
 
@@ -178,8 +224,9 @@ export interface StartQueue {
   /** `GET /api/projects/:id/lead/queue`. */
   queue(projectId: string): Promise<LeadQueueDto>;
   /**
-   * The owner's Start (or Approve, or auto-queue) with the lead serving the project: the ticket
-   * waits in the queue (its existing request when it waits already). Starts nothing by itself.
+   * The owner's Start (or Approve, or auto-queue) with the lead serving the project, once the
+   * board's checks passed: the ticket waits in the queue (its existing request when it waits
+   * already). Starts nothing by itself.
    */
   enqueue(
     ticket: QueueTicket,
@@ -196,20 +243,32 @@ export interface StartQueue {
   capacityWords(projectId: string): string | null;
   /** The owner cancels a queued request. `404` unknown, `409` when it no longer waits. */
   cancel(projectId: string, requestId: string): Promise<LeadQueueDto>;
+  /** The owner withdraws a waiting action. `404` unknown, `409` when it no longer waits. */
+  cancelResume(projectId: string, resumeId: string): Promise<LeadQueueDto>;
   /**
    * A direct Start where the lead does not serve the project (off, or not able to): a request the
    * ticket has waiting is admitted by the owner with the run. Undefined when there is none.
    */
   ownerGuard(ticket: QueueTicket): AdmissionGuard | undefined;
+  /**
+   * Before an owner action on a run that holds no slot (lead decision on the P5 review, finding
+   * 1): takes a slot for it, synchronously, with the same check as an admission, behind the
+   * actions that wait already. Throws `StartRefusal` `no-slot` or `hold` (the action may wait:
+   * `queueResume`), or `resume-waiting` (an action on this run waits already). Undefined when no
+   * queue governs the project.
+   */
+  reserveResume(target: ResumeTarget): SlotReservation | undefined;
+  /** Keeps the owner's action until a slot frees; the `202` answer. */
+  queueResume(target: ResumeTarget, action: ProjectLeadResumeAction): ResumeQueuedDto;
   /** The standing lead's `start_ticket`: the words the model reads. Throws `StartRefusal`. */
   startTicketTool(projectId: string, raw: unknown): Promise<string>;
   /** The form of `start_ticket` a turn of the project is offered. */
   startTicketModeOf(projectId: string): StartTicketMode;
   /** The queue section of a turn's brief; undefined when there is nothing to show. */
   brief(projectId: string): string | undefined;
-  /** Looks at every queue now: releases, fallbacks, `start_queued` events. Single-flight. */
+  /** Looks at every queue now: releases, resumes, fallbacks, `start_queued` events. Single-flight. */
   poke(): Promise<void>;
-  /** After a restart: leads with queued requests wait for Continue. Answers how many. */
+  /** After a restart: leads with waiting requests or actions wait for Continue. Answers how many. */
   recover(): number;
   close(): void;
   /** Tests: resolves when no look at the queue is in flight. */
@@ -217,6 +276,7 @@ export interface StartQueue {
 }
 
 const DEFAULT_POLL_MS = 30_000;
+const DEFAULT_FACTS_TTL_MS = 5_000;
 const TITLE_MAX = 200;
 
 /** The app's own reasons, recorded on a request (never the lead's text unless it gave one). */
@@ -226,25 +286,89 @@ export const FALLBACK_REASON =
   'Started by the app: a slot was free for 10 minutes and the lead chose nothing.';
 export const MOVED_REASON = 'The ticket moved since it was queued, so it was not started.';
 export const OWNER_CANCEL_REASON = 'The owner cancelled it.';
+export const RESUME_RUN_OVER_REASON = 'The run is over, so the action was not carried out.';
 
 function cut(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
+function codeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code.slice(0, 60) : 'error';
+}
+
+/** An error that will not change by trying again: the board's own 4xx (workflow, branch, setup). */
+function isPermanent(error: unknown): boolean {
+  return error instanceof HttpError && error.status >= 400 && error.status < 500;
+}
+
+/** The owner's action in words, for the queue view. */
+export function resumeSummary(action: ProjectLeadResumeAction): string {
+  switch (action.type) {
+    case 'plan':
+      return action.decision === 'approve' ? 'Approve the plan' : 'Ask for changes to the plan';
+    case 'plan-option':
+      return action.decision === 'approve'
+        ? 'Approve a plan option'
+        : 'Ask the planners for changes';
+    case 'review':
+      return action.action === 'rework'
+        ? 'Send the change back for rework'
+        : action.action === 'discard'
+          ? 'Discard the change'
+          : action.action === 'merge-anyway'
+            ? 'Merge the change anyway'
+            : 'Merge the change';
+    case 'continue':
+      return 'Continue the run';
+  }
+}
+
+type Counted = TicketCapacity & {
+  backend: CapacityBackend;
+  inUse: CapacityInUse;
+  setting: ConcurrentTicketsSetting;
+  /** Slots open on the machine and in the project, the hold and the waiting actions aside. */
+  machineFree: number;
+  projectFree: number;
+  resumesOnMachine: number;
+  /** Slots left for a new start after the waiting actions, the hold aside. */
+  openSlots: number;
+  /** What is left for a new start after the waiting actions, 0 under a hold. */
+  startFree: number;
+  /** For the action asked about (`aheadOf`): what is left after the actions ahead of it. */
+  resumeFree: number;
+  /** The run ids that hold a slot now (reservations aside). */
+  holding: Set<string>;
+};
+
 export function createStartQueue(deps: StartQueueDeps): StartQueue {
   const { repos } = deps;
   const startRequests = repos.startRequests;
+  const resumes = repos.resumes;
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
+  const factsTtlMs = deps.factsTtlMs ?? DEFAULT_FACTS_TTL_MS;
   const timers = deps.timers ?? {
     set: (fn: () => void, ms: number) => setTimeout(fn, ms),
     clear: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>),
   };
-  /** Since when a slot has been free for each project, with no hold: the fallback's clock. */
+  /**
+   * Since when a slot has been free for each project, a hold aside: the fallback's clock. A hold
+   * that comes and goes does not reset it; only a time with no slot at all does.
+   */
   const freeSince = new Map<string, number>();
-  /** The free count each project had at the last look, to tell when a slot freed. */
-  const lastFree = new Map<string, number>();
+  /** The runs that held a slot at the project's last look, to tell when one freed. */
+  const lastHolding = new Map<string, Set<string>>();
+  /** The hold each project's last look gave, and since when (the hysteresis's memory). */
+  const holdState = new Map<string, { hold: CapacityHold; since: string }>();
+  /** Owner actions being carried out now: their run counts as holding a slot (run id → project). */
+  const reservations = new Map<string, string>();
+  /** The run whose waiting action the queue is carrying out, so it does not wait behind itself. */
+  const replaying = new AsyncLocalStorage<string>();
   let lastFacts: HostFacts | undefined;
+  let lastMeasured = -Infinity;
+  let measuring: Promise<HostFacts> | null = null;
   let timer: unknown;
   let closed = false;
   let current: Promise<void> | null = null;
@@ -256,23 +380,37 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     return deps.setupOf(projectId)?.concurrentTickets ?? 'auto';
   }
 
-  /** The capacity for the project's next ticket, from `facts` and the runs open now. */
+  function projectOfResume(resume: ProjectLeadResumeRecord): string | undefined {
+    return deps.ticketOf(resume.ticketId)?.projectId;
+  }
+
+  /**
+   * The capacity for the project's next ticket, from `facts` and the runs open now. `exclude` is a
+   * run not counted (the one being made, or the one an action is for); `aheadOf` the waiting
+   * action asked about (only the actions before it come first), or `fresh` for a new one.
+   */
   function capacityWith(
     projectId: string,
     facts: HostFacts,
-  ): TicketCapacity & {
-    backend: CapacityBackend;
-    inUse: CapacityInUse;
-    setting: ConcurrentTicketsSetting;
-  } {
+    opts: { exclude?: string; aheadOf?: ProjectLeadResumeRecord | 'fresh' } = {},
+  ): Counted {
     const { backend, vmMemoryBytes } = deps.backendOf(projectId);
     const inUse: CapacityInUse = { host: 0, docker: 0, vm: 0 };
     let usedInProject = 0;
-    for (const run of deps.openStandingRuns()) {
+    const holding = new Set<string>();
+    const counted = new Set<string>();
+    const add = (runId: string, runProject: string) => {
+      if (runId === opts.exclude || counted.has(runId)) return;
+      counted.add(runId);
+      inUse[deps.backendOf(runProject).backend] += 1;
+      if (runProject === projectId) usedInProject += 1;
+    };
+    for (const run of deps.openTicketRuns()) {
       if (!run.holdsSlot) continue;
-      inUse[deps.backendOf(run.projectId).backend] += 1;
-      if (run.projectId === projectId) usedInProject += 1;
+      holding.add(run.runId);
+      add(run.runId, run.projectId);
     }
+    for (const [runId, runProject] of reservations) add(runId, runProject);
     const setting = settingOf(projectId);
     const result = ticketCapacity({
       facts,
@@ -281,14 +419,76 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       setting,
       inUse,
       usedInProject,
+      holdBefore: holdState.get(projectId) ?? null,
     });
-    return { ...result, backend, inUse, setting };
+    const machineFree = Math.max(0, result.ceiling - result.usedOnMachine);
+    const projectFree =
+      result.projectCap === null
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, result.projectCap - result.usedInProject);
+    const waiting = resumes.queuedOnMachine();
+    const inProject = (list: ProjectLeadResumeRecord[]) =>
+      list.filter((r) => projectOfResume(r) === projectId).length;
+    const openSlots = Math.max(
+      0,
+      Math.min(machineFree - waiting.length, projectFree - inProject(waiting)),
+    );
+    const startFree = result.hold === null ? openSlots : 0;
+    let resumeFree = startFree;
+    if (opts.aheadOf !== undefined) {
+      const target = opts.aheadOf;
+      const ahead =
+        target === 'fresh'
+          ? waiting
+          : waiting.slice(
+              0,
+              Math.max(
+                0,
+                waiting.findIndex((r) => r.id === target.id),
+              ),
+            );
+      resumeFree =
+        result.hold === null
+          ? Math.max(0, Math.min(machineFree - ahead.length, projectFree - inProject(ahead)))
+          : 0;
+    }
+    const first =
+      waiting.length === 0
+        ? ''
+        : ` ${waiting.length} owner action${waiting.length === 1 ? ' waits' : 's wait'} to resume first.`;
+    return {
+      ...result,
+      free: startFree,
+      summary: `${result.summary}${first}`.slice(0, 300),
+      backend,
+      inUse,
+      setting,
+      machineFree,
+      projectFree,
+      resumesOnMachine: waiting.length,
+      openSlots,
+      startFree,
+      resumeFree,
+      holding,
+    };
   }
 
-  async function measure(): Promise<HostFacts> {
-    const facts = await deps.probe();
-    lastFacts = facts;
-    return facts;
+  /** The host facts, reused for `factsTtlMs`; one probe at a time. */
+  function measure(): Promise<HostFacts> {
+    if (lastFacts !== undefined && performance.now() - lastMeasured < factsTtlMs) {
+      return Promise.resolve(lastFacts);
+    }
+    measuring ??= deps
+      .probe()
+      .then((facts) => {
+        lastFacts = facts;
+        lastMeasured = performance.now();
+        return facts;
+      })
+      .finally(() => {
+        measuring = null;
+      });
+    return measuring;
   }
 
   function capacityDto(projectId: string, facts: HostFacts): CapacityDto {
@@ -304,10 +504,11 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       inUse: c.inUse,
       usedInProject: c.usedInProject,
       free: c.free,
+      resumesWaiting: c.resumesOnMachine,
       bound: c.bound,
       hold: c.hold,
       setting: c.setting,
-      summary: c.summary.slice(0, 300),
+      summary: c.summary,
       facts: measured,
       measuredAt,
     };
@@ -327,6 +528,23 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       admittedBy: request.admittedBy,
       reason: request.reason,
       createdAt: request.createdAt,
+    };
+  }
+
+  function resumeDto(resume: ProjectLeadResumeRecord): ResumeRequestDto | undefined {
+    const ticket = deps.ticketOf(resume.ticketId);
+    if (ticket === undefined) return undefined;
+    return {
+      id: resume.id,
+      runId: resume.runId,
+      ticketId: resume.ticketId,
+      ticketKey: ticket.key,
+      ticketTitle: cut(ticket.title, TITLE_MAX) || ticket.key,
+      action: resume.action.type,
+      summary: resumeSummary(resume.action),
+      state: resume.state,
+      reason: resume.reason,
+      createdAt: resume.createdAt,
     };
   }
 
@@ -366,22 +584,26 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     }
   }
 
-  function refusalFor(c: TicketCapacity): StartRefusal | undefined {
+  function refusalFor(
+    c: Counted,
+    free: number,
+    what: 'started' | 'resumed',
+  ): StartRefusal | undefined {
+    const nothing = what === 'started' ? 'Nothing started' : 'Nothing changed on the run yet';
     if (c.hold !== null) {
       return new StartRefusal(
         'hold',
-        `New starts are on hold: ${c.summary} Nothing started; the tickets that run go on.`,
+        `New starts are on hold: ${c.summary} ${nothing}; the tickets that run go on.`,
       );
     }
-    if (c.free <= 0)
-      return new StartRefusal('no-slot', `No slot is free: ${c.summary} Nothing started.`);
+    if (free <= 0) return new StartRefusal('no-slot', `No slot is free: ${c.summary} ${nothing}.`);
     return undefined;
   }
 
   /**
    * The guard of one admission. `make` returns the queued request to admit (it may create it, for
    * the Full auto `ticketId` start); the slot and the pressure are checked first, with the runs as
-   * they are at this very step.
+   * they are at this very step, the new run itself left out.
    */
   function guardFor(
     lead: ProjectLeadRecord,
@@ -392,8 +614,9 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
   ): AdmissionGuard & { requestId(): string | undefined } {
     let admittedId: string | undefined;
     return {
-      before() {
-        const refusal = refusalFor(capacityWith(lead.projectId, facts));
+      before(runId) {
+        const c = capacityWith(lead.projectId, facts, { exclude: runId });
+        const refusal = refusalFor(c, c.startFree, 'started');
         if (refusal !== undefined) throw refusal;
         const request = make();
         const ticket = deps.ticketOf(request.ticketId);
@@ -451,46 +674,86 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     make: () => ProjectLeadStartRequestRecord,
   ): Promise<{ runId: string; requestId: string }> {
     const facts = await measure();
-    const early = refusalFor(capacityWith(lead.projectId, facts));
+    const c = capacityWith(lead.projectId, facts);
+    const early = refusalFor(c, c.startFree, 'started');
     if (early !== undefined) throw early;
     const guard = guardFor(lead, facts, by, reason, make);
     const { runId } = await deps.startRun({ ticketId, options }, guard);
     const requestId = guard.requestId() ?? '';
-    const c = capacityWith(lead.projectId, facts);
+    const after = capacityWith(lead.projectId, facts);
     deps.logger.log('info', 'start request admitted', {
       projectId: lead.projectId,
       requestId,
       runId,
       admittedBy: by,
-      usedOnMachine: c.usedOnMachine,
-      usedInProject: c.usedInProject,
-      ceiling: c.ceiling,
-      projectCap: c.projectCap,
+      usedOnMachine: after.usedOnMachine,
+      usedInProject: after.usedInProject,
+      ceiling: after.ceiling,
+      projectCap: after.projectCap,
     });
     count(`start-admitted-${by}`);
     deps.onChanged?.(lead.projectId);
     return { runId, requestId };
   }
 
-  /** A request whose ticket moved is cancelled with the app's reason; the refusal still goes up. */
-  function cancelIfMoved(lead: ProjectLeadRecord, requestId: string, error: unknown): void {
-    if (!(error instanceof StartRefusal) || error.code !== 'moved') return;
+  /** Ends a queued request with the app's reason; a request that changed meanwhile is left. */
+  function cancelWith(lead: ProjectLeadRecord, requestId: string, reason: string): void {
     try {
-      startRequests.cancel(lead.id, requestId, MOVED_REASON);
+      startRequests.cancel(lead.id, requestId, reason);
       deps.onChanged?.(lead.projectId);
     } catch {
       // It changed meanwhile: nothing to cancel.
     }
   }
 
-  function hostRun(projectId: string): OpenStandingRun | undefined {
-    return deps.openStandingRuns().find((r) => r.projectId === projectId && r.ticketId !== null);
+  /**
+   * After a failed admission: a moved ticket, or a run the board cannot make (its 4xx: the
+   * workflow, a branch, the setup), ends the request with the reason; anything else (a `git`
+   * hiccup, a busy database) leaves it queued for the next look. Answers whether it ended.
+   */
+  function settleFailure(lead: ProjectLeadRecord, requestId: string, error: unknown): boolean {
+    if (error instanceof StartRefusal) {
+      if (error.code !== 'moved') return false;
+      cancelWith(lead, requestId, MOVED_REASON);
+      return true;
+    }
+    if (isPermanent(error)) {
+      cancelWith(lead, requestId, `It could not start (${codeOf(error)}).`);
+      return true;
+    }
+    count('start-transient-failure');
+    deps.logger.log('warn', 'start request kept after a failure', {
+      projectId: lead.projectId,
+      requestId,
+      code: codeOf(error),
+    });
+    return false;
   }
 
-  /** Records a `start_queued` event on an open run of the project, so a turn can be woken. */
-  function tell(lead: ProjectLeadRecord, sourceKey: string): boolean {
-    const host = hostRun(lead.projectId);
-    if (host === undefined || host.ticketId === null) return false;
+  /** The standing runs of the project that can host its events. */
+  function standingOpen(projectId: string): OpenTicketRun[] {
+    return deps
+      .openTicketRuns()
+      .filter((r) => r.standing && r.projectId === projectId && r.ticketId !== null);
+  }
+
+  /**
+   * The run an event of the project is recorded on: one that works (its turns are served soon),
+   * else the newest open one. A run that is stopping is the last choice.
+   */
+  function hostRun(projectId: string): OpenTicketRun | undefined {
+    const runs = standingOpen(projectId);
+    const working = runs.find((r) => r.holdsSlot && r.status !== 'CANCELLING');
+    if (working !== undefined) return working;
+    const newest = [...runs]
+      .filter((r) => r.status !== 'CANCELLING')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return newest ?? runs[0];
+  }
+
+  /** Records a `start_queued` event on a run of the project, so a turn can be woken. */
+  function tell(lead: ProjectLeadRecord, host: OpenTicketRun, sourceKey: string): boolean {
+    if (host.ticketId === null) return false;
     try {
       const { created } = repos.events.record(lead.id, {
         runId: host.runId,
@@ -508,37 +771,78 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     }
   }
 
-  /** One look at one lead's queue. Admits at most one request; the next look takes the next. */
+  /**
+   * Tells the lead about a waiting request once per host run: again only when the run its event
+   * was recorded on is no longer open (so the lead never misses one whose run ended unread).
+   */
+  function announce(lead: ProjectLeadRecord, request: ProjectLeadStartRequestRecord): boolean {
+    const open = new Set(standingOpen(lead.projectId).map((r) => r.runId));
+    const hosts = repos.events.runsWithSourcePrefix(lead.id, `start-request:${request.id}:queued`);
+    if (hosts.some((runId) => open.has(runId))) return false;
+    const host = hostRun(lead.projectId);
+    if (host === undefined) return false;
+    return tell(lead, host, `start-request:${request.id}:queued:${host.runId}`);
+  }
+
+  /** The project's hold after a look, and whether it started (`on`) or lifted (`off`). */
+  function observeHold(projectId: string, c: Counted, facts: HostFacts): 'on' | 'off' | null {
+    const before = holdState.get(projectId);
+    if (c.hold === null) {
+      if (before === undefined) return null;
+      holdState.delete(projectId);
+      return 'off';
+    }
+    if (before === undefined) {
+      holdState.set(projectId, { hold: c.hold, since: facts.measuredAt });
+      return 'on';
+    }
+    if (before.hold !== c.hold) holdState.set(projectId, { hold: c.hold, since: before.since });
+    return null;
+  }
+
+  /** One look at one lead's start requests. Admits at most one; the next look takes the next. */
   async function lookAt(lead: ProjectLeadRecord, facts: HostFacts): Promise<boolean> {
     sweep(lead);
     const queued = startRequests.list(lead.id, { states: ['queued'] });
-    if (queued.length === 0 || !deps.serves(lead.projectId)) {
-      freeSince.delete(lead.projectId);
-      lastFree.delete(lead.projectId);
+    const projectId = lead.projectId;
+    if (queued.length === 0 || !deps.serves(projectId)) {
+      freeSince.delete(projectId);
+      lastHolding.delete(projectId);
+      holdState.delete(projectId);
       return false;
     }
-    const c = capacityWith(lead.projectId, facts);
+    const c = capacityWith(projectId, facts);
+    const transition = observeHold(projectId, c, facts);
     const now = deps.now().getTime();
-    const open = c.hold === null && c.free > 0;
-    if (open) {
-      if (!freeSince.has(lead.projectId)) freeSince.set(lead.projectId, now);
+    const iso = deps.now().toISOString();
+    // The fallback's clock: a slot free, the hold aside (a flapping hold does not reset it).
+    if (c.openSlots > 0) {
+      if (!freeSince.has(projectId)) freeSince.set(projectId, now);
     } else {
-      freeSince.delete(lead.projectId);
+      freeSince.delete(projectId);
     }
     let told = 0;
-    for (const request of queued) if (tell(lead, `start-request:${request.id}:queued`)) told++;
-    const before = lastFree.get(lead.projectId);
-    if (before !== undefined && open && c.free > before) {
-      if (tell(lead, `slots:${lead.projectId}:free:${c.free}:${deps.now().toISOString()}`)) told++;
+    const host = hostRun(projectId);
+    for (const request of queued) if (announce(lead, request)) told++;
+    // A slot freed: a run that held one at the last look holds none now.
+    const before = lastHolding.get(projectId);
+    if (before !== undefined && host !== undefined && c.hold === null && c.startFree > 0) {
+      const freed = [...before].filter((runId) => !c.holding.has(runId));
+      if (freed[0] !== undefined) {
+        if (tell(lead, host, `slots:${projectId}:freed-by:${freed[0]}:${iso}`)) told++;
+      }
     }
-    lastFree.set(lead.projectId, open ? c.free : 0);
+    lastHolding.set(projectId, c.holding);
+    if (transition !== null && host !== undefined) {
+      if (tell(lead, host, `hold:${projectId}:${transition}:${iso}`)) told++;
+    }
     if (told > 0) deps.onRecorded?.();
     // ADR-0044 §6: after a restart nothing is admitted until the owner continues.
-    if (lead.needsContinue || !open) return false;
+    if (lead.needsContinue || c.hold !== null || c.startFree <= 0) return false;
     const oldest = queued[0];
     if (oldest === undefined) return false;
-    const since = Math.max(freeSince.get(lead.projectId) ?? now, Date.parse(oldest.createdAt));
-    const noRun = hostRun(lead.projectId) === undefined;
+    const since = Math.max(freeSince.get(projectId) ?? now, Date.parse(oldest.createdAt));
+    const noRun = host === undefined;
     if (!noRun && now - since < START_DECISION_MS) return false;
     try {
       await admit(
@@ -552,36 +856,88 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       // The clock keeps running while slots stay free: the next request waited as long.
       return true;
     } catch (error) {
-      cancelIfMoved(lead, oldest.id, error);
-      if (error instanceof StartRefusal) return false;
-      // The run could not be made (its workflow cannot run, a branch is missing): the request ends
-      // with the app's reason, so the queue does not retry it every look. The owner sees why.
-      const code =
-        typeof (error as { code?: unknown }).code === 'string'
-          ? (error as { code: string }).code
-          : 'error';
-      try {
-        startRequests.cancel(lead.id, oldest.id, `It could not start (${code.slice(0, 60)}).`);
-        deps.onChanged?.(lead.projectId);
-      } catch {
-        // Changed meanwhile.
+      settleFailure(lead, oldest.id, error);
+      if (!(error instanceof StartRefusal)) {
+        deps.logger.log('warn', 'start request fallback failed', {
+          projectId,
+          requestId: oldest.id,
+          code: codeOf(error),
+        });
       }
-      deps.logger.log('warn', 'start request fallback failed', {
-        projectId: lead.projectId,
-        requestId: oldest.id,
-        code,
-      });
       return false;
     }
+  }
+
+  function endResume(
+    resume: ProjectLeadResumeRecord,
+    to: 'resumed' | 'cancelled',
+    reason?: string,
+  ) {
+    try {
+      resumes.end(resume.leadId, resume.id, to, reason);
+    } catch {
+      // Changed meanwhile (the owner withdrew it).
+    }
+    const projectId = projectOfResume(resume);
+    if (projectId !== undefined) deps.onChanged?.(projectId);
+  }
+
+  /**
+   * Carries out the oldest waiting owner action whose slot is free, first in the machine's order
+   * (nothing behind it goes first). Answers whether it carried one out or ended one.
+   */
+  async function resumeWaiting(facts: HostFacts): Promise<boolean> {
+    for (const resume of resumes.queuedOnMachine()) {
+      const projectId = projectOfResume(resume);
+      const run = deps.openTicketRuns().find((r) => r.runId === resume.runId);
+      if (projectId === undefined || run === undefined) {
+        endResume(resume, 'cancelled', RESUME_RUN_OVER_REASON);
+        return true;
+      }
+      // ADR-0044 §6: after a restart the project's actions wait for Continue as its starts do.
+      if (repos.leads.get(projectId)?.needsContinue === true) continue;
+      const c = capacityWith(projectId, facts, { exclude: run.runId, aheadOf: resume });
+      if (!run.holdsSlot && (c.hold !== null || c.resumeFree <= 0)) return false;
+      reservations.set(run.runId, projectId);
+      try {
+        await replaying.run(run.runId, () => deps.replayResume(resume));
+        endResume(resume, 'resumed');
+        count('resume-carried-out');
+        deps.logger.log('info', 'owner action resumed', {
+          projectId,
+          runId: run.runId,
+          resumeId: resume.id,
+          action: resume.action.type,
+        });
+      } catch (error) {
+        if (isSlotRefusal(error)) return false;
+        endResume(resume, 'cancelled', `It could not be carried out (${codeOf(error)}).`);
+        deps.logger.log('warn', 'owner action not carried out', {
+          projectId,
+          resumeId: resume.id,
+          code: codeOf(error),
+        });
+      } finally {
+        reservations.delete(run.runId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function hasWaiting(lead: ProjectLeadRecord): boolean {
+    return startRequests.list(lead.id, { states: ['queued'] }).length > 0;
   }
 
   function schedule(): void {
     if (closed) return;
     if (timer !== undefined) timers.clear(timer);
     timer = undefined;
-    const waiting = repos.leads
-      .listEnabled()
-      .some((lead) => startRequests.list(lead.id, { states: ['queued'] }).length > 0);
+    const waiting =
+      resumes.queuedOnMachine().length > 0 ||
+      repos.leads
+        .listEnabled()
+        .some((lead) => hasWaiting(lead) || startRequests.admitted(lead.id).length > 0);
     if (!waiting) return;
     timer = timers.set(() => {
       timer = undefined;
@@ -599,14 +955,18 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       return rerun;
     }
     current = (async () => {
+      // Yield first: a pass that ends without awaiting must not clear `current` before it is set.
+      await Promise.resolve();
       try {
         const leads = repos.leads.listEnabled();
-        const busy = leads.filter(
-          (lead) => startRequests.list(lead.id, { states: ['queued', 'admitted'] }).length > 0,
-        );
-        if (busy.length === 0) return;
+        // Releasing a finished run's request needs no host facts.
+        for (const lead of leads) sweep(lead);
+        const busy = leads.filter(hasWaiting);
+        const actions = resumes.queuedOnMachine().length > 0;
+        // The host is measured only while something waits for a slot.
+        if (busy.length === 0 && !actions) return;
         const facts = await measure();
-        let again = false;
+        let again = actions && (await resumeWaiting(facts));
         for (const lead of busy) {
           try {
             if (await lookAt(lead, facts)) again = true;
@@ -619,6 +979,8 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
         }
         // One admission per project per look: look again at once for the next one.
         if (again) void Promise.resolve().then(() => pass());
+      } catch (error) {
+        deps.logger.log('error', 'start queue pass failed', errorFields(error));
       } finally {
         current = null;
         schedule();
@@ -656,22 +1018,33 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     return request;
   }
 
+  async function queueView(projectId: string): Promise<LeadQueueDto> {
+    const lead = leadOf(projectId);
+    const facts = await measure();
+    if (lead !== undefined) sweep(lead);
+    return {
+      projectId,
+      resumes:
+        lead === undefined
+          ? []
+          : resumes
+              .queued(lead.id)
+              .map(resumeDto)
+              .filter((d): d is ResumeRequestDto => d !== undefined),
+      queued: lead === undefined ? [] : dtos(startRequests.list(lead.id, { states: ['queued'] })),
+      admitted: lead === undefined ? [] : dtos(startRequests.admitted(lead.id)),
+      capacity: capacityDto(projectId, facts),
+    };
+  }
+
+  const NO_RESERVATION: SlotReservation = { release: () => undefined };
+
   return {
     async capacity(projectId) {
       return capacityDto(projectId, await measure());
     },
 
-    async queue(projectId) {
-      const lead = leadOf(projectId);
-      const facts = await measure();
-      if (lead !== undefined) sweep(lead);
-      return {
-        projectId,
-        queued: lead === undefined ? [] : dtos(startRequests.list(lead.id, { states: ['queued'] })),
-        admitted: lead === undefined ? [] : dtos(startRequests.admitted(lead.id)),
-        capacity: capacityDto(projectId, facts),
-      };
-    },
+    queue: queueView,
 
     queueNow(ticket, options, origin) {
       return { requestId: queueRequest(ticket, options, origin).id };
@@ -707,7 +1080,23 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       startRequests.cancel(lead.id, requestId, OWNER_CANCEL_REASON);
       deps.logger.log('info', 'start request cancelled', { projectId, requestId });
       deps.onChanged?.(projectId);
-      return this.queue(projectId);
+      return queueView(projectId);
+    },
+
+    async cancelResume(projectId, resumeId) {
+      const lead = leadOf(projectId);
+      const resume = lead === undefined ? undefined : resumes.get(lead.id, resumeId);
+      if (lead === undefined || resume === undefined) {
+        throw new StartRefusal('unknown-request', 'There is no such waiting action here.');
+      }
+      if (resume.state !== 'queued') {
+        throw new StartRefusal('not-queued', `The action no longer waits (it is ${resume.state}).`);
+      }
+      resumes.end(lead.id, resumeId, 'cancelled', OWNER_CANCEL_REASON);
+      deps.logger.log('info', 'owner action withdrawn', { projectId, resumeId });
+      deps.onChanged?.(projectId);
+      void pass();
+      return queueView(projectId);
     },
 
     ownerGuard(ticket) {
@@ -729,6 +1118,52 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
           deps.onChanged?.(ticket.projectId);
         },
       };
+    },
+
+    reserveResume(target) {
+      // The queue carries this run's waiting action out: its slot is taken already.
+      if (replaying.getStore() === target.runId) return NO_RESERVATION;
+      if (!deps.serves(target.projectId)) return undefined;
+      if (resumes.queuedFor(target.runId) !== undefined) {
+        throw new StartRefusal(
+          'resume-waiting',
+          'An earlier action on this ticket waits for a slot. Withdraw it from the queue first, or wait for it.',
+        );
+      }
+      if (lastFacts === undefined) {
+        // Nothing measured yet (no queue has waited since the start): the runs' count alone.
+        count('resume-gate-unmeasured');
+        void measure().catch(() => undefined);
+      } else {
+        const c = capacityWith(target.projectId, lastFacts, {
+          exclude: target.runId,
+          aheadOf: 'fresh',
+        });
+        const refusal = refusalFor(c, c.resumeFree, 'resumed');
+        if (refusal !== undefined) throw refusal;
+      }
+      reservations.set(target.runId, target.projectId);
+      return { release: () => reservations.delete(target.runId) };
+    },
+
+    queueResume(target, action) {
+      const lead = repos.leads.ensure(target.projectId);
+      const resume = resumes.enqueue(lead.id, target.runId, target.ticketId, action);
+      deps.logger.log('info', 'owner action waits for a slot', {
+        projectId: target.projectId,
+        runId: target.runId,
+        resumeId: resume.id,
+        action: action.type,
+      });
+      count('resume-queued');
+      deps.onChanged?.(target.projectId);
+      void pass();
+      const dto = resumeDto(resume);
+      const facts = lastFacts;
+      if (dto === undefined || facts === undefined) {
+        throw new StartRefusal('ticket-gone', 'The ticket is gone.');
+      }
+      return { queued: true, resume: dto, capacity: capacityDto(target.projectId, facts) };
     },
 
     async startTicketTool(projectId, raw) {
@@ -785,15 +1220,21 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
           );
         }
         // The request is made and admitted in the same transaction as the run.
-        const { runId } = await admit(lead, ticket.id, {}, 'lead', input.reason, () =>
-          startRequests.enqueue(
-            lead.id,
-            ticket.id,
-            {},
-            { origin: 'lead', queuedFromColumn: 'READY' },
-          ),
-        );
-        return startedWords(ticket.key, runId);
+        try {
+          const { runId } = await admit(lead, ticket.id, {}, 'lead', input.reason, () =>
+            startRequests.enqueue(
+              lead.id,
+              ticket.id,
+              {},
+              { origin: 'lead', queuedFromColumn: 'READY' },
+            ),
+          );
+          return startedWords(ticket.key, runId);
+        } catch (error) {
+          if (error instanceof StartRefusal) throw error;
+          const message = error instanceof Error ? error.message : 'it could not start';
+          throw new StartRefusal('start-failed', `It could not start: ${cut(message, 300)}`);
+        }
       }
       const requestId = input.requestId ?? '';
       const request = queuedRequest(lead, requestId);
@@ -809,10 +1250,16 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
         );
         return startedWords(ticket?.key ?? 'The ticket', runId);
       } catch (error) {
-        cancelIfMoved(lead, requestId, error);
+        // The same as the fallback: a permanent failure ends the request, a passing one keeps it.
+        const ended = settleFailure(lead, requestId, error);
         if (error instanceof StartRefusal) throw error;
-        const message = error instanceof Error ? error.message : 'it could not start';
-        throw new StartRefusal('start-failed', `It could not start: ${cut(message, 300)}`);
+        const message = cut(error instanceof Error ? error.message : 'it could not start', 300);
+        throw new StartRefusal(
+          'start-failed',
+          ended
+            ? `It cannot start: ${message} The request was cancelled.`
+            : `It could not start now: ${message} It stays in the queue.`,
+        );
       }
     },
 
@@ -825,7 +1272,7 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       const lead = leadOf(projectId);
       if (lead === undefined) return undefined;
       const queued = startRequests.list(lead.id, { states: ['queued'] });
-      const open = deps.openStandingRuns().filter((r) => r.projectId === projectId);
+      const open = standingOpen(projectId);
       if (queued.length === 0 && open.length <= 1) return undefined;
       const lines = ['The start queue of this project (ADR-0048):'];
       if (lastFacts !== undefined) {
@@ -854,7 +1301,7 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       }
       const readyToo = this.startTicketModeOf(projectId) === 'queued-or-ready';
       lines.push(
-        `To start one: start_ticket({ requestId, reason })${readyToo ? ', or, because this project is in Full auto, start_ticket({ ticketId, reason }) for a ticket in Ready' : ''}. You may leave slots empty. A request that waited ${START_DECISION_MS / 60_000} minutes with a slot free starts by itself, oldest first.`,
+        `To start one: start_ticket({ requestId, reason })${readyToo ? ', or, because this project is in Full auto, start_ticket({ ticketId, reason }) for a ticket in Ready' : ''}. You may leave slots empty. The owner's waiting actions take a freed slot first. A request that waited ${START_DECISION_MS / 60_000} minutes with a slot free starts by itself, oldest first.`,
       );
       return lines.join('\n');
     },
@@ -863,8 +1310,9 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
 
     recover() {
       let held = 0;
+      const withActions = new Set(resumes.queuedOnMachine().map((r) => r.leadId));
       for (const lead of repos.leads.listEnabled()) {
-        if (startRequests.list(lead.id, { states: ['queued'] }).length === 0) continue;
+        if (!hasWaiting(lead) && !withActions.has(lead.id)) continue;
         if (repos.leads.requireContinue(lead.id)) held++;
       }
       if (held > 0)

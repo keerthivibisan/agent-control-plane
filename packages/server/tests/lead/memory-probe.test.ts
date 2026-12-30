@@ -5,7 +5,10 @@ import {
   parseVmStat,
 } from '../../src/lead/memory-probe.js';
 
-/* ADR-0048 §2, P1 review finding 10: fixed text only; no command runs and no file is read. */
+/*
+ * ADR-0048 §2, P1 review finding 10: fixed text only; no command runs and no file is read (the
+ * server runs `/usr/bin/vm_stat` through `host-probe`, faked in its own tests).
+ */
 
 const VM_STAT = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                               10000.
@@ -87,5 +90,24 @@ describe('the available-memory probe', () => {
         readMeminfo: () => Promise.resolve('MemAvailable: 1 kB\n'),
       }),
     ).resolves.toBe(5000);
+  });
+
+  it('reports each fallback to freemem, and only a fallback', async () => {
+    let fallbacks = 0;
+    const onFallback = () => (fallbacks += 1);
+    await availableMemoryBytes({
+      platform: 'darwin',
+      freemem: () => 5000,
+      runVmStat: () => Promise.resolve('garbage'),
+      onFallback,
+    });
+    expect(fallbacks).toBe(1);
+    await availableMemoryBytes({
+      platform: 'darwin',
+      freemem: () => 5000,
+      runVmStat: () => Promise.resolve(VM_STAT),
+      onFallback,
+    });
+    expect(fallbacks).toBe(1);
   });
 });

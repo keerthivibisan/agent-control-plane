@@ -72,6 +72,7 @@ import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
 import { createStandingLead } from './lead/standing-lead.js';
 import { createLeadWakeLoop } from './lead/wake-loop.js';
+import { createResumeReplay } from './lead/resume-replay.js';
 import { createHostProbe } from './lead/host-probe.js';
 import {
   createStartQueue,
@@ -443,6 +444,8 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(standingLead !== undefined && { standingLead }),
     // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
     isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
+    // ADR-0048 §2: an action on a run that waits for the owner takes a slot from the start queue.
+    slotGate: () => startQueueRef.current,
     // ADR-0044 §5: the standing lead's tools exist only behind the dispatch switch.
     ...(leadDispatch && {
       leadTurnTools: {
@@ -651,7 +654,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       ? undefined
       : createStartQueue({
           repos: projectLeadRepos,
-          probe: createHostProbe({ dataDir: config.dataDir, now }),
+          probe: createHostProbe({
+            dataDir: config.dataDir,
+            now,
+            count: (name) => controlService.countDiagnostic(name),
+          }),
           backendOf: (projectId) => {
             const vm = workspaceRepos.projectVm.get(projectId);
             if (vm !== undefined) {
@@ -661,26 +668,34 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
             return { backend: docker ? 'docker' : 'host', vmMemoryBytes: null };
           },
           setupOf: (projectId) => workspaceRepos.projectSetup.get(projectId),
-          openStandingRuns: () =>
-            orchestrationRepos.runs
-              .listByStatus(OPEN_RUN_STATUSES)
-              .filter((run) => orchestrationRepos.runs.getLeadMode(run.id) === 'standing')
-              .map((run) => {
-                const state = controlService.peek(run.id);
-                return {
-                  runId: run.id,
-                  projectId: run.projectId,
-                  ticketId: run.ticketId ?? null,
-                  holdsSlot: runHoldsSlot(
-                    state === undefined
-                      ? { status: run.status }
-                      : { status: state.run.status, hold: state.hold, agents: state.agents },
-                  ),
-                };
-              }),
+          // Every open run on the machine (P5 review, finding 2): standing or not, any project.
+          openTicketRuns: () =>
+            orchestrationRepos.runs.listByStatus(OPEN_RUN_STATUSES).map((run) => {
+              const state = controlService.peek(run.id);
+              return {
+                runId: run.id,
+                projectId: run.projectId,
+                ticketId: run.ticketId ?? null,
+                status: state?.run.status ?? run.status,
+                standing: orchestrationRepos.runs.getLeadMode(run.id) === 'standing',
+                holdsSlot: runHoldsSlot(
+                  state === undefined
+                    ? { status: run.status }
+                    : { status: state.run.status, hold: state.hold, agents: state.agents },
+                ),
+                createdAt: run.createdAt,
+              };
+            }),
           runStatus: (runId) => orchestrationRepos.runs.getById(runId)?.status,
           ticketOf: (ticketId) => workspaceRepos.tickets.getById(ticketId),
           startRun: (input, guard) => board.admitRun(input, guard),
+          replayResume: createResumeReplay({
+            decidePlan: (ticketId, planId, body) => board.decidePlan(ticketId, planId, body),
+            decidePlanOption: (ticketId, body) => board.decidePlanOption(ticketId, body),
+            reviewAction: (runId, body) => controlService.reviewAction(runId, body),
+            continueRun: (runId) => controlService.continueRun(runId),
+          }),
+          count: (name) => controlService.countDiagnostic(name),
           serves: (projectId) => standingLead.serves(projectId),
           onRecorded: () => void wakeLead.current(),
           onChanged: (projectId) =>

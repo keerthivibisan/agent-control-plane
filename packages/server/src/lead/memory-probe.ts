@@ -20,6 +20,8 @@ export interface MemoryProbeDeps {
   readMeminfo?: () => Promise<string | undefined>;
   /** Runs `vm_stat` with no arguments; undefined when it cannot be run. */
   runVmStat?: () => Promise<string | undefined>;
+  /** The figure could not be read and `os.freemem()` stands in: counted in diagnostics. */
+  onFallback?: () => void;
 }
 
 /** `MemAvailable` in bytes, or undefined when the text has no such line. */
@@ -66,5 +68,9 @@ export async function availableMemoryBytes(deps: MemoryProbeDeps): Promise<numbe
   } catch {
     measured = undefined;
   }
-  return measured === undefined ? free : Math.max(free, measured);
+  if (measured === undefined) {
+    deps.onFallback?.();
+    return free;
+  }
+  return Math.max(free, measured);
 }

@@ -39,6 +39,7 @@ import {
   type RunStatus,
   type AnyWorkflowGraph,
   type TicketPlan,
+  type ProjectLeadResumeAction,
 } from '@acp/core';
 import { failureRoutedComment } from './failure-routing.js';
 import {
@@ -54,6 +55,7 @@ import {
   type ConflictResolutionDto,
   type ConflictResolutionViewDto,
   type ManagedProviderAvailabilityDto,
+  type ResumeQueuedDto,
   type ReviewDto,
   type RunDetailDto,
   type RunSummaryDto,
@@ -162,6 +164,13 @@ import {
   type AgentProfiles,
 } from '../workflow/agent-profile.js';
 import { allowlistVerdict, type AllowlistContext } from './allowlist.js';
+import {
+  isSlotRefusal,
+  runHoldsSlot,
+  StartRefusal,
+  type ResumeTarget,
+  type SlotReservation,
+} from '../lead/start-queue.js';
 import {
   DENY_READ_UNAVAILABLE_LINE,
   MANAGED_PROVIDER_NAMES,
@@ -419,6 +428,22 @@ export interface TicketRunInput {
   holdPlanner?: HoldPlanner;
 }
 
+/** The part of the start queue the control service needs (`StartQueue`). */
+export interface ControlSlotGate {
+  reserveResume(target: ResumeTarget): SlotReservation | undefined;
+  queueResume(target: ResumeTarget, action: ProjectLeadResumeAction): ResumeQueuedDto;
+}
+
+/** An owner action that waits for a slot answered `202` with this, not the usual body. */
+export function isResumeQueued(value: unknown): value is ResumeQueuedDto {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { queued?: unknown }).queued === true &&
+    'resume' in value
+  );
+}
+
 export interface ControlServiceDeps {
   db: AcpDatabase;
   repos: Repositories;
@@ -499,6 +524,12 @@ export interface ControlServiceDeps {
    */
   isStandingRun?: (runId: string) => boolean;
   /**
+   * ADR-0048 §2 (lead decision on the P5 review, finding 1): the start queue's slot for an owner
+   * action, or a standing lead's tool, on a run that holds no slot. Omitted (no standing lead), or
+   * returning undefined, nothing is gated, as before.
+   */
+  slotGate?: () => ControlSlotGate | undefined;
+  /**
    * ADR-0044 §5, step 5: what a standing lead's turn needs for its tools: the lead's stored state
    * (turns, questions) and what to do when a yield was accepted. Omitted, a turn has no tools and
    * can only end as an interrupt (step 4).
@@ -570,7 +601,7 @@ export interface ControlService {
    * Merge, merge anyway (a required check failed; needs a reason) or discard one worker's changes;
    * returns the updated review.
    */
-  reviewAction(runId: string, body: unknown): Promise<ReviewDto>;
+  reviewAction(runId: string, body: unknown): Promise<ReviewDto | ResumeQueuedDto>;
   /** ADR-0021 §4: the run's ticket branch, its combined change `base...tip` and its checks. */
   ticketBranch(runId: string): Promise<TicketBranchReviewDto>;
   /**
@@ -620,7 +651,7 @@ export interface ControlService {
    * The owner's Continue after a restart (ADR-0019, `continueStages`): starts the post-merge stage
    * the restart held. Refused while an agent works, a change is unreviewed, or nothing waits.
    */
-  continueRun(runId: string): RunDetailDto;
+  continueRun(runId: string): RunDetailDto | ResumeQueuedDto;
   /** Each workflow stage's live state on the run (`deriveRunWorkflow`). */
   runWorkflow(runId: string): RunWorkflowDto;
   /**
@@ -629,7 +660,12 @@ export interface ControlService {
    */
   runWorkflowGraph(runId: string): RunWorkflowGraphDto;
   /** The owner's decision on the plan waiting in PLAN_REVIEW; returns the decided plan. */
-  decidePlan(runId: string, planId: string, decision: PlanDecision, comment?: string): TicketPlan;
+  decidePlan(
+    runId: string,
+    planId: string,
+    decision: PlanDecision,
+    comment?: string,
+  ): TicketPlan | ResumeQueuedDto;
   /**
    * ADR-0037 §4: the owner's decision on the plan options of a run with several planners
    * (`decidePlanOption`): approve one (`planOptionId`, required when two or more wait) or ask
@@ -639,7 +675,7 @@ export interface ControlService {
     runId: string,
     decision: PlanDecision,
     input: { planOptionId?: string; comment?: string },
-  ): PlanOption | null;
+  ): PlanOption | null | ResumeQueuedDto;
   /** The run's engine state if this process holds it (live or loaded); never loads it. */
   peek(runId: string): RunState | undefined;
   /** A worker's worktree, when it has one that still exists. */
@@ -665,6 +701,8 @@ export interface ControlService {
   /** Tests: resolves when no worker start, send or pump step is in flight. */
   idle(): Promise<void>;
   counters(): ControlCounters;
+  /** Counts a diagnostic code (no text) with the service's own, e.g. the start queue's. */
+  countDiagnostic(code: string): void;
   /** ADR-0031 (CX-4): each registered managed provider's last availability check. */
   providerAvailability(): ManagedProviderAvailabilityDto[];
   /**
@@ -1248,6 +1286,170 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
 
   function projectIds(): string[] {
     return deps.repos.projects.list().map((p) => p.id);
+  }
+
+  /** The owner's decision on one change (`reviewAction`), once any slot it needs is taken. */
+  async function reviewActionNow(
+    runId: string,
+    live: LiveRun,
+    input: ReturnType<typeof ReviewActionRequestSchema.parse>,
+  ): Promise<ReviewDto> {
+    if (live.state.integration !== undefined) {
+      // ADR-0021: the owner decides a change instead of the lead (merges go into the ticket
+      // branch, never the base branch); the engine checks each action first.
+      await loop.ownerChangeAction(live, input, (failedChecks) => {
+        const role = live.state.agents.find((a) => a.id === input.agentRunId)?.role ?? 'Helper';
+        try {
+          hooks.mergedAnyway?.({
+            runId,
+            agentRunId: input.agentRunId,
+            role,
+            reason: input.reason ?? '',
+            failedChecks,
+          });
+        } catch (error) {
+          logger.log('error', 'merge-anyway record failed', { runId, ...errorFields(error) });
+        }
+      });
+      logger.log('info', 'change decided by owner', {
+        runId,
+        agentRunId: input.agentRunId,
+        action: input.action,
+      });
+      return review(runId);
+    }
+    // A run without the review loop has no rework: each change is merged or discarded.
+    if (input.action === 'rework') {
+      throw new HttpError(
+        409,
+        'rework_unavailable',
+        'This run has no review loop, so its changes cannot be sent back for rework',
+      );
+    }
+    if (input.action === 'discard') {
+      await applyReview(runId, input.agentRunId, 'discard');
+      return review(runId);
+    }
+    // ADR-0017 §4: a failed required check blocks a plain merge; "merge anyway" needs a reason.
+    const gate = hooks.reviewGate?.(runId, input.agentRunId) ?? {
+      failedRequired: [],
+      running: false,
+    };
+    if (gate.running) {
+      throw new HttpError(
+        409,
+        'checks_running',
+        'The checks are still running on these changes; wait for them to finish',
+      );
+    }
+    const failed = gate.failedRequired;
+    if (input.action === 'merge') {
+      if (failed.length > 0) {
+        throw new HttpError(
+          409,
+          'checks_failed',
+          `A required check did not pass (${failed.join(', ')}); fix it, or merge anyway with a reason`,
+        );
+      }
+      await applyReview(runId, input.agentRunId, 'merge');
+      return review(runId);
+    }
+    if (failed.length === 0) {
+      throw new HttpError(
+        409,
+        'merge_anyway_unavailable',
+        'There are no failed checks to override; use merge instead',
+      );
+    }
+    const outcome = await applyReview(runId, input.agentRunId, 'merge');
+    const reason = input.reason ?? '';
+    if (outcome === 'merged' && hooks.mergedAnyway !== undefined) {
+      const role = get(runId).state.agents.find((a) => a.id === input.agentRunId)?.role ?? 'Helper';
+      try {
+        hooks.mergedAnyway({
+          runId,
+          agentRunId: input.agentRunId,
+          role,
+          reason,
+          failedChecks: failed,
+        });
+      } catch (error) {
+        logger.log('error', 'merge-anyway record failed', { runId, ...errorFields(error) });
+      }
+    }
+    logger.log('info', 'merged anyway', { runId, agentRunId: input.agentRunId, outcome });
+    return review(runId);
+  }
+
+  /** Standing lead tools that only read: they never make a run work again, so need no slot. */
+  const READ_ONLY_LEAD_TOOLS: ReadonlySet<string> = new Set([
+    'list_agents',
+    'agent_status',
+    'view_change',
+    'get_review_findings',
+    'view_workflow',
+    'code_map',
+    'classify_ticket',
+  ]);
+
+  /** A standing run that is open and holds no slot now: an action on it needs one first. */
+  function resumeTargetOf(live: LiveRun): ResumeTarget | undefined {
+    const { run } = live.state;
+    const ticketId = run.ticketId ?? null;
+    if (ticketId === null || deps.isStandingRun?.(run.id) !== true) return undefined;
+    if (run.status === 'COMPLETED' || run.status === 'FAILED' || run.status === 'CANCELLED') {
+      return undefined;
+    }
+    const view = { status: run.status, hold: live.state.hold, agents: live.state.agents };
+    if (runHoldsSlot(view)) return undefined;
+    return { runId: run.id, projectId: run.projectId, ticketId };
+  }
+
+  /**
+   * ADR-0048 §2 (lead decision on the P5 review, finding 1): an action on a run that waits for the
+   * owner takes a slot first, through the start queue's own check, and holds it while it is
+   * carried out (after it, a run that works again holds its slot by its state). With no slot free,
+   * an owner action that can wait (`action`) is kept ahead of new starts and answered as queued;
+   * any other is refused (409 `no_slot`). Nothing on the run changed in either case.
+   */
+  function withSlot<T>(
+    live: LiveRun,
+    action: ProjectLeadResumeAction | null,
+    fn: () => T,
+  ): T | ResumeQueuedDto {
+    const gate = deps.slotGate?.();
+    const target = gate === undefined ? undefined : resumeTargetOf(live);
+    if (gate === undefined || target === undefined) return fn();
+    let reservation: SlotReservation | undefined;
+    try {
+      reservation = gate.reserveResume(target);
+    } catch (error) {
+      if (isSlotRefusal(error) && action !== null) {
+        countDiagnostic('owner-action-queued');
+        return gate.queueResume(target, action);
+      }
+      if (error instanceof StartRefusal) {
+        countDiagnostic('owner-action-no-slot');
+        throw new HttpError(
+          409,
+          error.code === 'resume-waiting' ? 'resume_waiting' : 'no_slot',
+          error.message,
+        );
+      }
+      throw error;
+    }
+    let out: T;
+    try {
+      out = fn();
+    } catch (error) {
+      reservation?.release();
+      throw error;
+    }
+    if (out instanceof Promise) {
+      return out.finally(() => reservation?.release()) as T;
+    }
+    reservation?.release();
+    return out;
   }
 
   /**
@@ -4335,7 +4537,16 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       callTicketTool: (runId, leadAgentRunId, name, input) => {
         const live = runs.get(runId);
         if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
-        return leadTool(live, leadAgentRunId, name, input);
+        if (READ_ONLY_LEAD_TOOLS.has(name)) return leadTool(live, leadAgentRunId, name, input);
+        // A tool that may make a run that waits for the owner work again needs a slot (no queue:
+        // the lead is told, and decides again later).
+        try {
+          return withSlot(live, null, () =>
+            leadTool(live, leadAgentRunId, name, input),
+          ) as Promise<string>;
+        } catch (error) {
+          return Promise.reject(error instanceof Error ? error : new Error('No slot is free.'));
+        }
       },
       ...(tools.startTicket !== undefined && { startTicket: tools.startTicket }),
       onYielded: (turnId, generation) => {
@@ -4983,92 +5194,60 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     async reviewAction(runId, body) {
       const input = ReviewActionRequestSchema.parse(body);
       const live = get(runId);
-      if (live.state.integration !== undefined) {
-        // ADR-0021: the owner decides a change instead of the lead (merges go into the ticket
-        // branch, never the base branch); the engine checks each action first.
-        await loop.ownerChangeAction(live, input, (failedChecks) => {
-          const role = live.state.agents.find((a) => a.id === input.agentRunId)?.role ?? 'Helper';
-          try {
-            hooks.mergedAnyway?.({
-              runId,
-              agentRunId: input.agentRunId,
-              role,
-              reason: input.reason ?? '',
-              failedChecks,
-            });
-          } catch (error) {
-            logger.log('error', 'merge-anyway record failed', { runId, ...errorFields(error) });
-          }
-        });
-        logger.log('info', 'change decided by owner', {
-          runId,
+      return withSlot(
+        live,
+        {
+          type: 'review',
           agentRunId: input.agentRunId,
           action: input.action,
-        });
-        return review(runId);
-      }
-      // A run without the review loop has no rework: each change is merged or discarded.
-      if (input.action === 'rework') {
-        throw new HttpError(
-          409,
-          'rework_unavailable',
-          'This run has no review loop, so its changes cannot be sent back for rework',
-        );
-      }
-      if (input.action === 'discard') {
-        await applyReview(runId, input.agentRunId, 'discard');
-        return review(runId);
-      }
-      // ADR-0017 §4: a failed required check blocks a plain merge; "merge anyway" needs a reason.
-      const gate = hooks.reviewGate?.(runId, input.agentRunId) ?? {
-        failedRequired: [],
-        running: false,
+          ...(input.reason !== undefined && { reason: input.reason }),
+          ...(input.comment !== undefined && { comment: input.comment }),
+        },
+        () => reviewActionNow(runId, live, input),
+      );
+    },
+
+    continueRun(runId) {
+      const live = get(runId);
+      return withSlot(live, { type: 'continue' }, () => {
+        applyOrThrow(live, continueStages);
+        logger.log('info', 'stages continued by owner', { runId });
+        return detail(live);
+      });
+    },
+
+    decidePlan(runId, planId, decision, comment) {
+      const live = get(runId);
+      const action: ProjectLeadResumeAction = {
+        type: 'plan',
+        planId,
+        decision,
+        ...(comment !== undefined && { comment }),
       };
-      if (gate.running) {
-        throw new HttpError(
-          409,
-          'checks_running',
-          'The checks are still running on these changes; wait for them to finish',
-        );
-      }
-      const failed = gate.failedRequired;
-      if (input.action === 'merge') {
-        if (failed.length > 0) {
-          throw new HttpError(
-            409,
-            'checks_failed',
-            `A required check did not pass (${failed.join(', ')}); fix it, or merge anyway with a reason`,
-          );
-        }
-        await applyReview(runId, input.agentRunId, 'merge');
-        return review(runId);
-      }
-      if (failed.length === 0) {
-        throw new HttpError(
-          409,
-          'merge_anyway_unavailable',
-          'There are no failed checks to override; use merge instead',
-        );
-      }
-      const outcome = await applyReview(runId, input.agentRunId, 'merge');
-      const reason = input.reason ?? '';
-      if (outcome === 'merged' && hooks.mergedAnyway !== undefined) {
-        const role =
-          get(runId).state.agents.find((a) => a.id === input.agentRunId)?.role ?? 'Helper';
-        try {
-          hooks.mergedAnyway({
-            runId,
-            agentRunId: input.agentRunId,
-            role,
-            reason,
-            failedChecks: failed,
-          });
-        } catch (error) {
-          logger.log('error', 'merge-anyway record failed', { runId, ...errorFields(error) });
-        }
-      }
-      logger.log('info', 'merged anyway', { runId, agentRunId: input.agentRunId, outcome });
-      return review(runId);
+      return withSlot(live, action, () => {
+        const plan = applyOrThrow(live, (s, c) => decidePlan(s, planId, decision, c, comment));
+        logger.log('info', 'plan decided by owner', { runId, planId, decision });
+        return plan;
+      });
+    },
+
+    decidePlanOption(runId, decision, input) {
+      const live = get(runId);
+      const action: ProjectLeadResumeAction = {
+        type: 'plan-option',
+        decision,
+        ...(input.planOptionId !== undefined && { planOptionId: input.planOptionId }),
+        ...(input.comment !== undefined && { comment: input.comment }),
+      };
+      return withSlot(live, action, () => {
+        const option = applyOrThrow(live, (s, c) => decidePlanOption(s, decision, c, input));
+        logger.log('info', 'plan option decided by owner', {
+          runId,
+          planOptionId: option?.id ?? null,
+          decision,
+        });
+        return option;
+      });
     },
 
     createTicketRun(input) {
@@ -5215,13 +5394,6 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return { decisions: store.redesignRepos.runDecisions.list(runId) };
     },
 
-    continueRun(runId) {
-      const live = get(runId);
-      applyOrThrow(live, continueStages);
-      logger.log('info', 'stages continued by owner', { runId });
-      return detail(live);
-    },
-
     runWorkflow(runId) {
       const state = get(runId).state;
       const dto = deriveRunWorkflow(state);
@@ -5247,7 +5419,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     },
 
     startConflictResolution(runId) {
-      return resolution.startByOwner(get(runId));
+      const live = get(runId);
+      // A resolver agent works: on a run that waits for the owner it needs a slot (no queue).
+      return withSlot(live, null, () => resolution.startByOwner(live)) as ReturnType<
+        typeof resolution.startByOwner
+      >;
     },
 
     cancelConflictResolution(runId) {
@@ -5305,24 +5481,6 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return loop.refreshPullRequest(get(runId));
     },
 
-    decidePlan(runId, planId, decision, comment) {
-      const live = get(runId);
-      const plan = applyOrThrow(live, (s, c) => decidePlan(s, planId, decision, c, comment));
-      logger.log('info', 'plan decided by owner', { runId, planId, decision });
-      return plan;
-    },
-
-    decidePlanOption(runId, decision, input) {
-      const live = get(runId);
-      const option = applyOrThrow(live, (s, c) => decidePlanOption(s, decision, c, input));
-      logger.log('info', 'plan option decided by owner', {
-        runId,
-        planOptionId: option?.id ?? null,
-        decision,
-      });
-      return option;
-    },
-
     peek(runId) {
       return runs.get(runId)?.state;
     },
@@ -5371,6 +5529,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     startLeadTurn,
 
     sweep,
+
+    countDiagnostic,
 
     async idle() {
       for (let i = 0; i < 50; i++) {

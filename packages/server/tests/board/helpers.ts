@@ -25,6 +25,7 @@ import {
   type StartQueue,
 } from '../../src/lead/start-queue.js';
 import type { HostFacts } from '@acp/core';
+import { createResumeReplay } from '../../src/lead/resume-replay.js';
 import { createProjectHarness } from '../../src/board/harness.js';
 import { createBoardService } from '../../src/board/service.js';
 import { createWorkflowService } from '../../src/workflow/service.js';
@@ -139,7 +140,13 @@ export interface BoardSetupOptions {
    * `hostFacts`) and the board's clock. Only with `standingLead`. No timer fires by itself: the
    * test calls `queue.poke()`.
    */
-  startQueue?: { facts?: Omit<HostFacts, 'measuredAt'> };
+  startQueue?: {
+    facts?: Omit<HostFacts, 'measuredAt'>;
+    /** How long facts are reused; 0 (each look measures) unless a test asks. */
+    factsTtlMs?: number;
+    /** A probe of the test's own (it counts its calls); default the fixed facts above. */
+    probe?: () => Promise<HostFacts>;
+  };
 }
 
 const GIB = 1024 ** 3;
@@ -229,6 +236,7 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     ...(standingLead !== undefined && {
       standingLead,
       isStandingRun: (runId: string) => standingLead.isStanding(runId),
+      slotGate: () => queueRef.current,
     }),
     adapters: new Map([
       [fake.adapter.provider, fake.adapter],
@@ -323,29 +331,37 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
               : { backend: 'vm', vmMemoryBytes: vmRow.memoryMiB * 1024 * 1024 };
           },
           setupOf: (projectId) => workspace.projectSetup.get(projectId),
-          openStandingRuns: () =>
-            orchRepos.runs
-              .listByStatus(OPEN_RUN_STATUSES)
-              .filter((run) => orchRepos.runs.getLeadMode(run.id) === 'standing')
-              .map((run) => {
-                const state = control.peek(run.id);
-                return {
-                  runId: run.id,
-                  projectId: run.projectId,
-                  ticketId: run.ticketId ?? null,
-                  holdsSlot: runHoldsSlot(
-                    state === undefined
-                      ? { status: run.status }
-                      : { status: state.run.status, hold: state.hold, agents: state.agents },
-                  ),
-                };
-              }),
+          openTicketRuns: () =>
+            orchRepos.runs.listByStatus(OPEN_RUN_STATUSES).map((run) => {
+              const state = control.peek(run.id);
+              return {
+                runId: run.id,
+                projectId: run.projectId,
+                ticketId: run.ticketId ?? null,
+                status: state?.run.status ?? run.status,
+                standing: orchRepos.runs.getLeadMode(run.id) === 'standing',
+                holdsSlot: runHoldsSlot(
+                  state === undefined
+                    ? { status: run.status }
+                    : { status: state.run.status, hold: state.hold, agents: state.agents },
+                ),
+                createdAt: run.createdAt,
+              };
+            }),
           runStatus: (runId) => orchRepos.runs.getById(runId)?.status,
           ticketOf: (ticketId) => workspace.tickets.getById(ticketId),
           startRun: (input, guard) => board.admitRun(input, guard),
+          replayResume: createResumeReplay({
+            decidePlan: (ticketId, planId, body) => board.decidePlan(ticketId, planId, body),
+            decidePlanOption: (ticketId, body) => board.decidePlanOption(ticketId, body),
+            reviewAction: (runId, body) => control.reviewAction(runId, body),
+            continueRun: (runId) => control.continueRun(runId),
+          }),
           serves: (projectId) => standingLead.serves(projectId),
           now,
           logger,
+          factsTtlMs: options.startQueue.factsTtlMs ?? 0,
+          ...(options.startQueue.probe !== undefined && { probe: options.startQueue.probe }),
           timers: { set: () => undefined, clear: () => undefined },
         });
   queueRef.current = queue;

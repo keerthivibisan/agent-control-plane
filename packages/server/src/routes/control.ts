@@ -7,6 +7,7 @@ import {
   ApprovalDtoSchema,
   ChatMessageDtoSchema,
   CsrfTokenDtoSchema,
+  ResumeQueuedDtoSchema,
   ReviewDtoSchema,
   RunDecisionsResponseSchema,
   RunDetailDtoSchema,
@@ -17,7 +18,7 @@ import {
 } from '@acp/core/api';
 import { requireCsrf } from '../control/csrf.js';
 import { managedDisabled } from '../control/errors.js';
-import type { ControlService } from '../control/service.js';
+import { isResumeQueued, type ControlService } from '../control/service.js';
 import { out, param } from './respond.js';
 
 /**
@@ -65,7 +66,10 @@ export function createControlRouter(control: ControlService): Router {
     res.json(out(RunWorkflowGraphDtoSchema, control.runWorkflowGraph(param(req.params['id']))));
   });
   router.post('/runs/:id/continue', csrf, (req, res) => {
-    res.json(out(RunDetailDtoSchema, control.continueRun(param(req.params['id']))));
+    const dto = control.continueRun(param(req.params['id']));
+    // ADR-0048 §2: no slot was free; the action waits ahead of new starts (202).
+    if (isResumeQueued(dto)) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
+    else res.json(out(RunDetailDtoSchema, dto));
   });
   // ADR-0046 §7.4, §9: the owner's "Start with <playbook>" while the run's hold is open, and the
   // run's decisions in order (read-only).
@@ -95,7 +99,8 @@ export function createControlRouter(control: ControlService): Router {
   });
   router.post('/runs/:id/review', csrf, json, async (req, res) => {
     const dto = await control.reviewAction(param(req.params['id']), req.body);
-    res.json(out(ReviewDtoSchema, dto));
+    if (isResumeQueued(dto)) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
+    else res.json(out(ReviewDtoSchema, dto));
   });
 
   // ADR-0021 §4: the run's ticket branch and the owner's single merge into the base branch.

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { START_DECISION_MS, workflowTemplateV3 } from '@acp/core';
+import { MIN_HOLD_MS, START_DECISION_MS, workflowTemplateV3 } from '@acp/core';
 import {
   CapacityDtoSchema,
   ErrorDtoSchema,
@@ -243,7 +243,12 @@ describe('the pressure hold and the fallback (ADR-0048 §2, §3)', () => {
     expect(runOfTicket(s, a.id)).toEqual(running);
     expect(s.fake.agents.slice(0, agentsBefore.length).map((x) => x.ended)).toEqual(agentsBefore);
 
-    // The hold lifts by itself at a later look.
+    // The hold lifts by itself at a later look, past its margin and its minimum time only.
+    s.hostFacts.current = { ...FACTS_16_GIB, availableMemoryBytes: 4 * GIB + 1 };
+    s.clock.now = new Date(s.clock.now.getTime() + MIN_HOLD_MS);
+    await expect(
+      queue.startTicketTool(s.project.id, { requestId: b, reason: 'Go.' }),
+    ).rejects.toMatchObject({ code: 'hold' });
     s.hostFacts.current = FACTS_16_GIB;
     expect(await queue.startTicketTool(s.project.id, { requestId: b, reason: 'Go.' })).toContain(
       'started',

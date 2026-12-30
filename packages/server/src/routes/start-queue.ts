@@ -7,7 +7,7 @@ import { out, param } from './respond.js';
 
 /**
  * ADR-0048 §1, §2: the machine's capacity and a project's start queue. `GET`s are read-only; the
- * owner's cancel needs the `X-ACP-CSRF` token. Answers are parsed by their DTO before they are
+ * owner's cancel of a request or of a waiting action needs the `X-ACP-CSRF` token. Answers are parsed by their DTO before they are
  * sent. No route here starts a ticket: a Start goes through `POST /api/tickets/:id/start`.
  */
 export function createStartQueueRouter(
@@ -40,6 +40,15 @@ export function createStartQueueRouter(
   router.get('/projects/:id/lead/queue', async (req, res) => {
     const id = project(param(req.params['id']));
     res.json(out(LeadQueueDtoSchema, await queue.queue(id)));
+  });
+  // An owner action waiting for a slot (lead decision on the P5 review, finding 1): withdrawn.
+  // Registered before the request route, so `resumes` is never read as a request id.
+  router.delete('/projects/:id/lead/queue/resumes/:resumeId', csrf, async (req, res) => {
+    const id = project(param(req.params['id']));
+    const dto = await queue
+      .cancelResume(id, param(req.params['resumeId']))
+      .catch((error: unknown) => refused(error));
+    res.json(out(LeadQueueDtoSchema, dto));
   });
   router.delete('/projects/:id/lead/queue/:requestId', csrf, async (req, res) => {
     const id = project(param(req.params['id']));

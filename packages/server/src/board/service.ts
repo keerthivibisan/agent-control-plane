@@ -62,6 +62,7 @@ import {
   type TicketDto,
   type TicketRunOptionsPatch,
   type TicketTotalsDto,
+  type ResumeQueuedDto,
   type StartQueuedDto,
   type StartTicketRequest,
 } from '@acp/core/api';
@@ -94,7 +95,11 @@ import { managedDisabled, workspaceError } from '../control/errors.js';
 import { toRunSummary } from '../control/mappers.js';
 import { createRunStore, withPlanDeciders, type RunStore } from '../control/store.js';
 import { countsAsHelper } from '../control/roles.js';
-import type { ControlService, ControlWorkspaceHooks } from '../control/service.js';
+import {
+  isResumeQueued,
+  type ControlService,
+  type ControlWorkspaceHooks,
+} from '../control/service.js';
 import type { StandingLead } from '../lead/standing-lead.js';
 import type { AdmissionGuard, StartQueue } from '../lead/start-queue.js';
 import { HttpError, notFound } from '../errors.js';
@@ -281,13 +286,17 @@ export interface BoardService {
   /** The stored row and the file to serve. */
   attachmentContent(id: string): { attachment: Attachment; path: string };
   deleteAttachment(id: string): Promise<void>;
-  decidePlan(ticketId: string, planId: string, body: unknown): TicketDetailDto;
+  /**
+   * With no slot free for a run that waits for the owner (ADR-0048 §2), the decision waits in the
+   * start queue, ahead of new starts, and this answers it as queued; nothing changed yet.
+   */
+  decidePlan(ticketId: string, planId: string, body: unknown): TicketDetailDto | ResumeQueuedDto;
   /**
    * ADR-0037 §4: the owner's decision on the plan options of the ticket's current run (several
    * planners): approve one (`planOptionId`, required when two or more wait) or ask every planner
    * for changes (`PlanDecisionRequest`).
    */
-  decidePlanOption(ticketId: string, body: unknown): TicketDetailDto;
+  decidePlanOption(ticketId: string, body: unknown): TicketDetailDto | ResumeQueuedDto;
   runChecks(runId: string): CheckRun[];
   runAgentChecks(runId: string, agentRunId: string): Promise<CheckRun[]>;
   /** ADR-0025: what the app can do with the project's `origin` (`gh` by exit code only). */
@@ -708,11 +717,28 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
    * Makes a ticket's run (ADR-0021, ADR-0023, ADR-0046): the shared body of a Start and of an
    * admitted start request (ADR-0048 §1). `guard`, when given, runs in the run's transaction.
    */
+  /**
+   * A Start: every check, then the run. With `mode` `check` it stops before making the run, so a
+   * Start with the lead on answers the same 4xx before it queues (P5 review, finding 3); the
+   * admission later runs it again in full, as the facts may have changed.
+   */
   async function startNow(
     ticket: Ticket,
     options: StartTicketRequest,
     guard: AdmissionGuard | undefined,
-  ): Promise<RunDetailDto> {
+    mode: 'check',
+  ): Promise<undefined>;
+  async function startNow(
+    ticket: Ticket,
+    options: StartTicketRequest,
+    guard: AdmissionGuard | undefined,
+  ): Promise<RunDetailDto>;
+  async function startNow(
+    ticket: Ticket,
+    options: StartTicketRequest,
+    guard: AdmissionGuard | undefined,
+    mode?: 'check',
+  ): Promise<RunDetailDto | undefined> {
     const ticketId = ticket.id;
     // ADR-0048: an imported ticket's brief says where its text came from (from the stored link).
     const briefTicket = <T extends { id: string }>(t: T) => {
@@ -762,15 +788,14 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     if (legacy && v1 !== undefined) {
       // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
       const prompts = ticketRunPrompts(briefTicket(ticket), limits, v1, { fullAuto: false });
+      if (mode === 'check') return undefined;
       checkUnchanged(ticket);
-      // The checks above awaited: the capacity is checked again with the run's creation.
-      run = guardedRun(guard, () =>
-        deps.control.createTicketRun({
-          ...runBase(ticket, prompts, limits, budget),
-          workflow: v1,
-          playbook,
-        }),
-      );
+      // The checks above awaited: the capacity is checked again in the run's own commit.
+      run = deps.control.createTicketRun({
+        ...runBase(ticket, prompts, limits, budget, guard),
+        workflow: v1,
+        playbook,
+      });
     } else {
       // ADR-0023 §5, refinements 5 and 7: the ticket's and the run's modes are ceilings (each
       // only when set) that can only tighten a node; the reviewer and rounds overrides apply
@@ -867,21 +892,20 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
                 };
               },
             });
+      if (mode === 'check') return undefined;
       checkUnchanged(ticket);
-      // The checks above awaited: the capacity is checked again with the run's creation.
-      run = guardedRun(guard, () =>
-        deps.control.createTicketRun({
-          ...runBase(ticket, prompts, limits, budget),
-          // A version 1 project's runs keep its workflow too, for the version 1 live view.
-          ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
-          graph: forTicket.graph,
-          graphContext,
-          playbook,
-          ...(!legacy && { reviewLoop, approvals }),
-          ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
-          ...(holdPlanner !== undefined && { holdPlanner }),
-        }),
-      );
+      // The checks above awaited: the capacity is checked again in the run's own commit.
+      run = deps.control.createTicketRun({
+        ...runBase(ticket, prompts, limits, budget, guard),
+        // A version 1 project's runs keep its workflow too, for the version 1 live view.
+        ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
+        graph: forTicket.graph,
+        graphContext,
+        playbook,
+        ...(!legacy && { reviewLoop, approvals }),
+        ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
+        ...(holdPlanner !== undefined && { holdPlanner }),
+      });
     }
     notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: run.id });
     logger.log('info', 'ticket started', {
@@ -912,21 +936,6 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       title: ticket.title,
       status: ticket.status,
     };
-  }
-
-  /**
-   * Makes the run: the guard's `before` (the capacity's last check, ADR-0048 §1), the run, and the
-   * guard's `after`, in one database transaction with nothing awaited in between. Two admissions
-   * that both passed their early checks are serialised here, so they cannot pass the ceiling.
-   */
-  function guardedRun(guard: AdmissionGuard | undefined, make: () => RunDetailDto): RunDetailDto {
-    if (guard === undefined) return make();
-    return withTransaction(deps.db, () => {
-      guard.before();
-      const made = make();
-      guard.after(made.id);
-      return made;
-    });
   }
 
   // ------------------------------------------------------------------ run start (ADR-0023)
@@ -967,6 +976,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     prompts: { leadPrompt: string; plannerPrompt?: string; researcherPrompt?: string },
     limits: RunLimits,
     budget: RunBudget,
+    guard?: AdmissionGuard,
   ) {
     return {
       projectId: ticket.projectId,
@@ -979,8 +989,16 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       }),
       limits,
       budget,
+      /**
+       * In the run's own commit, after its row and before any effect: the admission's guard
+       * (ADR-0048 §1; it checks the slot again, the new run left out) and the ticket's link. Two
+       * admissions that both passed their early checks are serialised here, so they cannot pass
+       * the ceiling, and a refusal or a failing record rolls the run back with nothing left.
+       */
       inTransaction: (runId: string) => {
+        guard?.before(runId);
         ws.tickets.setStatus(ticket.id, 'ACTIVE', { from: [ticket.status], currentRunId: runId });
+        guard?.after(runId);
       },
     };
   }
@@ -1405,8 +1423,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       if (ticket.status === 'ACTIVE' && isRunOpen(ticket)) {
         throw new HttpError(409, 'run_in_progress', 'The ticket already has a run in progress');
       }
-      if (deps.legacyTicketRuns !== true)
-        await checkBranchPlan(ticket, await setupFor(ticket.projectId));
+      // Every check of the board's own Start that makes no run: the workflow, the branch plan.
+      await startNow(ticket, {}, undefined, 'check');
     },
 
     ticket: detail,
@@ -1537,6 +1555,8 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
             'With the project lead on, a ticket waits in the start queue, and the queue cannot keep a chosen playbook yet. Start it without choosing one, or switch the lead off to start it now.',
           );
         }
+        // Every check of a Start first, so the owner hears why it cannot run before it waits.
+        await startNow(ticket, options, undefined, 'check');
         return queue.enqueue(queueTicketOf(ticket), compactRunOptions(options), 'board');
       }
       await startNow(ticket, options, queue?.ownerGuard(queueTicketOf(ticket)));
@@ -1729,7 +1749,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         );
       }
       if (!deps.control.enabled) throw managedDisabled();
-      deps.control.decidePlan(plan.runId, planId, input.decision, input.comment);
+      const decided = deps.control.decidePlan(plan.runId, planId, input.decision, input.comment);
+      // No slot: kept ahead of new starts; its comment is stored when it is carried out.
+      if (isResumeQueued(decided)) return decided;
       // The engine only sends the comment to the lead; it is kept on the ticket (ADR-0016).
       if (input.comment !== undefined) {
         ws.comments.insert({
@@ -1752,10 +1774,11 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         throw new HttpError(409, 'plan_not_pending', 'No plan options are waiting on this ticket');
       }
       if (!deps.control.enabled) throw managedDisabled();
-      deps.control.decidePlanOption(runId, input.decision, {
+      const decided = deps.control.decidePlanOption(runId, input.decision, {
         ...(input.planOptionId !== undefined && { planOptionId: input.planOptionId }),
         ...(input.comment !== undefined && { comment: input.comment }),
       });
+      if (isResumeQueued(decided)) return decided;
       // As for a single plan, the engine only sends the comment; it is kept on the ticket.
       if (input.comment !== undefined) {
         ws.comments.insert({

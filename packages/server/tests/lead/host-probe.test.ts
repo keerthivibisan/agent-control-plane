@@ -39,6 +39,19 @@ describe('the host probe', () => {
     });
   });
 
+  it('counts a memory fallback and an unreadable disk in the diagnostics', async () => {
+    const counted: string[] = [];
+    await probe({
+      count: (name) => counted.push(name),
+      freeDisk: () => Promise.reject(new Error('no disk')),
+      readMeminfo: () => Promise.resolve(undefined),
+    })();
+    expect(counted.sort()).toEqual(['capacity-disk-unreadable', 'capacity-memory-fallback']);
+    const none: string[] = [];
+    await probe({ count: (name) => none.push(name) })();
+    expect(none).toEqual([]);
+  });
+
   it('never reports more available memory than the total', async () => {
     const facts = await probe({ totalmem: () => 8 * GIB })();
     expect(facts.availableMemoryBytes).toBe(8 * GIB);

@@ -11,6 +11,10 @@ import {
   createProjectLeadStartRequestsRepository,
   type ProjectLeadStartRequestsRepository,
 } from './start-requests.js';
+import {
+  createProjectLeadResumesRepository,
+  type ProjectLeadResumesRepository,
+} from './resumes.js';
 import { createProjectLeadTurnsRepository, type ProjectLeadTurnsRepository } from './turns.js';
 
 /**
@@ -25,6 +29,8 @@ export interface ProjectLeadRepositories {
   turns: ProjectLeadTurnsRepository;
   questions: ProjectLeadQuestionsRepository;
   startRequests: ProjectLeadStartRequestsRepository;
+  /** Owner actions waiting for a slot to resume their run (migration 0029). */
+  resumes: ProjectLeadResumesRepository;
 }
 
 export function createProjectLeadRepositories(
@@ -40,6 +46,7 @@ export function createProjectLeadRepositories(
     turns: createProjectLeadTurnsRepository(ctx, notes),
     questions: createProjectLeadQuestionsRepository(ctx),
     startRequests: createProjectLeadStartRequestsRepository(ctx),
+    resumes: createProjectLeadResumesRepository(ctx),
   };
 }
 
@@ -68,5 +75,7 @@ export type {
   ProjectLeadStartRequestRecord,
   ProjectLeadStartRequestsRepository,
 } from './start-requests.js';
+
+export type { ProjectLeadResumeRecord, ProjectLeadResumesRepository } from './resumes.js';
 
 export { LEAD_OFF_REASON } from './turns.js';

@@ -85,6 +85,9 @@ const PLAYBOOK_TABLES = ['project_playbook_types', 'project_playbooks'];
 const RUN_DECISION_TABLES = ['run_decisions'];
 
 /** Added by 0030 (ADR-0048 §5, §6: the issue a ticket came from, and a project's intake). */
+/** Added by 0029 (ADR-0048: owner actions waiting for a slot to resume their run). */
+const RESUME_TABLES = ['project_lead_resume_requests'];
+
 const TICKET_SOURCE_TABLES = ['project_intake', 'ticket_sources'];
 
 /** Added by 0019 (ADR-0043 §7: a project's saved policy). */
@@ -194,6 +197,7 @@ describe('0001_observability schema (B3)', () => {
         ...POLICY_APPLY_TABLES,
         ...PLAYBOOK_TABLES,
         ...RUN_DECISION_TABLES,
+        ...RESUME_TABLES,
         ...TICKET_SOURCE_TABLES,
       ].sort(),
     );

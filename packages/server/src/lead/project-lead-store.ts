@@ -171,8 +171,9 @@ export function createProjectLeadStore(deps: ProjectLeadStoreDeps): ProjectLeadS
         queuedEvents: counts.queued,
         claimedEvents: counts.claimed,
         blockedEvents: counts.blocked,
-        queuedTickets: 0,
-        // Start is refused while the lead works a ticket, never queued (see board `startTicket`).
+        // ADR-0048 §1: the tickets waiting in the start queue, counted from its records.
+        queuedTickets: repos.startRequests.list(lead.id, { states: ['queued'] }).length,
+        // A ticket the lead works (the oldest open one); the start queue lists them all.
         admittedTicketId: deps.workingTicketOf?.(projectId) ?? null,
       },
       latestTurn: turns[0] ?? null,
