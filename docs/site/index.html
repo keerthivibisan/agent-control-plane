@@ -55,7 +55,7 @@
             <li><a href="#playbooks">Playbooks</a></li>
             <li><a href="#where">Where it runs</a></li>
             <li><a href="#control">Control</a></li>
-            <li><a href="#roadmap">Roadmap</a></li>
+            <li><a href="roadmap/">Roadmap</a></li>
             <li class="has-menu">
               <button
                 class="menu-btn"
@@ -647,107 +647,15 @@
         </div>
       </section>
 
-      <section id="roadmap" aria-labelledby="roadmap-title">
+      <section class="alt" id="whats-next" aria-labelledby="whats-next-title">
         <div class="wrap">
           <div class="head">
-            <h2 id="roadmap-title">
-              Eight pre-releases shipped. Five next steps planned, none built.
-            </h2>
+            <h2 id="whats-next-title">Next on the list, and not built yet</h2>
           </div>
-          <ol class="rel" aria-label="Releases of Agent Control Plane, oldest first">
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.0.1"
-                >v0.0.1</a
-              >
-              <time datetime="2026-10-17">17 Oct 2026</time>
-              <p>
-                Session observability, projects, the board, plan-first ticket runs, harness checks,
-                and token usage.
-              </p>
-            </li>
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.1.0"
-                >v0.1.0</a
-              >
-              <time datetime="2026-10-17">17 Oct 2026</time>
-              <p>The review loop and the ticket branch, and approval modes up to Full auto.</p>
-            </li>
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.2.0"
-                >v0.2.0</a
-              >
-              <time datetime="2026-10-21">21 Oct 2026</time>
-              <p>Editable workflow graphs for each project.</p>
-            </li>
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.0"
-                >v0.3.0</a
-              >
-              <time datetime="2026-10-25">25 Oct 2026</time>
-              <p>
-                GitHub and branching strategies, a pull-request-like ticket page, and the branch
-                guard.
-              </p>
-            </li>
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.1"
-                >v0.3.1</a
-              >
-              <time datetime="2026-10-26">26 Oct 2026</time>
-              <p>
-                Effort per agent, optional Checks blocks, and runs that no longer end while they
-                wait for you.
-              </p>
-            </li>
-            <li>
-              <a
-                href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/releases/0.4.0.md"
-                >v0.4.0</a
-              >
-              <time datetime="2026-10-28">28 Oct 2026</time>
-              <p>Conflict recovery and delivery policies, and no-change ticket actions.</p>
-            </li>
-            <li>
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.5.0"
-                >v0.5.0</a
-              >
-              <time datetime="2026-12-28">28 Dec 2026</time>
-              <p>
-                Project VMs with a network allowlist, Codex as a second provider, flexible workflows
-                with failure routing, and a code map.
-              </p>
-            </li>
-            <li class="now">
-              <a href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
-                >v0.6.0</a
-              >
-              <time datetime="2026-12-29">29 Dec 2026</time>
-              <p>
-                The project lead, playbooks per ticket type, lead autonomy, a setup wizard, and
-                ticket types proposed by the lead.
-              </p>
-            </li>
-          </ol>
-
-          <h3 class="sub" id="next">Next</h3>
-          <p>
-            <strong>Planned, not built.</strong> None of these exists yet, not even in part. The
-            order can change.
-          </p>
-          <ul class="next">
+          <ul class="next up">
             <li>
               <h3>The lead as the project’s chat</h3>
               <p>Talk to the project lead like a session, and give it goals.</p>
-              <span class="tag">Planned, not built</span>
-            </li>
-            <li>
-              <h3>Board tools for the lead</h3>
-              <p>The lead creates and starts tickets on the board by itself.</p>
-              <span class="tag">Planned, not built</span>
-            </li>
-            <li>
-              <h3>Edit workflows by chat</h3>
-              <p>Ask the lead to change a workflow. You approve the change before it applies.</p>
               <span class="tag">Planned, not built</span>
             </li>
             <li>
@@ -761,46 +669,9 @@
               <span class="tag">Planned, not built</span>
             </li>
           </ul>
-
-          <h3 class="sub" id="also-planned">Also planned, further out</h3>
-          <p>
-            Open phases from the
-            <a
-              href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/roadmap.md"
-              >project roadmap</a
-            >. Nothing here is built.
+          <p class="more">
+            <a class="btn secondary" href="roadmap/">See the roadmap and releases</a>
           </p>
-          <ul class="later">
-            <li>
-              <strong>Usage reliability</strong>
-              <span>
-                A versioned pricing table with cost estimates, OpenTelemetry as a second usage
-                source, source-missing detection, purge and retention.
-              </span>
-            </li>
-            <li>
-              <strong>Harness Lab</strong>
-              <span>
-                Compare agent setups with repeated runs: a baseline against harness-assisted runs.
-              </span>
-            </li>
-            <li>
-              <strong>Codex observation</strong>
-              <span>
-                Observe Codex sessions through the same contracts. Managed Codex runs exist already.
-              </span>
-            </li>
-            <li>
-              <strong>Rework after a restart</strong>
-              <span>Resume a finished change for rework after the server restarts.</span>
-            </li>
-            <li>
-              <strong>Recommendations</strong>
-              <span>
-                Suggestions backed by evidence, applied only after your approval. Still research.
-              </span>
-            </li>
-          </ul>
         </div>
       </section>
 
@@ -871,6 +742,7 @@
         <nav aria-label="Footer">
           <ul>
             <li><a href="docs/">Guide</a></li>
+            <li><a href="roadmap/">Roadmap</a></li>
             <li>
               <a href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
             </li>

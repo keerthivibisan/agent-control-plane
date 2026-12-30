@@ -692,65 +692,6 @@ figcaption {
 }
 
 /* Roadmap */
-.rel {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 40px 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.rel li {
-  position: relative;
-  min-width: 0;
-  padding: 40px 28px 0 0;
-}
-.rel li::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 11px;
-  height: 2px;
-  background: var(--ink);
-}
-.rel li::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 3px;
-  width: 18px;
-  height: 18px;
-  background: var(--lime);
-  border: 2px solid var(--ink);
-}
-.rel li.now::after {
-  width: 26px;
-  height: 26px;
-  top: -1px;
-  background: var(--ink);
-  box-shadow: inset 0 0 0 5px var(--lime);
-}
-.rel a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font: 800 28px/1.1 var(--display);
-  font-stretch: 108%;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-.rel time {
-  display: block;
-  margin: 4px 0 12px;
-  color: var(--muted);
-  font-size: 15px;
-}
-.rel p {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.5;
-}
 .sub {
   margin: 96px 0 8px;
   font-size: clamp(28px, 3.4vw, 38px);
@@ -900,9 +841,6 @@ figcaption {
   .map {
     max-width: 560px;
   }
-  .rel {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .steps {
     grid-template-columns: minmax(0, 1fr);
     gap: 40px;
@@ -991,34 +929,6 @@ figcaption {
   .frame {
     box-shadow: 8px 8px 0 light-dark(var(--lime), #2e3d18);
   }
-  .rel {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-    padding-left: 12px;
-  }
-  .rel li {
-    padding: 0 0 36px 40px;
-  }
-  .rel li::before {
-    left: 11px;
-    right: auto;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    height: auto;
-  }
-  .rel li::after {
-    left: 3px;
-    top: 4px;
-  }
-  .rel li.now::after {
-    left: -1px;
-    top: 0;
-  }
-  .rel li:last-child::before {
-    bottom: auto;
-    height: 20px;
-  }
   .prov dl {
     grid-template-columns: minmax(0, 1fr);
     gap: 32px;
@@ -1039,4 +949,36 @@ figcaption {
 
 .shot {
   margin: 64px 0 0;
+}
+
+/* The short "what's next" band on the landing page: three planned items in one row. */
+.next.up {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 40px;
+  border-top: 2px dashed var(--ink);
+}
+.next.up li {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  padding: 28px 0;
+  border-top: 0;
+}
+.next.up li:last-child {
+  border-bottom: 0;
+}
+.next.up .tag {
+  justify-self: start;
+}
+.more {
+  margin: 40px 0 0;
+}
+@media (max-width: 860px) {
+  .next.up {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .next.up li {
+    border-bottom: 2px dashed var(--ink);
+  }
 }

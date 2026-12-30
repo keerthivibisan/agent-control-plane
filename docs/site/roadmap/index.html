@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Roadmap and releases — Agent Control Plane</title>
+    <meta
+      name="description"
+      content="Every Agent Control Plane release so far, newest first, and what is planned next. Planned items are not built."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="../assets/fonts/archivo.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <script>
+      {
+        try {
+          const t = localStorage.getItem('acp-theme');
+          if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+        } catch {}
+      }
+    </script>
+    <link rel="stylesheet" href="../assets/site.css" />
+    <link rel="stylesheet" href="../assets/landing.css" />
+    <link rel="stylesheet" href="../assets/roadmap.css" />
+    <script src="../assets/site.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="bar">
+        <a class="logo" href="../" aria-label="Agent Control Plane, home">
+          <img
+            class="on-light"
+            src="../assets/acp-logo.svg"
+            alt="Agent Control Plane"
+            width="211"
+            height="26"
+          />
+          <img
+            class="on-dark"
+            src="../assets/acp-logo-on-dark.svg"
+            alt=""
+            width="211"
+            height="26"
+          />
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+          Menu
+        </button>
+        <nav class="site-nav" id="site-nav" aria-label="Main">
+          <ul>
+            <li><a href="../#run">A run</a></li>
+            <li><a href="../#lead">The lead</a></li>
+            <li><a href="../#playbooks">Playbooks</a></li>
+            <li><a href="../#where">Where it runs</a></li>
+            <li><a href="../#control">Control</a></li>
+            <li><a href="./" aria-current="page">Roadmap</a></li>
+            <li class="has-menu">
+              <button
+                class="menu-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="docs-menu"
+              >
+                Docs
+                <svg class="chev" viewBox="0 0 10 10" aria-hidden="true">
+                  <path
+                    d="M1 3l4 4 4-4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <ul class="submenu" id="docs-menu" hidden>
+                <li>
+                  <a href="../docs/">Guide <small>Architecture and knowledge transfer</small></a>
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                    >Getting started</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/architecture.md"
+                    >Architecture</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+                    >Security</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/tree/main/docs/decisions"
+                    >Decisions (ADRs)</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                    >Changelog</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/releases"
+                    >Releases</a
+                  >
+                </li>
+              </ul>
+            </li>
+            <li class="spacer" aria-hidden="true"></li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+            <li>
+              <button class="theme-btn" type="button" aria-label="Switch to dark mode">
+                <svg
+                  class="on-light"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
+                  />
+                </svg>
+                <svg class="on-dark" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                  <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" />
+                </svg>
+              </button>
+            </li>
+            <li><a class="btn" href="../#start">Get started</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="field hero rm" aria-labelledby="rm-title">
+        <div class="wrap">
+          <h1 id="rm-title">What ACP does today, and what it does not do yet</h1>
+          <p class="lede">
+            ACP is an experimental pre-release. Below is every release so far, newest first. After
+            that come the next steps and the ideas further out. Nothing under “planned” exists yet.
+          </p>
+          <div class="actions">
+            <a class="btn" href="../#start">Get started</a>
+            <a
+              class="btn secondary"
+              href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+              >Read the full changelog</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section id="shipped" aria-labelledby="shipped-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="shipped-title">Eight releases, from a first preview to a project lead</h2>
+            <p class="lede">
+              Every release is a pre-release. Features and data formats may still change before
+              1.0.0, so back up your data folder before you upgrade.
+            </p>
+          </div>
+          <ol class="tl" aria-label="Releases of Agent Control Plane, newest first">
+            <li class="now">
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
+                  >v0.6.0</a
+                >
+                <time datetime="2026-12-29">29 Dec 2026</time>
+                <span class="chip">Latest</span>
+              </div>
+              <div class="body">
+                <h3>The project lead works, and each project has playbooks</h3>
+                <ul class="pts">
+                  <li>
+                    One standing lead for a VM project. It keeps short notes you can read, edit and
+                    delete, and works your tickets one at a time. It is off until you switch it on.
+                  </li>
+                  <li>
+                    A library of named workflows for each project, mapped to ticket types, with a
+                    default.
+                  </li>
+                  <li>
+                    Lead autonomy: Strict, Guided or Open, always inside your required blocks,
+                    checks and gates.
+                  </li>
+                  <li>
+                    An eight-step setup wizard for new projects, and “Let the lead decide” for a
+                    ticket’s type.
+                  </li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.5.0"
+                  >v0.5.0</a
+                >
+                <time datetime="2026-12-28">28 Dec 2026</time>
+              </div>
+              <div class="body">
+                <h3>Project VMs, Codex and flexible workflows</h3>
+                <ul class="pts">
+                  <li>
+                    A VM for each project (Docker Sandboxes) with a network allowlist, and git tools
+                    for agents in a VM.
+                  </li>
+                  <li>Codex as a second provider, chosen for each workflow block.</li>
+                  <li>
+                    One Agent block whose role comes from labelled arrows, and failure routing with
+                    When arrows.
+                  </li>
+                  <li>A code map for agents, and a dependency cache for setup steps.</li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.5.0"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/releases/0.4.0.md"
+                  >v0.4.0</a
+                >
+                <time datetime="2026-10-28">28 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>Conflict recovery and delivery policies</h3>
+                <ul class="pts">
+                  <li>
+                    Update from target and Resolve conflicts on a ticket branch whose target moved,
+                    with a resolver helper.
+                  </li>
+                  <li>
+                    Verification and delivery policies in project Settings. Everything stays manual
+                    until you change it.
+                  </li>
+                  <li>
+                    Helpers report an outcome (completed, no change, blocked) that reaches the lead.
+                  </li>
+                  <li>
+                    The architecture and knowledge-transfer guide, and
+                    <code>./start.sh --restart</code>.
+                  </li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/releases/0.4.0.md"
+                  >Release notes</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.1"
+                  >v0.3.1</a
+                >
+                <time datetime="2026-10-26">26 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>Effort per agent and an easier Workflow page</h3>
+                <ul class="pts">
+                  <li>Effort for each agent block: Default, Low, Medium or High.</li>
+                  <li>
+                    Easier linking, Undo and Redo (up to 50 steps), and Tidy layout on the Workflow
+                    page.
+                  </li>
+                  <li>A run no longer ends while you take your time to decide on a change.</li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.1"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.0"
+                  >v0.3.0</a
+                >
+                <time datetime="2026-10-25">25 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>GitHub, and a ticket page that reads like a pull request</h3>
+                <ul class="pts">
+                  <li>
+                    Connect a project to GitHub with your own <code>gh</code> login. Push the ticket
+                    branch, open a pull request and merge it from the ticket.
+                  </li>
+                  <li>Ticket tabs: Comments, Agents, Files changed, Checks and Conversation.</li>
+                  <li>
+                    Your harness prepares each helper’s copy of the project and runs checks where
+                    you choose. The app owns branches.
+                  </li>
+                  <li>A GitHub-like look with Light, Dark and System themes.</li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.3.0"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.2.0"
+                  >v0.2.0</a
+                >
+                <time datetime="2026-10-21">21 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>Your own workflow for each project</h3>
+                <ul class="pts">
+                  <li>
+                    Draw the workflow on the Workflow page: a planner, named helpers, a helper pool,
+                    reviewers and a tester.
+                  </li>
+                  <li>Each helper gets its own approval mode.</li>
+                  <li>
+                    Follow a run on a live graph. Links that make no sense are refused, with the
+                    reason.
+                  </li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.2.0"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.1.0"
+                  >v0.1.0</a
+                >
+                <time datetime="2026-10-17">17 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>A new look and a review loop</h3>
+                <ul class="pts">
+                  <li>
+                    Each helper’s change is reviewed before it is merged into a ticket branch that
+                    you merge once.
+                  </li>
+                  <li>Full auto mode: a run goes from plan to the final merge without asking.</li>
+                  <li>Approval settings for a project, a ticket or a single run.</li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.1.0"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+            <li>
+              <div class="meta">
+                <a
+                  class="ver"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.0.1"
+                  >v0.0.1</a
+                >
+                <time datetime="2026-10-17">17 Oct 2026</time>
+              </div>
+              <div class="body">
+                <h3>The first preview: sessions, a board and ticket runs</h3>
+                <ul class="pts">
+                  <li>
+                    Claude Code sessions appear on their own, read-only, with their subagents as a
+                    tree.
+                  </li>
+                  <li>
+                    Token usage counts each message once. Missing data shows as unavailable, never
+                    as zero.
+                  </li>
+                  <li>
+                    Projects, a ticket board, and plan-first ticket runs where you approve each
+                    step.
+                  </li>
+                </ul>
+                <a
+                  class="ext"
+                  href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.0.1"
+                  >Release notes on GitHub</a
+                >
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="alt" id="next" aria-labelledby="next-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="next-title">Planned next, and not built yet</h2>
+            <p class="lede">None of these exists yet, not even in part. The order can change.</p>
+          </div>
+          <ul class="next">
+            <li>
+              <h3>The lead as the project’s chat</h3>
+              <p>Talk to the project lead like a session, and give it goals.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Board tools for the lead</h3>
+              <p>The lead creates and starts tickets on the board by itself.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Edit workflows by chat</h3>
+              <p>Ask the lead to change a workflow. You approve the change before it applies.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Ticket sources</h3>
+              <p>Pull tickets in from GitHub Issues first, then from Jira and Linear.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Headless intake</h3>
+              <p>A ticket arrives, the lead runs it, and a pull request comes out.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="also-planned" aria-labelledby="also-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="also-title">Also planned, further out</h2>
+            <p class="lede">
+              Open phases from the
+              <a
+                href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/roadmap.md"
+                >project roadmap</a
+              >. Nothing here is built.
+            </p>
+          </div>
+          <ul class="later">
+            <li>
+              <strong>Usage reliability</strong>
+              <span>
+                A versioned pricing table with cost estimates, OpenTelemetry as a second usage
+                source, source-missing detection, purge and retention.
+              </span>
+            </li>
+            <li>
+              <strong>Harness Lab</strong>
+              <span>
+                Compare agent setups with repeated runs: a baseline against harness-assisted runs.
+              </span>
+            </li>
+            <li>
+              <strong>Codex observation</strong>
+              <span>
+                Observe Codex sessions through the same contracts. Managed Codex runs exist already.
+              </span>
+            </li>
+            <li>
+              <strong>Rework after a restart</strong>
+              <span>Resume a finished change for rework after the server restarts.</span>
+            </li>
+            <li>
+              <strong>Recommendations</strong>
+              <span>
+                Suggestions backed by evidence, applied only after your approval. Still research.
+              </span>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="inner">
+        <div>
+          <img
+            src="../assets/acp-logo-on-dark.svg"
+            alt="Agent Control Plane"
+            width="211"
+            height="26"
+          />
+          <p>
+            Open source under the
+            <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/LICENSE"
+              >MIT license</a
+            >. © 2026 Agent Control Plane contributors.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul>
+            <li><a href="../docs/">Guide</a></li>
+            <li><a href="../roadmap/">Roadmap</a></li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                >Getting started</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                >Changelog</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/SECURITY.md"
+                >Security policy</a
+              >
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
