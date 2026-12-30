@@ -13,6 +13,7 @@ import {
   CircleX,
   Equal,
   Gauge,
+  Import,
   Play,
   Users,
   type LucideIcon,
@@ -54,6 +55,7 @@ function icon(Lucide: LucideIcon, name: string): ComponentType<IconProps> {
 export { AlertIcon, MoveIcon };
 export const BoardIcon = BoardNavIcon;
 export const PlusIcon = PlusSmallIcon;
+export const ImportIcon = icon(Import, 'ImportIcon');
 export const HelpersIcon = icon(Users, 'HelpersIcon');
 export const BudgetIcon = icon(Gauge, 'BudgetIcon');
 export const StartIcon = icon(Play, 'StartIcon');

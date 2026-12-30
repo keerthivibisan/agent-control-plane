@@ -19,6 +19,8 @@ import {
 } from './project-policy-apply.js';
 import { createProjectVmRepository, type ProjectVmRepository } from './project-vm.js';
 import { createProjectSetupRepository, type ProjectSetupRepository } from './project-setup.js';
+import { createProjectIntakeRepository, type ProjectIntakeRepository } from './project-intake.js';
+import { createTicketSourcesRepository, type TicketSourcesRepository } from './ticket-sources.js';
 import { createTicketsRepository, type TicketsRepository } from './tickets.js';
 
 /** Phase 4 Agent Workspace persistence (migration 0003). */
@@ -40,6 +42,10 @@ export interface WorkspaceRepositories {
   checkRuns: CheckRunsRepository;
   /** ADR-0026 (migration 0009): the owner's attachments. */
   attachments: AttachmentsRepository;
+  /** ADR-0048 §5 (migration 0030): the GitHub issue a ticket came from or was linked to. */
+  ticketSources: TicketSourcesRepository;
+  /** ADR-0048 §6 (migration 0030): a project's intake settings (read by the intake timer, P10). */
+  projectIntake: ProjectIntakeRepository;
 }
 
 /**
@@ -64,10 +70,18 @@ export function createWorkspaceRepositories(
     comments: createTicketCommentsRepository(ctx),
     checkRuns: createCheckRunsRepository(ctx),
     attachments: createAttachmentsRepository(ctx),
+    ticketSources: createTicketSourcesRepository(ctx),
+    projectIntake: createProjectIntakeRepository(ctx),
   };
 }
 
 export type { ProjectSetupInput, ProjectSetupRepository } from './project-setup.js';
+export type { ProjectIntakeRepository, StoredIntake } from './project-intake.js';
+export type {
+  TicketSourceInsert,
+  TicketSourceRecord,
+  TicketSourcesRepository,
+} from './ticket-sources.js';
 export type { ProjectExecutionRepository, StoredExecutionSettings } from './project-execution.js';
 export { policySha256 } from './project-policy.js';
 export { MAX_POLICY_APPLY_ERROR_LENGTH } from './project-policy-apply.js';

@@ -57,7 +57,7 @@ import {
   createMainChecks,
   type CheckRunner,
 } from './harness/index.js';
-import { createCodeHostService, type CliRunner } from './code-host/index.js';
+import { createCodeHostService, createProjectIssues, type CliRunner } from './code-host/index.js';
 import {
   createGitRunner,
   createWorkspaceManager,
@@ -618,6 +618,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(standingLead !== undefined && { standingLead }),
   });
   Object.assign(workspaceHooks, board.controlHooks());
+  // ADR-0048 §5: GitHub issues as a ticket source (reads through the owner's `gh`; no timer here).
+  const issues = createProjectIssues({
+    codeHost,
+    projectRootOf: (projectId) => repos.projects.getById(projectId)?.rootPath,
+    tickets: {
+      create: (projectId, body) => board.createTicket(projectId, body),
+      find: (ticketId) => workspaceRepos.tickets.getById(ticketId),
+    },
+    sources: workspaceRepos.ticketSources,
+    logger,
+  });
   const workflow = createWorkflowService({
     db,
     repos,
@@ -808,6 +819,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     },
     control: controlService,
     board,
+    issues,
     workflow,
     tokens: createTokensService({ db }),
     codeMap,
