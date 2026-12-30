@@ -19,8 +19,7 @@ import {
   TicketPrioritySchema,
   TicketSchema,
 } from '../workspace/workspace.js';
-import { ASSISTANT_TOOL_NAMES } from './role-tools.js';
-import { LeadToolInputs } from './orchestration.js';
+import { LeadToolInputs, type LeadToolName } from './orchestration.js';
 import type { ManagedAgentSpec } from '../adapters/managed.js';
 
 /**
@@ -48,6 +47,11 @@ export const LEAD_CHAT_MAX_TICKETS_PER_DAY = 50;
 export const LEAD_CHAT_COMMENT_MAX_CHARS = 4000;
 /** Most comments the chat may add to one ticket in one session (ADR-0047 §4). */
 export const LEAD_CHAT_MAX_COMMENTS_PER_TICKET = 10;
+/**
+ * The most a `view_playbook` answer may be, in UTF-8 bytes: the Workflow page's own body limit for
+ * a graph (256 KiB), so any graph the owner could save can be read whole. Larger: refused.
+ */
+export const LEAD_CHAT_PLAYBOOK_ANSWER_BYTES = 256 * 1024;
 /** Longest summary of a workflow proposal, for the owner (ADR-0047 §6). */
 export const WORKFLOW_PROPOSAL_SUMMARY_MAX_CHARS = 300;
 
@@ -100,6 +104,12 @@ export const LeadChatOwnToolInputs = {
     ticketKey: TicketKeySchema,
     playbook: PlaybookRefSchema.optional(),
   }),
+  /**
+   * Reads one playbook as `propose_workflow_change` needs it: its complete version 3 graph as JSON,
+   * with its name, description, ticket types and `updatedAt`. Answered whole (at most
+   * `LEAD_CHAT_PLAYBOOK_ANSWER_BYTES`) or refused, never cut.
+   */
+  view_playbook: z.strictObject({ playbook: PlaybookRefSchema }),
   /** The `noteUpdates` of `yield_lead`, with the same caps. */
   update_notes: z.strictObject({
     noteUpdates: z.array(ProjectLeadNoteUpdateSchema).min(1).max(PROJECT_LEAD_MAX_NOTE_UPDATES),
@@ -126,15 +136,26 @@ export const LeadChatOwnToolInputs = {
 export type LeadChatOwnToolName = keyof typeof LeadChatOwnToolInputs;
 export const LEAD_CHAT_OWN_TOOL_NAMES = Object.keys(LeadChatOwnToolInputs) as LeadChatOwnToolName[];
 
-/** The assistant's tools (ADR-0035 §3) that the chat keeps, with their own schemas. */
-export type LeadChatAssistantToolName =
-  'ticket_status' | 'project_info' | 'propose_skill' | 'propose_agent' | 'code_map';
+/**
+ * The assistant's tools (ADR-0035 §3) that the chat keeps, with their own schemas. Listed here,
+ * not taken from `ASSISTANT_TOOL_NAMES`, so the chat set and `LeadChatToolInputs` cannot drift: a
+ * test checks that the two lists are equal, and a new assistant tool fails it until it is added
+ * here with its schema.
+ */
+export const LEAD_CHAT_ASSISTANT_TOOL_NAMES = [
+  'ticket_status',
+  'project_info',
+  'propose_skill',
+  'propose_agent',
+  'code_map',
+] as const satisfies readonly LeadToolName[];
+export type LeadChatAssistantToolName = (typeof LEAD_CHAT_ASSISTANT_TOOL_NAMES)[number];
 
 /** Every tool of the chat: the assistant's first, then its own. */
-export const LEAD_CHAT_TOOL_NAMES = [
-  ...(ASSISTANT_TOOL_NAMES as readonly LeadChatAssistantToolName[]),
+export const LEAD_CHAT_TOOL_NAMES: readonly LeadChatToolName[] = [
+  ...LEAD_CHAT_ASSISTANT_TOOL_NAMES,
   ...LEAD_CHAT_OWN_TOOL_NAMES,
-] as const;
+];
 export type LeadChatToolName = LeadChatAssistantToolName | LeadChatOwnToolName;
 
 /**
@@ -165,7 +186,14 @@ export const LeadChatToolInputs = {
   ...LeadChatOwnToolInputs,
 } as const satisfies Record<LeadChatToolName, z.ZodType>;
 
-/** Executes one chat tool call; returns text for the model. The server checks every call. */
+/**
+ * Executes one chat tool call; returns text for the model. The server checks every call.
+ *
+ * The handler must parse `input` with `LeadChatToolInputs[name]` itself. The adapters offer the
+ * schemas' shapes only: the Claude SDK rebuilds a plain object from `.shape`, and JSON Schema
+ * cannot carry a refinement, so `update_ticket`'s "at least one field" and
+ * `propose_workflow_change`'s "a new playbook needs a name" reach the handler unchecked.
+ */
 export type LeadChatToolHandler = (name: LeadChatToolName, input: unknown) => Promise<string>;
 
 /**
@@ -182,6 +210,7 @@ export const LEAD_CHAT_OWN_TOOL_DESCRIPTIONS: Readonly<Record<LeadChatOwnToolNam
   ask_owner: `Leave the owner a question that stays after this chat ends (at most ${PROJECT_LEAD_QUESTION_MAX_CHARS} characters, optionally about one ticket). At most ${PROJECT_LEAD_MAX_OPEN_QUESTIONS} questions are open at once. Ask in the chat itself when the owner is here.`,
   queue_ticket:
     "Offer to start a ticket: the owner sees a Start card with the playbook and the capacity, and the ticket is queued only when they approve it. It starts nothing by itself. Optional playbook: a playbook's name or id.",
+  view_playbook: `Read one playbook (its name or id) as propose_workflow_change needs it: the complete version 3 graph as JSON, its name, description, ticket types and when it was last saved. Answered whole, at most ${LEAD_CHAT_PLAYBOOK_ANSWER_BYTES / 1024} KiB, or refused; never cut.`,
   update_notes: `Change your notes, the memory later turns read: at most ${PROJECT_LEAD_MAX_NOTE_UPDATES} changes ({op:"add",text,sources?}, {op:"replace",noteId,text} or {op:"remove",noteId}). Notes are visible to the owner. Write short, plain facts and decisions, never secrets, quotes or file contents.`,
-  propose_workflow_change: `Propose a change to one playbook: its name or id (or null and a name for a new one), the complete version 3 graph as view_workflow or project_info shows it, and a summary of at most ${WORKFLOW_PROPOSAL_SUMMARY_MAX_CHARS} characters. The owner sees the change as a before and after diff and saves it with Approve; nothing is saved before that. An invalid graph is refused with the reason. You cannot change the autonomy mode, which playbooks the lead may choose, the default playbook or the capacity.`,
+  propose_workflow_change: `Propose a change to one playbook: its name or id (or null and a name for a new one), the complete version 3 graph as view_playbook shows it (read it first and change only what the owner asked), and a summary of at most ${WORKFLOW_PROPOSAL_SUMMARY_MAX_CHARS} characters. The owner sees the change as a before and after diff and saves it with Approve; nothing is saved before that. An invalid graph is refused with the reason. You cannot change the autonomy mode, which playbooks the lead may choose, the default playbook or the capacity.`,
 };

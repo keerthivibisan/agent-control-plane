@@ -6,11 +6,11 @@ import {
   isLeadChatOwnTool,
   LeadChatToolInputs,
   LeadToolInputs,
-  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   STANDING_LEAD_TOOL_NAMES,
+  standingLeadOwnToolDescriptionOf,
+  standingLeadToolInputOf,
   standingLeadToolsFor,
   standingTicketToolDescription,
-  StandingLeadToolInputs,
 } from '@acp/core';
 import type {
   LeadChatToolHandler,
@@ -19,6 +19,7 @@ import type {
   LeadToolName,
   StandingLeadToolHandler,
   StandingLeadToolName,
+  StartTicketMode,
 } from '@acp/core';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type {
@@ -331,6 +332,7 @@ export function createLeadToolServer(
 export function standingLeadToolDefinitions(
   handler: StandingLeadToolHandler,
   names: readonly StandingLeadToolName[] = standingLeadToolsFor(undefined),
+  startTickets?: StartTicketMode,
 ): LeadToolDefinitions {
   const run = (name: StandingLeadToolName) => async (args: unknown) => {
     try {
@@ -342,9 +344,10 @@ export function standingLeadToolDefinitions(
   };
   return STANDING_LEAD_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => {
     const description = isStandingLeadOwnTool(name)
-      ? STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name]
+      ? standingLeadOwnToolDescriptionOf(name, startTickets)
       : standingTicketToolDescription(name, DESCRIPTIONS[name]);
-    return tool(name, description, StandingLeadToolInputs[name].shape, run(name));
+    // Shapes only: the handler parses the input again with the full schema (refinements).
+    return tool(name, description, standingLeadToolInputOf(name, startTickets).shape, run(name));
   });
 }
 
@@ -352,11 +355,12 @@ export function standingLeadToolDefinitions(
 export function createStandingLeadToolServer(
   handler: StandingLeadToolHandler,
   names: readonly StandingLeadToolName[] = standingLeadToolsFor(undefined),
+  startTickets?: StartTicketMode,
 ): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: LEAD_MCP_SERVER_NAME,
     version: '1.0.0',
-    tools: standingLeadToolDefinitions(handler, names),
+    tools: standingLeadToolDefinitions(handler, names, startTickets),
     alwaysLoad: true,
   });
 }

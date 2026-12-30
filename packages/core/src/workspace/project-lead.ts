@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
 import type { WorkflowGraphV3 } from './workflow-graph.js';
 import { deriveRoles } from './graph/v3/roles.js';
-import { TicketRunOptionsSchema } from './workspace.js';
+import { TicketRunOptionsSchema, TicketStatusSchema } from './workspace.js';
 
 /**
  * ADR-0044 (proposed): the standing project lead. These are the contracts of its stored state: the
@@ -43,7 +43,9 @@ export const PROJECT_LEAD_TURN_TIMEOUT_MS = 5 * 60 * 1000;
 /** Source references on one note. */
 export const PROJECT_LEAD_MAX_NOTE_SOURCES = 5;
 
-const IdSchema = z.string().min(1).max(128);
+/** An internal row id (`crypto.randomUUID()` or a test id): the one shape for every id ACP makes. */
+export const InternalIdSchema = z.string().min(1).max(128);
+const IdSchema = InternalIdSchema;
 
 /** UTF-8 size of a text, the unit of the notes cap. Pure; no `Buffer` so core stays DOM-free. */
 export function utf8ByteLength(text: string): number {
@@ -264,11 +266,12 @@ export const YieldLeadInputSchema = z.strictObject({
 });
 export type YieldLeadInput = z.infer<typeof YieldLeadInputSchema>;
 
-// --- Start requests (one ticket at a time) ---
+// --- Start requests ---
 
 /**
- * A request to run a ticket. With the lead on, a project admits one ticket until the owner
- * finishes or discards it (ADR-0044 §4); the others wait here, in order.
+ * A request to run a ticket. With the lead on, requests wait here in order; the lead admits them
+ * within the machine's capacity, several at once (ADR-0048 §1 to §3, which replaces the one
+ * admitted ticket of ADR-0044 §4). A ticket waiting for the owner's review holds no slot.
  */
 export const ProjectLeadStartRequestStateSchema = z.enum([
   'queued',
@@ -284,7 +287,8 @@ export const ProjectLeadStartRequestOptionsSchema = TicketRunOptionsSchema;
 /**
  * ADR-0048 §1, §3, §6: who made a start request. `board`: the owner's Start click; `chat`: the
  * owner's Approve of a Start card (ADR-0047 §5); `intake`: auto-queue, the owner's standing consent;
- * `lead`: the lead's `start_ticket` by `ticketId`, only under Full auto.
+ * `lead`: the lead's `start_ticket` by `ticketId`, only when the project's approval mode is
+ * `full-auto` (`leadMayStartReadyTickets`).
  */
 export const ProjectLeadStartRequestOriginSchema = z.enum(['board', 'chat', 'intake', 'lead']);
 export type ProjectLeadStartRequestOrigin = z.infer<typeof ProjectLeadStartRequestOriginSchema>;
@@ -309,6 +313,11 @@ export const ProjectLeadStartRequestSchema = z.strictObject({
   state: ProjectLeadStartRequestStateSchema,
   origin: ProjectLeadStartRequestOriginSchema,
   options: ProjectLeadStartRequestOptionsSchema,
+  /**
+   * The ticket's column when the request was made. Before admitting it, the engine compares it
+   * with the ticket's column now: a ticket moved since (ADR-0048 §3) is not started.
+   */
+  queuedFromColumn: TicketStatusSchema,
   /** Set once the request is admitted: the run it made. */
   runId: IdSchema.nullable(),
   admittedBy: ProjectLeadAdmittedBySchema.nullable(),

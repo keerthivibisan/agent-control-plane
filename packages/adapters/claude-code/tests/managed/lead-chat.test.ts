@@ -3,7 +3,8 @@ import {
   LEAD_CHAT_OWN_TOOL_DESCRIPTIONS,
   LEAD_CHAT_TOOL_NAMES,
   LeadChatToolInputs,
-  StandingLeadToolInputs,
+  START_TICKET_READY_DESCRIPTION,
+  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   isLeadChatOwnTool,
   standingLeadToolsFor,
 } from '@acp/core';
@@ -138,19 +139,41 @@ describe('start_ticket for a standing turn (ADR-0048 §3)', () => {
     }
   });
 
-  it('is offered with the flag, without runId, with the core schema', async () => {
-    const options = optionsFor(standing({ standingLeadStartTickets: true }));
+  it('is offered with a mode, without runId; the queued form has no ticketId', async () => {
+    const options = optionsFor(standing({ standingLeadStartTickets: 'queued' }));
     expect(servers.toolNames[0]).toEqual([...standingLeadToolsFor(undefined), 'start_ticket']);
     const gate = options.canUseTool;
     if (gate === undefined) throw new Error('no gate');
     expect(await gate('mcp__acp__start_ticket', { requestId: 'r' }, from)).toMatchObject({
       behavior: 'allow',
     });
-    const tools = standingLeadToolDefinitions(() => Promise.resolve(''), ['start_ticket']);
-    expect(Object.keys(tools[0]?.inputSchema as object)).toEqual(
-      Object.keys(StandingLeadToolInputs.start_ticket.shape),
+    const queued = standingLeadToolDefinitions(() => Promise.resolve(''), ['start_ticket']);
+    expect(Object.keys(queued[0]?.inputSchema as object)).toEqual(['requestId', 'reason']);
+    expect(queued[0]?.description).toBe(STANDING_LEAD_OWN_TOOL_DESCRIPTIONS.start_ticket);
+    expect(queued[0]?.description).not.toContain('ticketId');
+  });
+
+  it('offers ticketId only in the Full auto form', () => {
+    const ready = standingLeadToolDefinitions(
+      () => Promise.resolve(''),
+      ['start_ticket'],
+      'queued-or-ready',
     );
-    expect(Object.keys(tools[0]?.inputSchema as object)).not.toContain('runId');
-    expect(tools[0]?.description).toContain('Full auto');
+    expect(Object.keys(ready[0]?.inputSchema as object)).toEqual([
+      'requestId',
+      'ticketId',
+      'reason',
+    ]);
+    expect(Object.keys(ready[0]?.inputSchema as object)).not.toContain('runId');
+    expect(ready[0]?.description).toBe(START_TICKET_READY_DESCRIPTION);
+  });
+
+  it('passes the input to the handler unchecked: refinements are the handler’s to apply', async () => {
+    // Review of P1, finding 12: `.shape` loses "exactly one id", so the server must parse again.
+    const handler = vi.fn(() => Promise.resolve('ok'));
+    const [start] = standingLeadToolDefinitions(handler, ['start_ticket'], 'queued-or-ready');
+    const both = { requestId: 'r', ticketId: 't', reason: 'x' };
+    await start?.handler(both, {});
+    expect(handler).toHaveBeenCalledWith('start_ticket', both);
   });
 });

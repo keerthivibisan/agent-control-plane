@@ -219,6 +219,7 @@ export function buildOptions(
       [LEAD_MCP_SERVER_NAME]: createStandingLeadToolServer(
         spec.standingLeadTools,
         standingLeadToolsOf(spec),
+        spec.standingLeadStartTickets,
       ),
     };
   } else if (leadChatToolsOf(spec).length > 0 && spec.leadChatTools !== undefined) {
