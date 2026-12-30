@@ -418,9 +418,9 @@ same files from `packages/web/public/brand/`):
 | `control-plane-*-mono-light.svg` | one colour, ivory, for dark backgrounds                        |
 | `favicon.svg`                    | the browser tab: a 16-pixel grid, follows the light/dark theme |
 
-Identity colours: graphite `#171717`, warm ivory `#F4F0E8` and the mark's blue `#1F6FEB`; signal
-lime `#D8FF64` stays the interface accent. The app uses
-the system font stack; no fonts are bundled. Keep the mark square and undistorted, and don't
+Identity colours: graphite `#171717`, warm ivory `#F4F0E8` and the mark's blue `#1F6FEB`. The
+interface accent is the same blue family (`#0969da` light, `#4493f8` dark). The app uses the
+system font stack; no fonts are bundled. Keep the mark square and undistorted, and don't
 recolour it beyond these variants.
 
 ## License
