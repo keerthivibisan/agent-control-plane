@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  InternalIdSchema,
   PROJECT_LEAD_MAX_BATCH_EVENTS,
   PROJECT_LEAD_MAX_NOTES,
   PROJECT_LEAD_MAX_NOTES_BYTES,
@@ -15,6 +16,7 @@ import type { LeadToolName } from './orchestration.js';
 import { DecisionReasonSchema } from '../workspace/lead-autonomy.js';
 import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
 import type { ManagedAgentSpec } from '../adapters/managed.js';
+import { approvalsOf, type ProjectAgentSetup } from '../workspace/workspace.js';
 
 /**
  * ADR-0044 §5, §8 step 5: the tools of a standing lead's turn. A standing lead serves one project
@@ -60,8 +62,9 @@ export const STANDING_LEAD_TOOL_NAMES = [
   ...STANDING_LEAD_TICKET_TOOL_NAMES,
   'ask_owner',
   'yield_lead',
-  // ADR-0048 §3: admits a queued start request (or, by `ticketId`, a READY ticket). Project-scoped,
-  // so it takes no `runId`. Offered only when the spec says so (`standingLeadToolsOf`).
+  // ADR-0048 §3: admits a queued start request (or, in Full auto, a READY ticket by `ticketId`).
+  // Project-scoped, so it takes no `runId`. Offered only when the spec says so
+  // (`standingLeadToolsOf`), in the form the spec's mode gives (`standingLeadToolInputOf`).
   'start_ticket',
 ] as const;
 export type StandingLeadToolName = (typeof STANDING_LEAD_TOOL_NAMES)[number];
@@ -97,7 +100,36 @@ export function standingLeadToolsOf(
   spec: Pick<ManagedAgentSpec, 'leadAutonomy' | 'standingLeadStartTickets'>,
 ): readonly StandingLeadToolName[] {
   const base = standingLeadToolsFor(spec.leadAutonomy);
-  return spec.standingLeadStartTickets === true ? [...base, 'start_ticket'] : base;
+  return spec.standingLeadStartTickets === undefined ? base : [...base, 'start_ticket'];
+}
+
+/**
+ * ADR-0048 §3 (decision 2, 2026-12-30): the two forms of `start_ticket`.
+ * - `queued`: only a start request the owner made (the board's Start, a Start card's Approve,
+ *   intake's auto-queue), by `requestId`.
+ * - `queued-or-ready`: also a READY ticket with no request, by `ticketId`. Only for a project
+ *   whose approval mode is `full-auto` (ADR-0022).
+ */
+export type StartTicketMode = 'queued' | 'queued-or-ready';
+
+/**
+ * Whether the standing lead may start a READY ticket the owner did not queue: only when the
+ * project's approval mode is `full-auto` (ADR-0022), the mode in which the owner already lets
+ * agents act without asking. It is the approval mode, not the lead's autonomy (strict, guided,
+ * open): autonomy decides how the lead shapes a run, not whether it may begin one. Pure; the
+ * engine applies the same predicate again before it admits anything.
+ */
+export function leadMayStartReadyTickets(
+  setup: Pick<ProjectAgentSetup, 'allowlist' | 'approvals'>,
+): boolean {
+  return approvalsOf(setup).mode === 'full-auto';
+}
+
+/** The `start_ticket` form a project's standing turns get (`ManagedAgentSpec.standingLeadStartTickets`). */
+export function startTicketModeFor(
+  setup: Pick<ProjectAgentSetup, 'allowlist' | 'approvals'>,
+): StartTicketMode {
+  return leadMayStartReadyTickets(setup) ? 'queued-or-ready' : 'queued';
 }
 
 const AUTONOMY_NAMES: readonly string[] = [
@@ -132,36 +164,56 @@ export const StandingAskOwnerInputSchema = z.strictObject({
   question: ProjectLeadQuestionTextSchema,
 });
 
-/** The fields of `start_ticket` (ADR-0048 §3). `reason` is shown to the owner. */
-const START_TICKET_SHAPE = {
-  /** A queued start request of the lead's project (the owner's consent). */
-  requestId: z.string().min(1).max(128).optional(),
-  /**
-   * A READY ticket of the lead's project with no start request: only where the owner chose Full
-   * auto (ADR-0048 §3, owner decision 2026-12-30). The engine refuses it everywhere else.
-   */
-  ticketId: z.string().min(1).max(128).optional(),
+/**
+ * `start_ticket` in the `queued` form: a queued start request of the lead's project (the owner's
+ * consent) and a reason the owner can read. No `ticketId`: a turn of a project that is not in Full
+ * auto never sees one.
+ */
+export const StartTicketQueuedInputSchema = z.strictObject({
+  requestId: InternalIdSchema,
   reason: DecisionReasonSchema,
-};
+});
+export type StartTicketQueuedInput = z.infer<typeof StartTicketQueuedInputSchema>;
 
 /**
- * `start_ticket`: exactly one of `requestId` and `ticketId`, and a reason. The engine checks the
- * slots, the pressure hold, the request's state and the project before it admits anything.
+ * `start_ticket` in the `queued-or-ready` form (Full auto only): exactly one of `requestId` and
+ * `ticketId` (a READY ticket of the lead's project with no start request), and a reason. The engine
+ * checks the slots, the pressure hold, the request's or ticket's state, the project and
+ * `leadMayStartReadyTickets` before it admits anything.
  */
-export const StartTicketInputSchema = z.strictObject(START_TICKET_SHAPE).superRefine((v, issue) => {
-  if ((v.requestId === undefined) === (v.ticketId === undefined)) {
-    issue.addIssue({
-      code: 'custom',
-      path: ['requestId'],
-      message: 'give either requestId or ticketId',
-    });
-  }
-});
+export const StartTicketInputSchema = z
+  .strictObject({
+    requestId: InternalIdSchema.optional(),
+    ticketId: InternalIdSchema.optional(),
+    reason: DecisionReasonSchema,
+  })
+  .superRefine((v, issue) => {
+    if ((v.requestId === undefined) === (v.ticketId === undefined)) {
+      issue.addIssue({
+        code: 'custom',
+        path: ['requestId'],
+        message: 'give either requestId or ticketId',
+      });
+    }
+  });
 export type StartTicketInput = z.infer<typeof StartTicketInputSchema>;
+
+/** The schema of `start_ticket` in one mode. */
+export function startTicketInputSchemaFor(
+  mode: StartTicketMode,
+): typeof StartTicketQueuedInputSchema | typeof StartTicketInputSchema {
+  return mode === 'queued-or-ready' ? StartTicketInputSchema : StartTicketQueuedInputSchema;
+}
 
 /**
  * The input schema of each standing tool: the lead's own schema plus `runId` for a ticket tool.
- * The model sees these; the engine's handler still validates its own part again.
+ * `start_ticket` here is its `queued` form; an adapter takes a spec's schemas from
+ * `standingLeadToolInputOf`, which gives the form the spec's mode names.
+ *
+ * The handler must parse its input again with the full schema (`standingLeadToolInputOf(name,
+ * mode).parse`). The adapters offer shapes only: the Claude SDK rebuilds a plain object from
+ * `.shape`, and JSON Schema carries no refinement, so `start_ticket`'s "exactly one id" and
+ * `reroute_fix`'s rule reach the handler unchecked.
  */
 export const StandingLeadToolInputs = {
   start_agent: LeadToolInputs.start_agent.extend({ runId: RunIdSchema }),
@@ -186,8 +238,20 @@ export const StandingLeadToolInputs = {
   classify_ticket: LeadToolInputs.classify_ticket.extend({ runId: RunIdSchema }),
   ask_owner: StandingAskOwnerInputSchema,
   yield_lead: YieldLeadInputSchema,
-  start_ticket: StartTicketInputSchema,
+  start_ticket: StartTicketQueuedInputSchema,
 } as const satisfies Record<StandingLeadToolName, z.ZodType>;
+
+/**
+ * One standing tool's schema for a turn whose spec has `mode` (`standingLeadStartTickets`):
+ * `start_ticket` in the form of that mode (`queued` when absent), every other tool as listed.
+ */
+export function standingLeadToolInputOf(
+  name: StandingLeadToolName,
+  mode: StartTicketMode | undefined,
+): (typeof StandingLeadToolInputs)[StandingLeadToolName] | typeof StartTicketInputSchema {
+  if (name === 'start_ticket') return startTicketInputSchemaFor(mode ?? 'queued');
+  return StandingLeadToolInputs[name];
+}
 
 /** Added to each ticket tool's own description in a standing turn. */
 export const STANDING_RUN_ID_NOTE =
@@ -215,10 +279,25 @@ export const STANDING_LEAD_OWN_TOOL_DESCRIPTIONS: Readonly<
   Record<StandingLeadOwnToolName, string>
 > = {
   start_ticket:
-    'Start one ticket of this project, with a short reason the owner can read: pass requestId, a start request from the queue in your brief. Only where the owner chose Full auto may you pass ticketId instead, for a ticket in Ready. The control plane refuses a start when no slot is free, when new starts are on hold, or when the request or ticket is no longer waiting. You may leave slots empty. No runId.',
+    'Start one ticket of this project, with a short reason the owner can read: pass requestId, a start request from the queue in your brief. The control plane refuses a start when no slot is free, when new starts are on hold, or when the request is no longer waiting. You may leave slots empty. No runId.',
   ask_owner: `Ask the owner one question that stays until they answer (runId, and a question of at most ${PROJECT_LEAD_QUESTION_MAX_CHARS} characters). The owner's answer wakes you in a later turn. At most ${PROJECT_LEAD_MAX_OPEN_QUESTIONS} questions are open at once; ask only what you cannot decide yourself. Keep working on what you can.`,
   yield_lead: `End this turn. Pass runId, handledEventIds (the ids of the events in your brief that you dealt with, at most ${PROJECT_LEAD_MAX_BATCH_EVENTS}), and noteUpdates (at most ${PROJECT_LEAD_MAX_NOTE_UPDATES} changes to your notes: {op:"add",text,sources?}, {op:"replace",noteId,text} or {op:"remove",noteId}). Events you do not name go back to the queue. If any part is refused, nothing changes and you can call it again. No other field is accepted.`,
 };
+
+/** `start_ticket`'s description in the `queued-or-ready` form (a project in Full auto). */
+export const START_TICKET_READY_DESCRIPTION =
+  'Start one ticket of this project, with a short reason the owner can read: pass requestId, a start request from the queue in your brief, or ticketId, a ticket in Ready with no request (this project is in Full auto). Exactly one of the two. The control plane refuses a start when no slot is free, when new starts are on hold, or when the request or ticket is no longer waiting. You may leave slots empty. No runId.';
+
+/** One standing-only tool's description for a turn of `mode`: `start_ticket` in that form. */
+export function standingLeadOwnToolDescriptionOf(
+  name: StandingLeadOwnToolName,
+  mode: StartTicketMode | undefined,
+): string {
+  if (name === 'start_ticket' && mode === 'queued-or-ready') {
+    return START_TICKET_READY_DESCRIPTION;
+  }
+  return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
+}
 
 /**
  * The standing lead's role instructions (ADR-0044 §5), provider-neutral like the assistant's: the

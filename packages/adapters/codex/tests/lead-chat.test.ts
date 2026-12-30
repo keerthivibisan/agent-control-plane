@@ -5,7 +5,8 @@ import {
   LEAD_CHAT_OWN_TOOL_DESCRIPTIONS,
   LEAD_CHAT_TOOL_NAMES,
   LeadChatToolInputs,
-  StandingLeadToolInputs,
+  START_TICKET_READY_DESCRIPTION,
+  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   isLeadChatOwnTool,
   standingLeadToolsFor,
 } from '@acp/core';
@@ -89,14 +90,37 @@ describe('start_ticket for a standing turn (ADR-0048 §3)', () => {
     }
   });
 
-  it('is offered with the flag, without runId, with the core fields', () => {
-    const tools = dynamicToolsFor(standing({ standingLeadStartTickets: true }));
+  it('is offered with a mode, without runId; the queued form has no ticketId', () => {
+    const tools = dynamicToolsFor(standing({ standingLeadStartTickets: 'queued' }));
     expect(tools.map((t) => t.name)).toEqual([...standingLeadToolsFor(undefined), 'start_ticket']);
     const start = tools.find((t) => t.name === 'start_ticket');
-    expect(properties(start?.inputSchema ?? {})).toEqual(
-      Object.keys(StandingLeadToolInputs.start_ticket.shape),
-    );
+    expect(properties(start?.inputSchema ?? {})).toEqual(['requestId', 'reason']);
+    expect(start?.description).toBe(STANDING_LEAD_OWN_TOOL_DESCRIPTIONS.start_ticket);
+  });
+
+  it('offers ticketId only in the Full auto form', () => {
+    const tools = dynamicToolsFor(standing({ standingLeadStartTickets: 'queued-or-ready' }));
+    const start = tools.find((t) => t.name === 'start_ticket');
+    expect(properties(start?.inputSchema ?? {})).toEqual(['requestId', 'ticketId', 'reason']);
     expect(properties(start?.inputSchema ?? {})).not.toContain('runId');
-    expect(start?.description).toContain('Full auto');
+    expect(start?.description).toBe(START_TICKET_READY_DESCRIPTION);
+  });
+
+  it('passes the input to the handler unchecked: refinements are the handler’s to apply', async () => {
+    // Review of P1, finding 12: JSON Schema loses "exactly one id", so the server parses again.
+    const handler = vi.fn(() => Promise.resolve('ok'));
+    const spec = makeSpec({
+      kind: 'lead',
+      standingLeadTools: handler,
+      standingLeadStartTickets: 'queued-or-ready',
+    });
+    const both = { requestId: 'r', ticketId: 't', reason: 'x' };
+    const reply = await callLeadTool(spec, {
+      tool: 'start_ticket',
+      namespace: null,
+      arguments: both,
+    });
+    expect(reply.success).toBe(true);
+    expect(handler).toHaveBeenCalledWith('start_ticket', both);
   });
 });

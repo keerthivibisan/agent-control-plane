@@ -873,6 +873,15 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     putSetup(projectId, body) {
       project(projectId);
       const input = UpdateProjectSetupRequestSchema.parse(body);
+      // ADR-0048 §2: the contract has the owner's cap, but nothing stores or applies it before P5
+      // of 0.7.0 (the start queue). Refused rather than dropped, so no client believes it saved.
+      if (input.concurrentTickets !== undefined) {
+        throw new HttpError(
+          400,
+          'not_supported_yet',
+          'The number of tickets at once cannot be set in this version yet.',
+        );
+      }
       // ADR-0021: a request without `approvals` keeps the stored ones (an older client, or the
       // settings form that does not edit them); a setup that never had any keeps none.
       const stored = ws.projectSetup.get(projectId);
@@ -892,8 +901,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         automation: automationInput,
         provider: providerInput,
         leadAutonomy: autonomyInput,
-        // ADR-0048 §2: accepted by the contract; stored from P5 of 0.7.0 (the start queue). Until
-        // then it is not written, so a save keeps the setup exactly as before.
+        // ADR-0048 §2: refused above until P5 stores it.
         concurrentTickets: _concurrentTickets,
         ...rest
       } = input;

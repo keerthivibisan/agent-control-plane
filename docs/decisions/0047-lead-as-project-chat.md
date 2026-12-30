@@ -88,12 +88,15 @@ What exists and is reused:
 
 6. **Workflow changes are proposals, approved by the owner.**
    - `propose_workflow_change({ playbook, graph, name?, description?, ticketTypes?, summary })`:
-     `graph` is the complete version 3 graph of one playbook as `view_workflow` shows it;
+     `graph` is the complete version 3 graph of one playbook as the chat's read-only
+     `view_playbook({ playbook })` shows it (the graph as JSON with the playbook's name,
+     description, ticket types and `updatedAt`, answered whole or refused, never cut);
      `summary` is at most 300 characters for the owner. The server validates it with
      `validateWorkflowGraphV3` and the playbook service's rules (the same refusals as
      `PUT /api/projects/:id/playbooks/:playbookId/graph`); a refused proposal returns the
      validator's first issues to the lead as a sentence and shows nothing.
-   - A valid proposal is a card with the **diff** in words and in a list: blocks added, removed
+   - A valid proposal is a card with the **diff** in words and in a list: the playbook's own
+     fields that change (name, description, "Runs for" ticket types), blocks added, removed
      and changed (role, provider, model, effort, "Runs for", required), arrows added and removed,
      limits changed, and "Flow in words" before and after (ADR-0040). The diff is a pure function
      in core (`diffWorkflowGraphs`).
