@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { workflowTemplateV3 } from '@acp/core';
 import type { WorkflowEdgeV3, WorkflowGraphV3 } from '@acp/core';
 import {
@@ -14,6 +14,25 @@ import {
 import { run } from '../board/loop-helpers.js';
 import type { FakeAgent } from '../control/fake-adapter.js';
 import { standingBoard, type StandingBoard } from './standing-board.js';
+
+/**
+ * The `index`-th fake agent of `kind`, waited for: an engine start can go through real `git` work
+ * that `settle()` does not always cover on a loaded machine, so a one-shot lookup races it.
+ */
+async function agentOf<A extends { spec: { kind: string } }>(
+  b: { fake: { agents: A[] } },
+  kind: string,
+  index = 0,
+): Promise<A> {
+  return vi.waitFor(
+    () => {
+      const agent = b.fake.agents.filter((a) => a.spec.kind === kind)[index];
+      if (agent === undefined) throw new Error(`no ${kind} ${index + 1} yet`);
+      return agent;
+    },
+    { timeout: 15_000, interval: 10 },
+  );
+}
 
 /*
  * ADR-0046 §12 (step B): the standing lead serves runs with the blocks the simple flow did not
@@ -86,8 +105,7 @@ describe('a researcher before the lead plans', () => {
     const { ticket, runId } = await b.start();
     // The engine starts the researcher; the run has no lead session, and nothing waits on one.
     expect(b.leadAgents()).toEqual([]);
-    const researcher = b.fake.agents.find((a) => a.spec.kind === 'researcher');
-    if (researcher === undefined) throw new Error('no researcher');
+    const researcher = await agentOf(b, 'researcher');
     researcher.started();
     await b.settle();
     return { b, ticket, runId, researcher };
@@ -171,8 +189,7 @@ describe('a separate planner', () => {
     const b = await standingBoard();
     await putGraph(b, templateV3('lead-only', true));
     const { ticket, runId } = await b.start();
-    const planner = b.fake.agents.find((a) => a.spec.kind === 'planner');
-    if (planner === undefined) throw new Error('no planner');
+    const planner = await agentOf(b, 'planner');
     planner.started();
     await b.settle();
     await planner.callLead('submit_plan', PLAN);
@@ -275,8 +292,7 @@ async function testerRunning(b: StandingBoard, ticketId: string, runId: string) 
     await t.call('request_review');
   });
   await b.settle();
-  const tester = b.fake.agents.find((a) => a.spec.kind === 'tester');
-  if (tester === undefined) throw new Error('no tester');
+  const tester = await agentOf(b, 'tester');
   tester.started();
   await b.settle();
   return tester;
@@ -396,8 +412,7 @@ describe('a final reviewer and two testers after the ticket merge', () => {
     await putGraph(b, afterMerge([{ id: 'last', label: 'Last look', arrow: 'flow' }]));
     const { ticket, runId } = await b.start();
     await handedOver(b, ticket.id, runId);
-    const reviewer = b.fake.agents.find((a) => a.spec.kind === 'reviewer');
-    if (reviewer === undefined) throw new Error('no final reviewer');
+    const reviewer = await agentOf(b, 'reviewer');
     expect(reviewer.spec.reviewScope).toBe('final');
     reviewer.started();
     await b.settle();
@@ -428,6 +443,7 @@ describe('a final reviewer and two testers after the ticket merge', () => {
     const finished: string[] = [];
     for (const count of [1, 2]) {
       await b.settle();
+      await agentOf(b, 'tester', count - 1);
       const testers = b.fake.agents.filter((a) => a.spec.kind === 'tester');
       expect(testers).toHaveLength(count);
       const tester = testers[count - 1];
@@ -449,8 +465,7 @@ describe('a specialist that asks the lead a question', () => {
     const b = await standingBoard();
     await putGraph(b, withResearcherV3(templateV3('lead-only'), 'scout', 'Scout', 'orchestrate'));
     const { runId } = await b.start();
-    const researcher = b.fake.agents.find((a) => a.spec.kind === 'researcher');
-    if (researcher === undefined) throw new Error('no researcher');
+    const researcher = await agentOf(b, 'researcher');
     researcher.started();
     await b.settle();
     await researcher.callLead('ask_lead', { question: `Which theme file ${CANARY}?` });
@@ -468,8 +483,7 @@ describe('a specialist that asks the lead a question', () => {
     const b = await standingBoard();
     await putGraph(b, withResearcherV3(templateV3('lead-only'), 'scout', 'Scout', 'orchestrate'));
     const { runId } = await b.start();
-    const researcher = b.fake.agents.find((a) => a.spec.kind === 'researcher');
-    if (researcher === undefined) throw new Error('no researcher');
+    const researcher = await agentOf(b, 'researcher');
     researcher.started();
     await b.settle();
     await researcher.callLead('ask_lead', {
