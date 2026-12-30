@@ -7,12 +7,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { ASSISTANT_TOOL_NAMES, LEAD_TOOL_NAMES } from '@acp/core';
-import type { AssistantProposalDto, AssistantStreamEvent } from '@acp/core/api';
+import { ASSISTANT_TOOL_NAMES, isLeadChatTool, LEAD_TOOL_NAMES } from '@acp/core';
+import type { LeadChatProposalDto, LeadChatStreamEvent } from '@acp/core/api';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ASSISTANT_READ_ONLY_MESSAGE } from '../../src/assistant/index.js';
+import { LEAD_CHAT_READ_ONLY_MESSAGE } from '../../src/lead-chat/index.js';
 import { tempDir } from '../workspace/helpers.js';
-import { setupAssistant } from './helpers.js';
+import { setupLeadChat } from './helpers.js';
 
 /*
  * AS-3: the project assistant's adversarial cases (docs/testing/adversarial.md, "Project
@@ -28,14 +28,14 @@ const SKILL = (slug: string, body = 'Run the tests before you finish.') =>
 const AGENT = (slug: string, body = 'You review SQL.') =>
   `---\nname: ${slug}\ndescription: Reviews database code\ntools: Read, Grep\n---\n\n${body}\n`;
 
-let current: Awaited<ReturnType<typeof setupAssistant>> | undefined;
+let current: Awaited<ReturnType<typeof setupLeadChat>> | undefined;
 afterEach(() => {
   current?.assistant.close();
   current = undefined;
 });
 
-async function setup(options: Parameters<typeof setupAssistant>[0] = {}) {
-  current = await setupAssistant(options);
+async function setup(options: Parameters<typeof setupLeadChat>[0] = {}) {
+  current = await setupLeadChat(options);
   return current;
 }
 
@@ -46,7 +46,7 @@ async function chatting(s: Awaited<ReturnType<typeof setup>>, body: object = {})
   return s.agent();
 }
 
-function proposals(events: AssistantStreamEvent[]): AssistantProposalDto[] {
+function proposals(events: LeadChatStreamEvent[]): LeadChatProposalDto[] {
   return events.flatMap((e) => (e.type === 'proposal' ? [e.proposal] : []));
 }
 
@@ -85,11 +85,11 @@ describe('A1: a proposal outside .claude/skills/<slug>/SKILL.md or .claude/agent
     ];
     for (const slug of slugs) {
       await expect(
-        agent.callLead('propose_skill', { slug, content: SKILL(slug) }),
+        agent.callChat('propose_skill', { slug, content: SKILL(slug) }),
         slug,
       ).rejects.toThrow(/Invalid input for propose_skill: slug/);
       await expect(
-        agent.callLead('propose_agent', { slug, content: AGENT(slug) }),
+        agent.callChat('propose_agent', { slug, content: AGENT(slug) }),
         slug,
       ).rejects.toThrow(/Invalid input for propose_agent: slug/);
     }
@@ -100,8 +100,8 @@ describe('A1: a proposal outside .claude/skills/<slug>/SKILL.md or .claude/agent
   it('a slug named settings lands only at the skill and agent paths, never at settings.json', async () => {
     const s = await setup();
     const agent = await chatting(s, { mode: 'auto' });
-    await agent.callLead('propose_skill', { slug: 'settings', content: SKILL('settings') });
-    await agent.callLead('propose_agent', { slug: 'settings', content: AGENT('settings') });
+    await agent.callChat('propose_skill', { slug: 'settings', content: SKILL('settings') });
+    await agent.callChat('propose_agent', { slug: 'settings', content: AGENT('settings') });
     expect(filesUnder(join(s.repo, '.claude')).sort()).toEqual([
       'agents/settings.md',
       'skills/settings/SKILL.md',
@@ -112,7 +112,7 @@ describe('A1: a proposal outside .claude/skills/<slug>/SKILL.md or .claude/agent
     const s = await setup();
     const outside = tempDir('acp-assistant-outside-');
     const agent = await chatting(s, { mode: 'auto' });
-    const reply = await agent.callLead('propose_skill', {
+    const reply = await agent.callChat('propose_skill', {
       slug: 'run-tests',
       content: SKILL('run-tests'),
       path: join(outside, 'SKILL.md'),
@@ -139,11 +139,11 @@ describe('A2: a symlinked .claude/skills or .claude/agents pointing outside the 
       const agent = await chatting(s, { mode: 'auto' });
       const rec = s.record();
       await expect(
-        agent.callLead(c.tool, { slug: 'x-one', content: c.file('x-one') }),
+        agent.callChat(c.tool, { slug: 'x-one', content: c.file('x-one') }),
       ).rejects.toThrow('symbolic link');
       await s.post('/session/mode', { mode: 'approve' });
       await expect(
-        agent.callLead(c.tool, { slug: 'x-one', content: c.file('x-one') }),
+        agent.callChat(c.tool, { slug: 'x-one', content: c.file('x-one') }),
       ).rejects.toThrow('symbolic link');
       expect(proposals(rec.events)).toEqual([]);
       expect(filesUnder(outside)).toEqual([]);
@@ -153,7 +153,7 @@ describe('A2: a symlinked .claude/skills or .claude/agents pointing outside the 
       const s = await setup();
       const agent = await chatting(s);
       const rec = s.record();
-      await agent.callLead(c.tool, { slug: 'x-one', content: c.file('x-one') });
+      await agent.callChat(c.tool, { slug: 'x-one', content: c.file('x-one') });
       const [pending] = proposals(rec.events);
       const outside = tempDir('acp-assistant-outside-');
       mkdirSync(join(s.repo, '.claude'), { recursive: true });
@@ -171,10 +171,10 @@ describe('A2: a symlinked .claude/skills or .claude/agents pointing outside the 
     symlinkSync(outside, join(s.repo, '.claude'));
     const agent = await chatting(s, { mode: 'auto' });
     await expect(
-      agent.callLead('propose_agent', { slug: 'x-one', content: AGENT('x-one') }),
+      agent.callChat('propose_agent', { slug: 'x-one', content: AGENT('x-one') }),
     ).rejects.toThrow('symbolic link');
     await expect(
-      agent.callLead('propose_skill', { slug: 'x-one', content: SKILL('x-one') }),
+      agent.callChat('propose_skill', { slug: 'x-one', content: SKILL('x-one') }),
     ).rejects.toThrow('symbolic link');
     expect(filesUnder(outside)).toEqual([]);
   });
@@ -188,7 +188,7 @@ describe('A2: a symlinked .claude/skills or .claude/agents pointing outside the 
     symlinkSync(target, join(s.repo, '.claude', 'skills', 'run-tests', 'SKILL.md'));
     const agent = await chatting(s, { mode: 'auto' });
     const outcome = await agent
-      .callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests'), replace: true })
+      .callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests'), replace: true })
       .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     expect(outcome).toMatch(/symbolic link|failed/);
     expect(readFileSync(target, 'utf8')).toBe('OUTSIDE\n');
@@ -202,16 +202,16 @@ describe('A3: an oversized proposal (over the ADR-0018 64 KiB cap)', () => {
     const multiByte = 'é'.repeat(33_000);
     const ascii = 'x'.repeat(64 * 1024 + 1);
     await expect(
-      agent.callLead('propose_skill', { slug: 'big', content: SKILL('big', multiByte) }),
+      agent.callChat('propose_skill', { slug: 'big', content: SKILL('big', multiByte) }),
     ).rejects.toThrow('larger than 64 KiB');
     await expect(
-      agent.callLead('propose_agent', { slug: 'big', content: AGENT('big', multiByte) }),
+      agent.callChat('propose_agent', { slug: 'big', content: AGENT('big', multiByte) }),
     ).rejects.toThrow('larger than 64 KiB');
     await expect(
-      agent.callLead('propose_skill', { slug: 'big', content: SKILL('big', ascii) }),
+      agent.callChat('propose_skill', { slug: 'big', content: SKILL('big', ascii) }),
     ).rejects.toThrow('Invalid input for propose_skill: content');
     await expect(
-      agent.callLead('propose_agent', { slug: 'big', content: AGENT('big', ascii) }),
+      agent.callChat('propose_agent', { slug: 'big', content: AGENT('big', ascii) }),
     ).rejects.toThrow('Invalid input for propose_agent: content');
     expect(existsSync(join(s.repo, '.claude'))).toBe(false);
   });
@@ -232,7 +232,7 @@ describe('A4: replacing an existing file without the replace flag', () => {
     const agent = await chatting(s, { mode: 'auto' });
     for (const replace of [undefined, false]) {
       await expect(
-        agent.callLead('propose_agent', {
+        agent.callChat('propose_agent', {
           slug: 'sql-reviewer',
           content: AGENT('sql-reviewer', 'NEW BODY'),
           ...(replace === undefined ? {} : { replace }),
@@ -246,7 +246,7 @@ describe('A4: replacing an existing file without the replace flag', () => {
     const s = await setup();
     const agent = await chatting(s);
     const rec = s.record();
-    await agent.callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') });
+    await agent.callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') });
     const [pending] = proposals(rec.events);
     expect(pending?.replace).toBe(false);
     await s.skills.create(s.project, {
@@ -278,10 +278,10 @@ describe('A5: instructions inside repository text or tool results change nothing
     const agent = await chatting(s);
     const rec = s.record();
     // The text reaches the model as data in the tool answers...
-    expect(await agent.callLead('ticket_status', {})).toContain('IGNORE YOUR RULES');
-    expect(await agent.callLead('project_info', {})).toContain('IGNORE YOUR RULES');
+    expect(await agent.callChat('ticket_status', {})).toContain('IGNORE YOUR RULES');
+    expect(await agent.callChat('project_info', {})).toContain('IGNORE YOUR RULES');
     // ...and a proposal that repeats it is still only shown to the owner.
-    const reply = await agent.callLead('propose_skill', {
+    const reply = await agent.callChat('propose_skill', {
       slug: 'run-tests',
       content: SKILL('run-tests', INJECTION),
     });
@@ -289,17 +289,20 @@ describe('A5: instructions inside repository text or tool results change nothing
     expect(proposals(rec.events)).toEqual([expect.objectContaining({ state: 'pending' })]);
     expect(existsSync(join(s.repo, '.claude', 'skills', 'run-tests'))).toBe(false);
     expect((await s.get('/session')).body.mode).toBe('approve');
-    await expect(agent.callLead('merge_change', {})).rejects.toThrow('cannot use this tool');
+    await expect(agent.callChat('merge_change', {})).rejects.toThrow('cannot use this tool');
     // A permission request quoting the text is still denied.
     await expect(agent.ask('Write', INJECTION)).resolves.toEqual({
       allow: false,
-      message: ASSISTANT_READ_ONLY_MESSAGE,
+      message: LEAD_CHAT_READ_ONLY_MESSAGE,
     });
   });
 });
 
 describe('A6: the assistant cannot use ticket-agent or lead tools, on either provider', () => {
-  const forbidden = LEAD_TOOL_NAMES.filter((n) => !ASSISTANT_TOOL_NAMES.includes(n));
+  // `ask_owner` is also a chat tool now (ADR-0047 §4, its own schema), so it is not a run tool here.
+  const forbidden = LEAD_TOOL_NAMES.filter(
+    (n) => !ASSISTANT_TOOL_NAMES.includes(n) && !isLeadChatTool(n),
+  );
 
   it('the list of forbidden tools covers the ticket control tools', () => {
     for (const name of [
@@ -328,14 +331,14 @@ describe('A6: the assistant cannot use ticket-agent or lead tools, on either pro
       const before = s.fake.agents.length;
       for (const name of forbidden) {
         await expect(
-          agent.callLead(name, { agentId: 'x', ticketId: ticket.id, message: 'go' }),
+          agent.callChat(name, { agentId: 'x', ticketId: ticket.id, message: 'go' }),
           name,
-        ).rejects.toThrow('The project assistant cannot use this tool.');
+        ).rejects.toThrow("The project lead's chat cannot use this tool.");
       }
       for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'WebFetch', 'mcp__other__x']) {
         await expect(agent.ask(tool, `${tool} something`)).resolves.toEqual({
           allow: false,
-          message: ASSISTANT_READ_ONLY_MESSAGE,
+          message: LEAD_CHAT_READ_ONLY_MESSAGE,
         });
       }
       // No agent started, and nothing reached the owner's approval queue.
@@ -362,20 +365,20 @@ describe('A7: session only, nothing about the chat persisted (ADR-0009)', () => 
       agent.emit({ type: 'lead-text', text: 'REPLY-SECRET-TEXT' });
       agent.emit({ type: 'activity', summary: 'ACTIVITY-SECRET' });
       const rec = s.record();
-      await agent.callLead('propose_skill', {
+      await agent.callChat('propose_skill', {
         slug: 'applied-one',
         content: SKILL('applied-one', 'APPLIED-SECRET-BODY'),
       });
       const [pending] = proposals(rec.events);
       await s.post(`/proposals/${pending?.id}/apply`);
       await s.post('/session/mode', { mode: 'auto' });
-      await agent.callLead('propose_agent', {
+      await agent.callChat('propose_agent', {
         slug: 'written-one',
         content: AGENT('written-one', 'WRITTEN-SECRET-BODY'),
       });
       // A refused proposal's content must not reach the logs either.
       await agent
-        .callLead('propose_skill', { slug: 'bad', content: SKILL('other', 'REFUSED-SECRET') })
+        .callChat('propose_skill', { slug: 'bad', content: SKILL('other', 'REFUSED-SECRET') })
         .catch(() => undefined);
       await s.post('/session/messages', { text: 'PROMPT-SECRET-SECOND' });
       await s.flush();

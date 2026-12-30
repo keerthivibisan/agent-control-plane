@@ -6,7 +6,7 @@ import {
   type WorkflowGraphV3,
 } from '@acp/core';
 import {
-  ASSISTANT_TOOL_ANSWER_BYTES,
+  LEAD_CHAT_TOOL_ANSWER_BYTES,
   type HarnessStatusDto,
   type TicketCardDto,
   type TicketDetailDto,
@@ -17,7 +17,7 @@ import type { AgentsService, ProjectRef, SkillsService } from '../skills/index.j
 /**
  * The assistant's read-only tools answered from ACP's own data (ADR-0035 §3): `ticket_status`
  * from the board, `project_info` from the setup, workflow, harness and the Skills & Agents
- * listings. Answers are plain text for the model, at most `ASSISTANT_TOOL_ANSWER_BYTES`, cut with a
+ * listings. Answers are plain text for the model, at most `LEAD_CHAT_TOOL_ANSWER_BYTES`, cut with a
  * note. They never include comments, chat or plan text; ticket titles and agent roles are the
  * owner's own board data.
  */
@@ -26,16 +26,20 @@ export const ANSWER_CUT_NOTE =
   '[Answer cut at 8 KiB. Ask about one ticket (ticketKey) or a narrower question for the rest.]';
 
 /** `text` at most `maxBytes` UTF-8 bytes, never cut inside a character, with a note when cut. */
-export function capAnswer(text: string, maxBytes = ASSISTANT_TOOL_ANSWER_BYTES): string {
+export function capAnswer(
+  text: string,
+  maxBytes = LEAD_CHAT_TOOL_ANSWER_BYTES,
+  cutNote = ANSWER_CUT_NOTE,
+): string {
   const bytes = Buffer.from(text, 'utf8');
   if (bytes.length <= maxBytes) return text;
-  const room = maxBytes - Buffer.byteLength(`\n${ANSWER_CUT_NOTE}`, 'utf8');
+  const room = maxBytes - Buffer.byteLength(`\n${cutNote}`, 'utf8');
   let end = Math.max(0, room);
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-  return `${bytes.subarray(0, end).toString('utf8')}\n${ANSWER_CUT_NOTE}`;
+  return `${bytes.subarray(0, end).toString('utf8')}\n${cutNote}`;
 }
 
-export interface AssistantToolSources {
+export interface LeadChatToolSources {
   board: Pick<BoardService, 'listTickets' | 'ticket' | 'getSetup' | 'harnessStatus'>;
   workflowOf: (projectId: string) => Promise<{ graph: WorkflowGraphV3 }>;
   skills: Pick<SkillsService, 'list'>;
@@ -80,7 +84,7 @@ function describeTicket(card: TicketCardDto, detail: TicketDetailDto | null): st
  * Throws with a short sentence for an unknown key.
  */
 export function ticketStatusAnswer(
-  sources: AssistantToolSources,
+  sources: LeadChatToolSources,
   projectId: string,
   ticketKey: string | undefined,
 ): string {
@@ -147,7 +151,7 @@ function harnessLines(harness: HarnessStatusDto): string[] {
 
 /** `project_info`: the project's settings, workflow, harness checks, skills and agents. */
 export async function projectInfoAnswer(
-  sources: AssistantToolSources,
+  sources: LeadChatToolSources,
   project: ProjectRef,
 ): Promise<string> {
   const sections: string[] = [];

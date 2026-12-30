@@ -1,17 +1,17 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AssistantVm } from '../../src/assistant/index.js';
+import type { LeadChatVm } from '../../src/lead-chat/index.js';
 import { createSessionScheduler } from '../../src/control/session-scheduler.js';
 import { fakeVmRuntime } from '../control/vm-helpers.js';
-import { setupAssistant } from './helpers.js';
+import { setupLeadChat } from './helpers.js';
 
 /*
  * ADR-0044 §8 step 3: the project assistant's chat takes a session slot from its first message
  * until it ends, behind the same scheduler as the run's agents. Fake adapter and fake VM runtime.
  */
 
-let current: Awaited<ReturnType<typeof setupAssistant>> | undefined;
+let current: Awaited<ReturnType<typeof setupLeadChat>> | undefined;
 afterEach(() => {
   current?.assistant.close();
   current = undefined;
@@ -21,7 +21,7 @@ async function setup(options: { vm?: boolean } = {}) {
   const sessions = createSessionScheduler();
   const runtime = fakeVmRuntime();
   let dir = '';
-  const vm: AssistantVm = {
+  const vm: LeadChatVm = {
     runtime,
     checkout(project) {
       const cwd = join(
@@ -33,7 +33,7 @@ async function setup(options: { vm?: boolean } = {}) {
     },
     dropCheckout: () => Promise.resolve(),
   };
-  const s = await setupAssistant({
+  const s = await setupLeadChat({
     ...(options.vm === true && { vm: runtime, claudeProjectVm: true }),
     assistant: { sessions, ...(options.vm === true && { vm }) },
   });
@@ -153,7 +153,7 @@ describe('the assistant and the session cap', () => {
     expect([first.status, second.status]).toEqual([200, 200]);
     const agents = s.fake.agents.filter((a) => a.spec.kind === 'assistant');
     expect(agents).toHaveLength(1);
-    expect(agents[0]?.spec.prompt).toBe('One');
+    expect(agents[0]?.spec.prompt).toMatch(/=== The owner's first message ===\nOne$/);
     expect(agents[0]?.sent).toEqual(['Two']);
     expect(s.sessions.stats()).toMatchObject({ waiting: 0, running: { root: 1 } });
     await s.post('/session/end');

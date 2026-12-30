@@ -205,7 +205,7 @@ real `claude` and `codex` never run.
 
 | File                                                            | Proves                                                                                       |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `packages/server/tests/assistant/adversarial.test.ts`           | A1 to A7: the server's assistant service refuses each case and writes nothing outside.       |
+| `packages/server/tests/lead-chat/adversarial.test.ts`           | A1 to A7: the server's assistant service refuses each case and writes nothing outside.       |
 | `packages/adapters/claude-code/tests/managed/assistant.test.ts` | A6 on Claude: the gate denies other control tools, impostor servers, web and subagent tools. |
 | `packages/adapters/codex/tests/adversarial.test.ts`             | A6 on Codex: every non-assistant dynamic tool answers `success: false`; approvals declined.  |
 

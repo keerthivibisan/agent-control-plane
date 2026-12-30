@@ -1,9 +1,9 @@
 import express, { type Express } from 'express';
 import request from 'supertest';
-import { CSRF_HEADER, type AssistantStreamEvent } from '@acp/core/api';
-import { createAssistantService, type AssistantServiceDeps } from '../../src/assistant/index.js';
+import { CSRF_HEADER, type LeadChatStreamEvent } from '@acp/core/api';
+import { createLeadChatService, type LeadChatServiceDeps } from '../../src/lead-chat/index.js';
 import { errorHandler } from '../../src/http/middleware.js';
-import { createAssistantRouter } from '../../src/routes/assistant.js';
+import { createLeadChatRouter } from '../../src/routes/lead-chat.js';
 import { createAgentsService, createSkillsService } from '../../src/skills/index.js';
 import { createGitRunner } from '../../src/workspace/index.js';
 import { setupBoard, type BoardSetupOptions } from '../board/helpers.js';
@@ -31,8 +31,8 @@ export interface Reply {
  * Agents writers of `setupBoard`, with the scripted fake managed adapters (never the real claude
  * or codex). Every log line is captured, so tests can check that no chat text reaches the logs.
  */
-export async function setupAssistant(
-  options: BoardSetupOptions & { assistant?: Partial<AssistantServiceDeps> } = {},
+export async function setupLeadChat(
+  options: BoardSetupOptions & { assistant?: Partial<LeadChatServiceDeps> } = {},
 ) {
   const { logger, lines } = captureLogger();
   const s = await setupBoard({ ...options, logger });
@@ -50,7 +50,8 @@ export async function setupAssistant(
     [s.fake.adapter.provider, s.fake.adapter],
     ...(s.codex !== undefined ? ([[s.codex.adapter.provider, s.codex.adapter]] as const) : []),
   ]);
-  const assistant = createAssistantService({
+  const assistant = createLeadChatService({
+    lead: s.lead,
     adapters,
     checkProvider: (provider) => s.control.checkProvider(provider),
     projectOf: (projectId) => s.repos.projects.getById(projectId),
@@ -68,7 +69,7 @@ export async function setupAssistant(
     ...options.assistant,
   });
   const app: Express = express();
-  app.use('/api', createAssistantRouter({ assistant, csrfToken: s.token, heartbeatMs: 20 }));
+  app.use('/api', createLeadChatRouter({ assistant, csrfToken: s.token, heartbeatMs: 20 }));
   app.use(errorHandler(logger));
   const base = `/api/projects/${s.project.id}/assistant`;
   const typed = (r: { status: number; body: unknown }): Reply => ({
@@ -81,7 +82,7 @@ export async function setupAssistant(
 
   /** Every stream event from now on, as the SSE route sends them. */
   function record(lastEventId?: number) {
-    const events: AssistantStreamEvent[] = [];
+    const events: LeadChatStreamEvent[] = [];
     const ids: number[] = [];
     const { replay, unsubscribe } = assistant.subscribe(
       s.project.id,

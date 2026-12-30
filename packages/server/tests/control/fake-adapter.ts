@@ -1,4 +1,5 @@
 import type {
+  LeadChatToolName,
   LeadToolName,
   StandingLeadToolName,
   ManagedAgentEvent,
@@ -138,6 +139,16 @@ export class FakeAgent {
     const tools = this.spec.leadTools;
     if (tools === undefined) return Promise.reject(new Error('no lead tools'));
     return tools(name, input);
+  }
+
+  /**
+   * What the project lead chat's MCP server does for a tool call (ADR-0047). Any `LeadToolName` is
+   * accepted so a test can try a tool the chat must refuse; the handler checks the name itself.
+   */
+  callChat(name: LeadChatToolName | LeadToolName, input: unknown): Promise<string> {
+    const tools = this.spec.leadChatTools;
+    if (tools === undefined) return Promise.reject(new Error('no lead chat tools'));
+    return tools(name as LeadChatToolName, input);
   }
 }
 

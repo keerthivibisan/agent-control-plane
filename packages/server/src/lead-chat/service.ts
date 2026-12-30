@@ -1,33 +1,39 @@
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import {
-  ASSISTANT_TOOL_NAMES,
-  LeadToolInputs,
+  PROJECT_LEAD_MAX_NOTES,
+  PROJECT_LEAD_MAX_NOTES_BYTES,
+  PROJECT_LEAD_NOTE_MAX_CHARS,
+  isLeadChatTool,
+  LeadChatToolInputs,
   type AgentVmSpec,
-  type LeadToolName,
+  type LeadChatToolName,
   type ManagedAgentEvent,
   type ManagedAgentHandle,
   type ManagedAgentSpec,
   type ManagedExecutionAdapter,
   type ManagedProviderId,
   type NormalizedEvent,
+  type ProjectLeadNoteUpdate as NoteUpdate,
 } from '@acp/core';
 import {
-  ASSISTANT_BUDGET_TOKENS,
-  ASSISTANT_IDLE_MS,
-  AssistantMessageRequestSchema,
-  AssistantModeRequestSchema,
-  AssistantStartRequestSchema,
-  type AssistantEndReason,
-  type AssistantMode,
-  type AssistantProposalDto,
-  type AssistantProposalKind,
-  type AssistantSessionDto,
-  type AssistantSessionStatus,
-  type AssistantStreamEvent,
+  LEAD_CHAT_BUDGET_TOKENS,
+  LEAD_CHAT_IDLE_MS,
+  LeadChatMessageRequestSchema,
+  LeadChatModeRequestSchema,
+  LeadChatStartRequestSchema,
+  type LeadChatEndReason,
+  type LeadChatMode,
+  type LeadChatProposalDto,
+  type LeadChatProposalKind,
+  type LeadChatSessionDto,
+  type LeadChatSessionStatus,
+  type LeadChatStreamEvent,
 } from '@acp/core/api';
 import { agentBudgetUsage, EMPTY_LEDGER, isOverBudget, recordUsage } from '@acp/orchestrator';
 import type { UsageLedger } from '@acp/orchestrator';
+import { DbError, type ProjectLeadRepositories } from '@acp/db';
+import type { z } from 'zod';
 import { vmProviderLine } from '../control/capabilities.js';
 import { codeMapToolReply, repoMapText, type RunCodeMapSource } from '../control/code-map.js';
 import {
@@ -51,24 +57,34 @@ import {
   type CheckedProposal,
   type ProposalWriters,
 } from './proposals.js';
-import { projectInfoAnswer, ticketStatusAnswer, type AssistantToolSources } from './tools.js';
+import { leadChatFirstPrompt, noteLine, type LeadChatBriefInput } from './brief.js';
+import {
+  capAnswer,
+  projectInfoAnswer,
+  ticketStatusAnswer,
+  type LeadChatToolSources,
+} from './tools.js';
 
 /**
- * The project assistant (ADR-0035): one managed agent session per project, of the read-only
- * `assistant` role, started through the provider's adapter in the project's checkout. It is not
- * part of any ticket run and has no way to reach one: its tools are the four answered here plus
- * the code map.
+ * The project lead's chat (ADR-0047, which folds in the project assistant of ADR-0035): one managed
+ * agent session per project, of the read-only `assistant` role with the chat's tools, started
+ * through the provider's adapter in the project's checkout. It is not a lead turn (ADR-0047 §2): it
+ * has no row in `project_lead_turns`, holds a `root` slot of the session scheduler and has no tool
+ * that reaches a ticket run. Its tools here are the assistant's five and `update_notes`; the board
+ * tools and workflow proposals are answered by later phases.
  *
  * Everything lives in this process's memory and ends with the session: the session, its proposals
- * and the stream's short replay buffer. Nothing about the chat reaches the database or the logs
- * (ADR-0009): logs carry ids, codes and counts only. Usage is recorded as for any managed session
- * (Codex through the managed channel, Claude from its transcript like every Claude session).
+ * and the stream's short replay buffer. The only text the chat stores is a note the lead writes
+ * with `update_notes`, which the owner can read, edit and delete (ADR-0047 §3). Nothing else about
+ * the chat reaches the database or the logs (ADR-0009): logs carry ids, codes and counts only.
+ * Usage is recorded as for any managed session (Codex through the managed channel, Claude from its
+ * transcript like every Claude session).
  */
 
 export type ProviderAvailability = { ok: true } | { ok: false; reason: string };
 
 /** The latest ready map of a project, for the repository map and the `code_map` tool. */
-export interface AssistantCodeMapSource extends RunCodeMapSource {
+export interface LeadChatCodeMapSource extends RunCodeMapSource {
   summary(projectId: string): { manifest: { commit: string } | null };
 }
 
@@ -76,7 +92,7 @@ export interface AssistantCodeMapSource extends RunCodeMapSource {
  * ADR-0043: what the assistant needs to chat inside a project's VM. Omitted (demo mode): every
  * chat runs on the host as before.
  */
-export interface AssistantVm {
+export interface LeadChatVm {
   runtime: Pick<
     VmAgentRuntime,
     'usesVm' | 'prepare' | 'stop' | 'stopUnconfirmed' | 'retryUnconfirmed'
@@ -90,20 +106,25 @@ export interface AssistantVm {
   dropCheckout(project: ProjectRef): Promise<void>;
 }
 
-export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills' | 'agents'> {
+export interface LeadChatServiceDeps extends Omit<LeadChatToolSources, 'skills' | 'agents'> {
   /** The ADR-0018 writers, also listed by `project_info`. */
   skills: ProposalWriters['skills'];
   agents: ProposalWriters['agents'];
+  /**
+   * ADR-0047 §3: the lead's stored notes. The brief of a chat reads them and `update_notes` writes
+   * them, through the repository and its caps (the same as `yield_lead`'s).
+   */
+  lead: Pick<ProjectLeadRepositories, 'leads' | 'notes'>;
   adapters: ReadonlyMap<ManagedProviderId, ManagedExecutionAdapter>;
   /** The provider's availability (the control service's cached check, CX-4). */
   checkProvider: (provider: ManagedProviderId) => Promise<ProviderAvailability>;
   projectOf: (projectId: string) => ProjectRef | undefined;
   /** Omitted (or the code map switched off): no repository map, and `code_map` refuses. */
-  codeMap?: AssistantCodeMapSource;
+  codeMap?: LeadChatCodeMapSource;
   /** The deny-read list (CX-3b) for an adapter that enforces it. */
   denyRead: () => Promise<readonly string[]>;
   /** ADR-0043: chats of a project with a VM run inside it. */
-  vm?: AssistantVm;
+  vm?: LeadChatVm;
   /**
    * ADR-0044 §8 step 3: the machine's one session scheduler, shared with the control service. A
    * chat holds a slot from its first message until it ends. Omitted: the service makes its own.
@@ -114,34 +135,34 @@ export interface AssistantServiceDeps extends Omit<AssistantToolSources, 'skills
   now: () => Date;
   logger: Logger;
   newId?: () => string;
-  /** Default `ASSISTANT_IDLE_MS`. */
+  /** Default `LEAD_CHAT_IDLE_MS`. */
   idleMs?: number;
-  /** Default `ASSISTANT_BUDGET_TOKENS`. */
+  /** Default `LEAD_CHAT_BUDGET_TOKENS`. */
   budgetTokens?: number;
   /** The idle sweep's interval; null: no timer (tests call `sweep`). Default one minute. */
   sweepIntervalMs?: number | null;
 }
 
-export type AssistantListener = (event: AssistantStreamEvent, id: number) => void;
+export type LeadChatListener = (event: LeadChatStreamEvent, id: number) => void;
 
-export interface AssistantService {
-  start(projectId: string, body: unknown): Promise<AssistantSessionDto>;
+export interface LeadChatService {
+  start(projectId: string, body: unknown): Promise<LeadChatSessionDto>;
   /** The project's current session; 404 when there is none. */
-  current(projectId: string): AssistantSessionDto;
-  send(projectId: string, body: unknown): Promise<AssistantSessionDto>;
-  setMode(projectId: string, body: unknown): AssistantSessionDto;
+  current(projectId: string): LeadChatSessionDto;
+  send(projectId: string, body: unknown): Promise<LeadChatSessionDto>;
+  setMode(projectId: string, body: unknown): LeadChatSessionDto;
   end(projectId: string): void;
-  apply(projectId: string, proposalId: string): Promise<AssistantProposalDto>;
-  discard(projectId: string, proposalId: string): AssistantProposalDto;
+  apply(projectId: string, proposalId: string): Promise<LeadChatProposalDto>;
+  discard(projectId: string, proposalId: string): LeadChatProposalDto;
   /**
    * The stream: the snapshot (status and pending proposals) or, with `lastEventId` inside the
    * current session's buffer, the events after it; then live events until `unsubscribe`.
    */
   subscribe(
     projectId: string,
-    listener: AssistantListener,
+    listener: LeadChatListener,
     lastEventId?: number,
-  ): { replay: { event: AssistantStreamEvent; id: number }[]; unsubscribe: () => void };
+  ): { replay: { event: LeadChatStreamEvent; id: number }[]; unsubscribe: () => void };
   /**
    * ADR-0043: whether the project's chat has its agent in the project's VM (starting or running).
    * Another project's VM start refuses while this is true.
@@ -156,21 +177,27 @@ export interface AssistantService {
 }
 
 /** The deny message for every permission request: the role only reads (ADR-0035 §6). */
-export const ASSISTANT_READ_ONLY_MESSAGE =
-  'The project assistant is read-only: it cannot change files or run commands.';
+export const LEAD_CHAT_READ_ONLY_MESSAGE =
+  "The project lead's chat cannot change files or run commands.";
 /** The session title (ADR-0024): app text only. */
-export const ASSISTANT_SESSION_TITLE = 'Project assistant';
+export const LEAD_CHAT_SESSION_TITLE = 'Project lead';
 /** Events kept per project for a reconnect within the session. */
 const REPLAY_LIMIT = 500;
 const DEFAULT_SWEEP_MS = 60_000;
+/**
+ * The most an `update_notes` reply may be: 40 notes of at most 8 KiB, with their ids and quoting,
+ * fit; a cut is a safeguard, said in its own words.
+ */
+const NOTES_ANSWER_BYTES = 16 * 1024;
+const NOTES_CUT_NOTE = '[The notes were cut here. The Lead page shows all of them.]';
 
-const END_MESSAGES: Readonly<Record<AssistantEndReason, string>> = {
+const END_MESSAGES: Readonly<Record<LeadChatEndReason, string>> = {
   owner: 'The chat was ended.',
   replaced: 'A new chat was started.',
   idle: 'The chat ended after 30 minutes without activity.',
   budget: 'The chat reached its budget of 300k tokens. Start a new chat to go on.',
-  finished: 'The assistant stopped.',
-  failed: 'The assistant stopped with an error.',
+  finished: 'The project lead stopped.',
+  failed: 'The project lead stopped with an error.',
   'server-stop': 'The app stopped.',
 };
 
@@ -188,15 +215,24 @@ interface UnconfirmedStop {
 }
 
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
-  'vm-unavailable': "The project's VM could not run the assistant.",
+  'vm-unavailable': "The project's VM could not run the project lead.",
   'provider-unavailable': 'The provider could not start.',
   'unsafe-git-location': 'The project folder is in a place the provider cannot protect.',
   'sandbox-unavailable': 'The provider sandbox could not start.',
   'auto-mode-unavailable': 'The provider could not start.',
 };
 
+/** What `LeadChatToolInputs[name]` parses to. */
+type LeadChatToolInput<N extends LeadChatToolName> = z.output<(typeof LeadChatToolInputs)[N]>;
+
+/**
+ * `LeadChatToolInputs` seen as one parser per name, each typed by its own output. Checked name by
+ * name here, so `parseTool` needs no cast for a generic name.
+ */
+const PARSERS: { [N in LeadChatToolName]: z.ZodType<LeadChatToolInput<N>> } = LeadChatToolInputs;
+
 interface Proposal {
-  dto: AssistantProposalDto;
+  dto: LeadChatProposalDto;
   checked: CheckedProposal;
 }
 
@@ -205,9 +241,9 @@ interface Session {
   project: ProjectRef;
   provider: ManagedProviderId;
   model: string | null;
-  effort: AssistantSessionDto['effort'];
-  mode: AssistantMode;
-  status: AssistantSessionStatus;
+  effort: LeadChatSessionDto['effort'];
+  mode: LeadChatMode;
+  status: LeadChatSessionStatus;
   failure: string | null;
   startedAt: string;
   adapter: ManagedExecutionAdapter;
@@ -234,17 +270,17 @@ interface Session {
 }
 
 interface Channel {
-  listeners: Set<AssistantListener>;
-  buffer: { event: AssistantStreamEvent; id: number }[];
+  listeners: Set<LeadChatListener>;
+  buffer: { event: LeadChatStreamEvent; id: number }[];
   /** The session the buffer belongs to. */
   sessionId: string | null;
 }
 
-export function createAssistantService(deps: AssistantServiceDeps): AssistantService {
+export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatService {
   const { logger } = deps;
   const newId = deps.newId ?? (() => randomUUID());
-  const idleMs = deps.idleMs ?? ASSISTANT_IDLE_MS;
-  const budgetLimit = deps.budgetTokens ?? ASSISTANT_BUDGET_TOKENS;
+  const idleMs = deps.idleMs ?? LEAD_CHAT_IDLE_MS;
+  const budgetLimit = deps.budgetTokens ?? LEAD_CHAT_BUDGET_TOKENS;
   const sessions = new Map<string, Session>();
   /**
    * ADR-0043: the VM steps of a project's chats (checkout, stop, drop) run one after another, so a
@@ -277,7 +313,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     return c;
   }
 
-  function emit(projectId: string, event: AssistantStreamEvent): void {
+  function emit(projectId: string, event: LeadChatStreamEvent): void {
     const c = channel(projectId);
     const id = ++seq;
     c.buffer.push({ event, id });
@@ -286,12 +322,12 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       try {
         listener(event, id);
       } catch (error) {
-        logger.log('warn', 'assistant listener failed', errorFields(error));
+        logger.log('warn', 'lead chat listener failed', errorFields(error));
       }
     }
   }
 
-  function dto(s: Session): AssistantSessionDto {
+  function dto(s: Session): LeadChatSessionDto {
     return {
       id: s.id,
       projectId: s.project.id,
@@ -306,7 +342,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     };
   }
 
-  function setStatus(s: Session, status: AssistantSessionStatus): void {
+  function setStatus(s: Session, status: LeadChatSessionStatus): void {
     if (s.status === status) return;
     s.status = status;
     emit(s.project.id, { type: 'status', session: dto(s) });
@@ -320,7 +356,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
 
   function sessionOrThrow(projectId: string): Session {
     const s = sessions.get(projectId);
-    if (s === undefined) throw notFound('There is no assistant chat for this project');
+    if (s === undefined) throw notFound('There is no project lead chat for this project');
     return s;
   }
 
@@ -334,14 +370,14 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
   }
 
   /** Ends a session: aborts its agent, tells the stream, forgets everything about it. */
-  function finish(s: Session, reason: AssistantEndReason, failure: string | null = null): void {
+  function finish(s: Session, reason: LeadChatEndReason, failure: string | null = null): void {
     if (s.ending) return;
     s.ending = true;
     if (sessions.get(s.project.id) === s) sessions.delete(s.project.id);
     try {
       s.handle?.abort();
     } catch (error) {
-      logger.log('warn', 'assistant abort failed', errorFields(error));
+      logger.log('warn', 'lead chat abort failed', errorFields(error));
     }
     // ADR-0043: the chat's agent in the VM is stopped and its checkout removed, once.
     releaseVm(s);
@@ -359,7 +395,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       c.sessionId = null;
     }
     s.proposals.clear();
-    logger.log('info', 'assistant session ended', {
+    logger.log('info', 'lead chat session ended', {
       projectId: s.project.id,
       sessionId: s.id,
       reason,
@@ -388,7 +424,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
   /** A VM step nobody waits for: a failure is logged. */
   function vmStep(projectId: string, step: () => Promise<void>): void {
     inVmChain(projectId, step).catch((error: unknown) => {
-      logger.log('warn', 'assistant vm step failed', { projectId, ...errorFields(error) });
+      logger.log('warn', 'lead chat vm step failed', { projectId, ...errorFields(error) });
     });
   }
 
@@ -437,7 +473,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
         if (hold.spec !== undefined) stopped = (await vm.runtime.stop(hold.spec)).stopped;
       } catch (error) {
         stopped = false;
-        logger.log('warn', 'assistant vm stop failed', {
+        logger.log('warn', 'lead chat vm stop failed', {
           projectId: hold.project.id,
           ...errorFields(error),
         });
@@ -445,7 +481,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
         hold.retrying = false;
       }
       if (!stopped) {
-        logger.log('error', 'assistant agent in its vm not confirmed stopped', {
+        logger.log('error', 'lead chat agent in its vm not confirmed stopped', {
           projectId: hold.project.id,
         });
         return;
@@ -479,7 +515,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
    * `VmUnavailableError` (the app's own sentence) when any step fails: the chat never runs on the
    * host instead.
    */
-  async function placeInVm(s: Session, vm: AssistantVm): Promise<string> {
+  async function placeInVm(s: Session, vm: LeadChatVm): Promise<string> {
     if (s.adapter.capabilities.projectVm !== true) {
       throw new VmUnavailableError(vmProviderLine(s.provider));
     }
@@ -497,7 +533,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       ).cwd;
     } catch (error) {
       if (error instanceof VmUnavailableError) throw error;
-      logger.log('warn', 'assistant checkout failed', {
+      logger.log('warn', 'lead chat checkout failed', {
         projectId: s.project.id,
         ...errorFields(error),
       });
@@ -508,11 +544,11 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       releaseVm(s);
       throw new VmUnavailableError('This chat has ended.');
     }
-    let prepared: Awaited<ReturnType<AssistantVm['runtime']['prepare']>>;
+    let prepared: Awaited<ReturnType<LeadChatVm['runtime']['prepare']>>;
     try {
       prepared = await vm.runtime.prepare({ projectId: s.project.id, agentRunId: s.id });
     } catch (error) {
-      logger.log('warn', 'assistant vm prepare failed', {
+      logger.log('warn', 'lead chat vm prepare failed', {
         projectId: s.project.id,
         ...errorFields(error),
       });
@@ -537,7 +573,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
 
   async function proposeTool(
     s: Session,
-    kind: AssistantProposalKind,
+    kind: LeadChatProposalKind,
     input: { slug: string; content: string; replace?: boolean | undefined },
   ): Promise<string> {
     const replace = input.replace === true;
@@ -568,7 +604,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     if (s.mode === 'approve') {
       s.proposals.set(proposal.dto.id, proposal);
       emit(s.project.id, { type: 'proposal', proposal: { ...proposal.dto } });
-      logger.log('info', 'assistant proposal shown', {
+      logger.log('info', 'lead chat proposal shown', {
         projectId: s.project.id,
         sessionId: s.id,
         kind,
@@ -600,7 +636,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       });
       proposal.dto.state = success;
       proposal.dto.problem = null;
-      logger.log('info', 'assistant proposal written', {
+      logger.log('info', 'lead chat proposal written', {
         projectId: s.project.id,
         sessionId: s.id,
         kind: checked.kind,
@@ -609,7 +645,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     } catch (error) {
       proposal.dto.state = 'failed';
       proposal.dto.problem = problemOf(error);
-      logger.log('warn', 'assistant proposal not written', {
+      logger.log('warn', 'lead chat proposal not written', {
         projectId: s.project.id,
         sessionId: s.id,
         kind: checked.kind,
@@ -619,41 +655,106 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
   }
 
-  async function tool(s: Session, name: LeadToolName, raw: unknown): Promise<string> {
-    if (!ASSISTANT_TOOL_NAMES.includes(name)) {
-      throw new Error('The project assistant cannot use this tool.');
+  /**
+   * `update_notes` (ADR-0047 §3): the lead's own changes to its notes, all or none, through the
+   * repository and its caps. Works with the standing lead off too: the notes are the lead's
+   * either way, and the owner can read, edit and delete them on the Lead page. The chat may not
+   * replace or remove a note the owner wrote (the repository would turn it into the lead's), so
+   * such a change is refused before anything is written; the check and the write run with no
+   * await between them. The reply lists the notes as they are now, so a chat that lasts while
+   * turns and the owner change the notes stays in step. Log lines carry counts and codes only.
+   */
+  function updateNotes(s: Session, input: { noteUpdates: readonly NoteUpdate[] }): string {
+    const lead = deps.lead.leads.ensure(s.project.id);
+    const base = { projectId: s.project.id, sessionId: s.id, changes: input.noteUpdates.length };
+    for (const update of input.noteUpdates) {
+      if (update.op === 'add') continue;
+      if (deps.lead.notes.get(lead.id, update.noteId)?.author === 'owner') {
+        logger.log('info', 'lead chat notes refused', { ...base, code: 'owner-note' });
+        throw new Error(
+          `The note changes were refused: note ${update.noteId} was written by the owner, and only the owner changes it. Nothing changed. Add a new note instead, or ask the owner to edit it.`,
+        );
+      }
     }
+    let applied;
+    try {
+      applied = deps.lead.notes.apply(lead.id, input.noteUpdates);
+    } catch (error) {
+      const code = error instanceof DbError ? error.code : 'unexpected';
+      logger.log('info', 'lead chat notes refused', { ...base, code });
+      if (error instanceof DbError && error.code === 'invalid_input') {
+        throw new Error(
+          `The note changes were refused: a change breaks a rule of the notes (at most ${PROJECT_LEAD_MAX_NOTES} notes, ${PROJECT_LEAD_MAX_NOTES_BYTES / 1024} KiB together, each note at most ${PROJECT_LEAD_NOTE_MAX_CHARS} characters). Nothing changed; shorten or remove notes and call update_notes again.`,
+          { cause: error },
+        );
+      }
+      // Never the database's own words to the model: a fixed sentence, the code in the log.
+      throw new Error('The notes could not be changed. Nothing changed.', { cause: error });
+    }
+    logger.log('info', 'lead chat notes updated', {
+      ...base,
+      skipped: applied.skipped,
+      notes: applied.notes.length,
+    });
+    const done = input.noteUpdates.length - applied.skipped;
+    const parts = [
+      `Notes updated: ${done} change${done === 1 ? '' : 's'} applied`,
+      `${applied.notes.length} note${applied.notes.length === 1 ? '' : 's'} now`,
+    ];
+    if (applied.skipped > 0)
+      parts.push(`${applied.skipped} skipped because that note no longer exists`);
+    const current =
+      applied.notes.length === 0 ? ['- nothing'] : applied.notes.map((note) => noteLine(note));
+    return capAnswer(
+      [
+        `${parts.join(', ')}.`,
+        'The notes now (noteId, then the text as a quoted string):',
+        ...current,
+      ].join('\n'),
+      NOTES_ANSWER_BYTES,
+      NOTES_CUT_NOTE,
+    );
+  }
+
+  async function tool(s: Session, name: LeadChatToolName, raw: unknown): Promise<string> {
+    if (!isLeadChatTool(name)) throw new Error("The project lead's chat cannot use this tool.");
     if (s.ending) throw new Error('This chat has ended.');
     touch(s);
+    // The adapters offer the schemas' shapes only; the refinements are checked here (core's
+    // `LeadChatToolHandler` contract). Each case parses with its own schema, so its input is typed.
     switch (name) {
-      case 'ticket_status': {
-        const input = parseTool(name, raw) as { ticketKey?: string };
-        return ticketStatusAnswer(deps, s.project.id, input.ticketKey);
-      }
+      case 'ticket_status':
+        return ticketStatusAnswer(deps, s.project.id, parseTool(name, raw).ticketKey);
       case 'project_info':
         parseTool(name, raw);
         return projectInfoAnswer(deps, s.project);
       case 'code_map': {
+        parseTool(name, raw);
         const source = deps.codeMap;
         if (source === undefined) throw new Error('The code map is switched off.');
         return codeMapToolReply(source, s.project.id, s.mapCommit, raw);
       }
       case 'propose_skill':
-      case 'propose_agent': {
-        const input = parseTool(name, raw) as {
-          slug: string;
-          content: string;
-          replace?: boolean;
-        };
-        return proposeTool(s, name === 'propose_skill' ? 'skill' : 'agent', input);
-      }
+        return proposeTool(s, 'skill', parseTool(name, raw));
+      case 'propose_agent':
+        return proposeTool(s, 'agent', parseTool(name, raw));
+      case 'update_notes':
+        return updateNotes(s, parseTool(name, raw));
       default:
-        throw new Error('The project assistant cannot use this tool.');
+        // The board tools (ADR-0047 §4) and workflow proposals (§6) are offered by core's list but
+        // answered by later phases of 0.7.0; until then the chat says so, and nothing happens.
+        logger.log('info', 'lead chat tool not available', {
+          projectId: s.project.id,
+          sessionId: s.id,
+          tool: name,
+        });
+        throw new Error(`The tool ${name} is not available in this version yet.`);
     }
   }
 
-  function parseTool(name: LeadToolName, raw: unknown): unknown {
-    const parsed = LeadToolInputs[name].safeParse(raw);
+  function parseTool<N extends LeadChatToolName>(name: N, raw: unknown): LeadChatToolInput<N> {
+    const schema = PARSERS[name];
+    const parsed = schema.safeParse(raw);
     if (!parsed.success) {
       const issues = parsed.error.issues
         .slice(0, 3)
@@ -736,7 +837,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       try {
         ingest(events);
       } catch (error) {
-        logger.log('error', 'assistant usage not recorded', {
+        logger.log('error', 'lead chat usage not recorded', {
           projectId: s.project.id,
           ...errorFields(error),
         });
@@ -749,7 +850,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     try {
       for await (const event of handle.events) onEvent(s, event, record);
     } catch (error) {
-      logger.log('error', 'assistant pump failed', errorFields(error));
+      logger.log('error', 'lead chat pump failed', errorFields(error));
       finish(s, 'failed', END_MESSAGES.failed);
       return;
     }
@@ -763,10 +864,19 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     try {
       uses = deps.vm?.runtime.usesVm(projectId) === true;
     } catch (error) {
-      logger.log('warn', 'assistant vm placement unreadable', { projectId, ...errorFields(error) });
+      logger.log('warn', 'lead chat vm placement unreadable', { projectId, ...errorFields(error) });
       uses = true;
     }
     return uses !== placedInVm;
+  }
+
+  /** ADR-0047 §3: the lead's switch and notes, read when the chat's first message starts it. */
+  function briefOf(projectId: string): LeadChatBriefInput {
+    const lead = deps.lead.leads.get(projectId);
+    return {
+      leadEnabled: lead?.enabled === true,
+      notes: lead === undefined ? [] : deps.lead.notes.list(lead.id),
+    };
   }
 
   async function launch(s: Session, prompt: string): Promise<void> {
@@ -781,11 +891,11 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       agentRunId: s.id,
       kind: 'assistant',
       cwd,
-      prompt,
+      prompt: leadChatFirstPrompt(briefOf(s.project.id), prompt),
       model: s.model,
       effort: s.effort,
-      title: ASSISTANT_SESSION_TITLE,
-      leadTools: (name, input) => tool(s, name, input),
+      title: LEAD_CHAT_SESSION_TITLE,
+      leadChatTools: (name, input) => tool(s, name, input),
     };
     if (s.vm !== undefined) spec.vm = s.vm;
     const source = deps.codeMap;
@@ -817,11 +927,11 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     }
     const handle = adapter.start(spec, {
       requestPermission: () => {
-        logger.log('info', 'assistant tool use denied', {
+        logger.log('info', 'lead chat tool use denied', {
           projectId: s.project.id,
           sessionId: s.id,
         });
-        return Promise.resolve({ allow: false, message: ASSISTANT_READ_ONLY_MESSAGE });
+        return Promise.resolve({ allow: false, message: LEAD_CHAT_READ_ONLY_MESSAGE });
       },
     });
     s.handle = handle;
@@ -842,7 +952,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
     async start(projectId, body) {
       if (closed) throw new HttpError(503, 'shutting_down', 'The app is stopping');
       const project = projectOrThrow(projectId);
-      const request = parse(AssistantStartRequestSchema, body);
+      const request = parse(LeadChatStartRequestSchema, body);
       const adapter = deps.adapters.get(request.provider);
       if (adapter === undefined) {
         throw new HttpError(409, 'provider_unavailable', 'This provider is not set up here');
@@ -851,7 +961,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
         throw new HttpError(
           409,
           'provider_unavailable',
-          "This provider cannot offer the assistant's tools",
+          "This provider cannot offer the project lead's chat tools",
         );
       }
       // ADR-0043: a project with a VM chats in it; a provider that cannot run there is refused
@@ -916,7 +1026,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       c.buffer.length = 0;
       c.sessionId = s.id;
       emit(projectId, { type: 'status', session: dto(s) });
-      logger.log('info', 'assistant session started', {
+      logger.log('info', 'lead chat session started', {
         projectId,
         sessionId: s.id,
         provider: s.provider,
@@ -931,7 +1041,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
 
     async send(projectId, body) {
       const s = sessionOrThrow(projectId);
-      const { text } = parse(AssistantMessageRequestSchema, body);
+      const { text } = parse(LeadChatMessageRequestSchema, body);
       touch(s);
       if (s.handle === null && s.launching === undefined) {
         // The agent starts with the owner's first message, so an opened panel costs nothing. One
@@ -941,14 +1051,14 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
           s.launching = launch(s, text);
           await s.launching;
         } catch (error) {
-          logger.log('warn', 'assistant start failed', { projectId, ...errorFields(error) });
+          logger.log('warn', 'lead chat start failed', { projectId, ...errorFields(error) });
           if (error instanceof VmUnavailableError) {
             // The app's own sentence (a VM step failed): the chat says why, and never ran.
             finish(s, 'failed', error.message);
             throw new HttpError(409, 'vm_unavailable', error.message);
           }
-          finish(s, 'failed', 'The assistant could not start.');
-          throw new HttpError(409, 'assistant_failed', 'The assistant could not start');
+          finish(s, 'failed', 'The project lead could not start.');
+          throw new HttpError(409, 'assistant_failed', 'The project lead could not start');
         } finally {
           s.launching = undefined;
         }
@@ -956,17 +1066,17 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
         // Joins the launch under way: its own message is the first prompt, this one follows it.
         if (s.launching !== undefined) await s.launching.catch(() => undefined);
         if (s.ending || s.handle === null) {
-          throw new HttpError(409, 'assistant_ended', 'The assistant chat has ended');
+          throw new HttpError(409, 'assistant_ended', 'The project lead chat has ended');
         }
         try {
           await s.handle.send(text);
         } catch (error) {
-          logger.log('warn', 'assistant message not delivered', {
+          logger.log('warn', 'lead chat message not delivered', {
             projectId,
             ...errorFields(error),
           });
           finish(s, 'failed', END_MESSAGES.failed);
-          throw new HttpError(409, 'assistant_ended', 'The assistant chat has ended');
+          throw new HttpError(409, 'assistant_ended', 'The project lead chat has ended');
         }
       }
       if (!s.ending) setStatus(s, 'working');
@@ -975,7 +1085,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
 
     setMode(projectId, body) {
       const s = sessionOrThrow(projectId);
-      const { mode } = parse(AssistantModeRequestSchema, body);
+      const { mode } = parse(LeadChatModeRequestSchema, body);
       if (s.mode !== mode) {
         s.mode = mode;
         emit(projectId, { type: 'status', session: dto(s) });
@@ -1032,7 +1142,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
         lastEventId !== undefined &&
         first !== undefined &&
         lastEventId >= first.id - 1;
-      let replay: { event: AssistantStreamEvent; id: number }[];
+      let replay: { event: LeadChatStreamEvent; id: number }[];
       if (canReplay) {
         replay = c.buffer.filter((e) => e.id > lastEventId);
       } else {
@@ -1077,7 +1187,7 @@ export function createAssistantService(deps: AssistantServiceDeps): AssistantSer
       await s.handle.send(text);
       setStatus(s, 'working');
     } catch (error) {
-      logger.log('warn', 'assistant note not delivered', {
+      logger.log('warn', 'lead chat note not delivered', {
         projectId: s.project.id,
         ...errorFields(error),
       });
