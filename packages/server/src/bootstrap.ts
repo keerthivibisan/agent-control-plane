@@ -674,6 +674,17 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const assistant = createLeadChatService({
     sessions,
     lead: projectLeadRepos,
+    // ADR-0047 §4, §5: the chat's board tools. An Approve is a plain Start while the standing lead
+    // does not serve the project, and a start request while it does. `serves` is the board's own
+    // test (on, dispatch on, a VM, no flow issues), so an Approve never queues what no lead admits.
+    playbooksOf: (projectId) => redesignRepos.playbooks.list(projectId),
+    leadActive: (projectId) => standingLead?.serves(projectId) === true,
+    // TODO(P5): replace this body with the queue service's enqueue (origin `chat`, the column the
+    // ticket came from) and wire `capacityWords`; until then a card shows no capacity.
+    queueStart: (projectId, ticketId) => {
+      const lead = projectLeadRepos.leads.ensure(projectId);
+      return { requestId: projectLeadRepos.startRequests.enqueue(lead.id, ticketId).id };
+    },
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),

@@ -307,32 +307,20 @@ describe('update_notes (ADR-0047 §3)', () => {
 });
 
 describe('tools of later phases (ADR-0047 §4, §6)', () => {
-  it('offers the chat set and answers the board and workflow tools with a plain refusal, creating nothing', async () => {
+  it('offers the workflow tools and answers them with a plain refusal until P4, doing nothing', async () => {
     const s = await setup();
     const agent = await chatting(s);
-    const tickets = count(s, 'tickets');
+    const playbooks = count(s, 'project_playbooks');
     const later = LEAD_CHAT_TOOL_NAMES.filter((name) =>
-      [
-        'create_ticket',
-        'update_ticket',
-        'move_ticket',
-        'comment_ticket',
-        'ask_owner',
-        'queue_ticket',
-        'view_playbook',
-        'propose_workflow_change',
-      ].includes(name),
+      ['view_playbook', 'propose_workflow_change'].includes(name),
     );
-    expect(later).toHaveLength(8);
+    expect(later).toHaveLength(2);
     for (const name of later) {
-      // Valid or not, nothing is done: the input is checked first, then the tool is refused.
-      await expect(agent.callChat(name, {}), name).rejects.toThrow();
+      await expect(agent.callChat(name, {}), name).rejects.toThrow(
+        `The tool ${name} is not available in this version yet.`,
+      );
     }
-    await expect(agent.callChat('create_ticket', { title: 'A ticket' })).rejects.toThrow(
-      'The tool create_ticket is not available in this version yet.',
-    );
-    expect(count(s, 'tickets')).toBe(tickets);
-    expect(count(s, 'project_lead_questions')).toBe(0);
+    expect(count(s, 'project_playbooks')).toBe(playbooks);
   });
 
   it('refuses the tools of a run and of a standing turn', async () => {
