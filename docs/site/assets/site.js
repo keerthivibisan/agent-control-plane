@@ -1,7 +1,7 @@
 /* Header behaviour shared by the landing page and the guide: the phone menu button and the Docs
    menu. Static, no network, no storage. Load it in <head> without defer so the "js" class is set
    before the first paint (the menu is only collapsed when this script runs). */
-/* global document, window, localStorage */
+/* global document, window, Element, Node */
 'use strict';
 
 document.documentElement.classList.add('js');

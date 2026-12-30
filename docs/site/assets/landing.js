@@ -1,5 +1,5 @@
 /* Landing page: adds a Copy button to each command block. Static, no network, no storage. */
-/* global document, navigator, window */
+/* global document, window */
 'use strict';
 
 {
