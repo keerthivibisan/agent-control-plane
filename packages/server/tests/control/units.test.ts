@@ -62,6 +62,20 @@ describe('managed agent environment (ADR-0012)', () => {
     ).toEqual({ PATH: '/usr/bin', HOME: '/home/tester', ANTHROPIC_API_KEY: 'k' });
   });
 
+  it("drops the owner's GitHub tokens, in any case, so no agent can write to GitHub (P9 review)", () => {
+    const tokens = {
+      GH_TOKEN: 't1',
+      GITHUB_TOKEN: 't2',
+      GH_ENTERPRISE_TOKEN: 't3',
+      GITHUB_ENTERPRISE_TOKEN: 't4',
+      github_token: 't5',
+    };
+    expect(managedAgentEnv({ PATH: '/usr/bin', GH_HOST: 'github.com', ...tokens })).toEqual({
+      PATH: '/usr/bin',
+      GH_HOST: 'github.com',
+    });
+  });
+
   it("drops Claude Code's idle-exit timer, so a waiting lead never exits (P-D)", () => {
     expect(
       managedAgentEnv({ PATH: '/usr/bin', CLAUDE_CODE_EXIT_AFTER_STOP_DELAY: '300000' }),

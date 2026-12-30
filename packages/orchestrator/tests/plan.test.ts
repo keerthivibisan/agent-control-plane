@@ -356,7 +356,8 @@ describe('ticketLeadPrompt', () => {
       },
       { maxConcurrentHelpers: 4, maxDepth: 2 },
     );
-    expect(text).toContain('Ticket WEB-12 (feature, high priority): Dark mode');
+    expect(text).toContain('Ticket WEB-12 (feature, high priority).');
+    expect(text).toContain('Title: Dark mode');
     expect(text).toContain('Add a toggle.');
     expect(text).toContain('submit_plan');
     expect(text).toContain('up to 4 helpers');

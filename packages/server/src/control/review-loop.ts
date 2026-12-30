@@ -1194,12 +1194,18 @@ export function createReviewLoop(ctx: ReviewLoopContext) {
     try {
       // The recorded branch, never another, and only at the tip the app recorded.
       await ctx.workspaces.verifyTicketBranch(ref, row.headCommit);
+      // ADR-0048 §5: a ticket that came from a GitHub issue says so in the pull request body
+      // ("Closes #n"); the code host leaves it out when the issue is in another repository.
+      const ticketId = live.state.run.ticketId;
+      const source =
+        ticketId === null ? undefined : store.workspaceRepos.ticketSources.getByTicket(ticketId);
       opened = await codeHost.openPullRequest(ref.projectRoot, {
         head: row.branch,
         base: row.baseBranch,
         title: (input.title ?? `${ticket.key}: ${ticket.title}`).slice(0, 200),
         body: pullRequestBody(live, ticket.key, ticket.title),
         draft: input.draft ?? false,
+        ...(source !== undefined && { closes: { repo: source.repo, number: source.number } }),
       });
     } catch (error) {
       codeHostFailed(live, error);

@@ -51,6 +51,11 @@ review loop's parts (the Start dialog and run options, change cards, the ticket 
 final step) are in `features/review-loop`; pull request, merge and branch parts in
 `features/branching`.
 
+**Import from GitHub.** `features/board/ImportIssues.tsx`, opened from the Board's header: the
+origin's open issues (optionally one label), pick some and import them as Backlog tickets, or link
+an existing ticket to an issue. The server reads with the owner's own `gh` login; the page never
+sees a token and nothing is written to GitHub.
+
 **Workflow editor.** `features/workflow/editor/GraphEditor.tsx` draws the project's graph with React
 Flow (`@xyflow/react`): a palette of blocks, node and link panels, an issues list and templates.
 Linking blocks: a connector on every side of a block (`nodes.tsx`); a dropped link snaps onto a

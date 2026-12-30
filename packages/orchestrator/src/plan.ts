@@ -19,6 +19,7 @@ import { PLAN_BRANCH_REFUSAL, planBranchCommand } from './plan-branch-check.js';
 import { isAgentOverBudget } from './policy.js';
 import { hasNamedHelpers, programFullAuto, resolveHelper } from './program.js';
 import { isSeparatePlanner, launchFieldsFor } from './stages.js';
+import { ticketDataBlock } from './ticket-text.js';
 import type { EngineContext, EngineResult, PlanOption, RunLimits, RunState } from './state.js';
 import { isLiveAgentStatus } from './transitions.js';
 
@@ -498,13 +499,18 @@ function approvePlan(d: Draft, plan: TicketPlan, note: string, by: TicketPlanDec
   });
 }
 
-type TicketBriefFields = Pick<Ticket, 'key' | 'title' | 'type' | 'priority' | 'description'>;
+export type TicketBriefFields = Pick<
+  Ticket,
+  'key' | 'title' | 'type' | 'priority' | 'description'
+> & {
+  /** The GitHub issue the ticket came from (the stored link), for the brief's source line. */
+  source?: { repo: string; number: number } | null | undefined;
+};
 
-function ticketHeader(ticket: TicketBriefFields): string[] {
-  const description = ticket.description.trim();
+/** The ticket's data block (`ticket-text.ts`): title and description under a per-brief fence. */
+function ticketHeader(ticket: TicketBriefFields, options: PromptOptions = {}): string[] {
   return [
-    `Ticket ${ticket.key} (${ticket.type}, ${ticket.priority} priority): ${ticket.title}`,
-    description.length > 0 ? description : '(No description.)',
+    ticketDataBlock(ticket, options.newFence === undefined ? {} : { newFence: options.newFence }),
   ];
 }
 
@@ -524,7 +530,7 @@ export function ticketPlannerPrompt(
   options: PromptOptions = {},
 ): string {
   return [
-    ...ticketHeader(ticket),
+    ...ticketHeader(ticket, options),
     [
       'You are the planner. Read the code you need; you cannot edit files, run commands or start helpers.',
       `Call submit_plan with a short summary and 1 to 12 steps. Give every step the helper role that will do it (for example "API builder" or "Tests"). The lead only coordinates and cannot edit files, so reading the code and coordinating are not steps, and no step may be given to "${LEAD_ROLE}".`,
@@ -543,17 +549,24 @@ export function ticketPlannerPrompt(
  * ADR-0037 §3: the ticket part of every researcher's brief (`CreateRunInput.ticket.researcherPrompt`).
  * The engine adds the researcher's role, who gets its findings and how to report them.
  */
-export function ticketResearcherPrompt(ticket: TicketBriefFields): string {
-  return ticketHeader(ticket).join('\n\n');
+export function ticketResearcherPrompt(
+  ticket: TicketBriefFields,
+  options: PromptOptions = {},
+): string {
+  return ticketHeader(ticket, options).join('\n\n');
 }
 
 /**
  * The lead's brief in separate planner mode (ADR-0019), kept until approval. The engine adds the
  * approved plan and the owner's note when it starts the lead.
  */
-export function ticketOrchestratorPrompt(ticket: TicketBriefFields, limits: RunLimits): string {
+export function ticketOrchestratorPrompt(
+  ticket: TicketBriefFields,
+  limits: RunLimits,
+  options: PromptOptions = {},
+): string {
   return [
-    ...ticketHeader(ticket),
+    ...ticketHeader(ticket, options),
     [
       'You are the lead. A planner wrote the plan below and the owner approved it: carry it out. You cannot change the plan.',
       `Up to ${limits.maxConcurrentHelpers} helpers can work at once.`,
@@ -651,7 +664,7 @@ export function ticketRunPrompts(
     return { leadPrompt: ticketLeadPrompt(ticket, limits, options) };
   }
   return {
-    leadPrompt: ticketOrchestratorPrompt(ticket, limits),
+    leadPrompt: ticketOrchestratorPrompt(ticket, limits, options),
     plannerPrompt: ticketPlannerPrompt(ticket, limits, options),
   };
 }
@@ -660,6 +673,8 @@ export function ticketRunPrompts(
 export interface PromptOptions {
   /** The run is in Full auto (ADR-0022): the plan is approved automatically on submission. */
   fullAuto?: boolean;
+  /** A fresh fence for the ticket's data block; tests inject one (`ticket-text.ts`). */
+  newFence?: () => string;
 }
 
 /**
@@ -676,18 +691,17 @@ export const FULL_AUTO_PLAN_LINE =
 
 /**
  * The lead's first message for a ticket run: the ticket, then the plan-first instructions with the
- * run's limits. Owner text only (title and description are stored per ADR-0016).
+ * run's limits. The title and description go inside one data block (`ticket-text.ts`): they may come from an
+ * imported issue, so they are never instructions.
  */
 export function ticketLeadPrompt(
-  ticket: Pick<Ticket, 'key' | 'title' | 'type' | 'priority' | 'description'>,
+  ticket: TicketBriefFields,
   limits: RunLimits,
   options: PromptOptions = {},
 ): string {
-  const description = ticket.description.trim();
   const fullAuto = options.fullAuto === true;
   return [
-    `Ticket ${ticket.key} (${ticket.type}, ${ticket.priority} priority): ${ticket.title}`,
-    description.length > 0 ? description : '(No description.)',
+    ...ticketHeader(ticket, options),
     [
       fullAuto
         ? 'Plan first. Read the code you need; edits, commands and helpers are refused until your plan is approved.'

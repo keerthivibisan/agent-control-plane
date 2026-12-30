@@ -1327,6 +1327,14 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         projectMode: projectApprovals.mode,
         requestedId: options.playbookId,
       });
+      // ADR-0048: an imported ticket's brief says where its text came from (from the stored link).
+      const briefTicket = <T extends { id: string }>(t: T) => {
+        const source = ws.ticketSources.getByTicket(t.id);
+        return {
+          ...t,
+          source: source === undefined ? null : { repo: source.repo, number: source.number },
+        };
+      };
       const legacy = deps.legacyTicketRuns === true;
       const runOptions = compactRunOptions(options);
       // RL-H: the one-run override wins over the ticket's own options, which win over the
@@ -1346,7 +1354,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       let skippedBlocks: string[] = [];
       if (legacy && workflow.v1 !== undefined) {
         // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
-        const prompts = ticketRunPrompts(ticket, limits, workflow.v1, { fullAuto: false });
+        const prompts = ticketRunPrompts(briefTicket(ticket), limits, workflow.v1, {
+          fullAuto: false,
+        });
         checkUnchanged(ticket);
         // The checks above awaited: look again, with nothing awaited before the run is made.
         refuseWhileLeadBusy(ticket);
@@ -1394,7 +1404,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           const program = runnableProgram(stored, graph, graphContext, setup);
           const prompts = {
             ...ticketRunPrompts(
-              ticket,
+              briefTicket(ticket),
               limits,
               { plannerMode: program.planner === null ? 'lead' : 'separate' },
               // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
@@ -1402,7 +1412,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
             ),
             // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
             ...(program.researchers.length > 0 && {
-              researcherPrompt: ticketResearcherPrompt(ticket),
+              researcherPrompt: ticketResearcherPrompt(briefTicket(ticket)),
             }),
           };
           return { forTicket: { ...specialised, graph }, prompts };

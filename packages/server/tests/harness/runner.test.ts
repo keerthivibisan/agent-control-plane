@@ -303,6 +303,27 @@ describe('createCheckRunner', { timeout: 30_000 }, () => {
     expect(childKeys.some((k) => /^(acp|git)_/i.test(k))).toBe(false);
   });
 
+  it("keeps the owner's GitHub tokens out of a check's environment (P9 review)", async () => {
+    const root = checkout();
+    const { spawn: spy, calls } = spyingSpawn();
+    const [result] = await createCheckRunner({
+      spawn: spy,
+      env: {
+        PATH: process.env.PATH,
+        GH_TOKEN: 'secret',
+        GITHUB_TOKEN: 'secret',
+        GH_ENTERPRISE_TOKEN: 'secret',
+        GITHUB_ENTERPRISE_TOKEN: 'secret',
+        HOME_HINT: 'kept',
+      },
+    }).run({ ...base, root, checks: [check('env', ['node', 'scripts/env.mjs'])] });
+    const keys = Object.keys(calls[0]?.options.env ?? {});
+    expect(keys).toContain('HOME_HINT');
+    expect(keys.some((k) => /token/i.test(k))).toBe(false);
+    const childKeys = JSON.parse(result?.outputTail ?? '[]') as string[];
+    expect(childKeys.some((k) => /token/i.test(k))).toBe(false);
+  });
+
   it('keeps only the last 16 KiB of output, redacted and without terminal codes', async () => {
     const [result] = await createCheckRunner().run({
       ...base,

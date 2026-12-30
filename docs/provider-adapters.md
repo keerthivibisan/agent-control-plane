@@ -579,7 +579,9 @@ must be checked against the note before it is trusted.
   `PATH`) is spawned with `spawn(…, { shell: false, stdio: 'pipe' })` as an argument array. It speaks
   JSON-RPC 2.0 over stdio, one message per line. Stderr is counted, never logged. The process
   ends with its agent.
-- **Environment** (`codexEnv`): the server's environment without any `ACP_*` or `GIT_*` variable.
+- **Environment** (`codexEnv`): the server's environment without any `ACP_*` or `GIT_*` variable
+  and without the owner's GitHub tokens (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+  `GITHUB_ENTERPRISE_TOKEN`: only the server's own read-only `gh` calls use them).
   `HOME` stays, so Codex finds the owner's own login. ACP never reads Codex's credentials. A
   protected agent's `TMPDIR` is the run's temp folder.
 - **Flags** (`codexArgs`, each one checked in CX-1): `--disable` for `hooks`, `multi_agent`,

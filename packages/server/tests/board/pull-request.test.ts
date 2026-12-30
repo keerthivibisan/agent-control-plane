@@ -141,6 +141,27 @@ describe('branching strategy at plan approval (ADR-0025 §3, §4)', () => {
 
 describe('Push & open PR, Refresh, merged on GitHub → Done (ADR-0025 §4)', () => {
   it(
+    'ends the body with "Closes #n" when the ticket came from an issue of this repository (ADR-0048 §5)',
+    async () => {
+      const { s, gh } = await setup();
+      const { ticket, runId, lead } = await approved(s);
+      await toReview(s, lead, runId);
+      s.workspace.ticketSources.insert({
+        ticketId: ticket.id,
+        repo: 'acme/widgets',
+        number: 42,
+        url: 'https://github.com/acme/widgets/issues/42',
+        via: 'import',
+      });
+      const opened = await s.post(`/api/tickets/${ticket.id}/branch/pull-request`, {});
+      expect(opened.status).toBe(200);
+      expect(gh.prs[0]?.body.endsWith('\n\nCloses #42')).toBe(true);
+      expect(gh.prs[0]?.body).toContain('Opened from Agent Control Plane');
+    },
+    TIMEOUT,
+  );
+
+  it(
     'pushes, opens the pull request with the run summary, and completes on merge',
     async () => {
       const { s, gh, bare, lines } = await setup();

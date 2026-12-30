@@ -6,6 +6,7 @@ export { createGitHubCli, GH_TIMEOUTS } from './github.js';
 export type {
   CodeHostCli,
   CreatePullRequestInput,
+  IssueInfo,
   MergeMethodsAllowed,
   MergeReadiness,
   PullRequestInfo,
@@ -28,3 +29,5 @@ export type {
   TicketBranchGit,
   TicketBranchPresence,
 } from './ticket-branch.js';
+export { createProjectIssues } from './issues.js';
+export type { IssuesTicketsPort, ProjectIssues, ProjectIssuesDeps } from './issues.js';
