@@ -67,6 +67,8 @@ const KIND_LINE: Record<ProjectLeadEventRecord['kind'], string> = {
   review_failed: 'a review sent a change back',
   owner_reply: 'the owner replied',
   handover_milestone: 'the run reached a milestone',
+  // ADR-0048 §3: nothing records this kind before the start queue (0.7.0 P5).
+  start_queued: 'a ticket is waiting to start, or a slot freed',
 };
 
 function ticketLines(ticket: LeadTurnTicket | undefined): string[] {

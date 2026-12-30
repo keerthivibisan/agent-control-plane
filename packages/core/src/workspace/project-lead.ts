@@ -121,6 +121,8 @@ export const PROJECT_LEAD_EVENT_KINDS = [
   'review_failed',
   'owner_reply',
   'handover_milestone',
+  // ADR-0048 §3: a start request was queued, or a slot freed while requests wait. Project-scoped.
+  'start_queued',
 ] as const;
 export const ProjectLeadEventKindSchema = z.enum(PROJECT_LEAD_EVENT_KINDS);
 export type ProjectLeadEventKind = z.infer<typeof ProjectLeadEventKindSchema>;
@@ -278,6 +280,43 @@ export const ProjectLeadStartRequestStateSchema = z.enum([
 export type ProjectLeadStartRequestState = z.infer<typeof ProjectLeadStartRequestStateSchema>;
 
 export const ProjectLeadStartRequestOptionsSchema = TicketRunOptionsSchema;
+
+/**
+ * ADR-0048 §1, §3, §6: who made a start request. `board`: the owner's Start click; `chat`: the
+ * owner's Approve of a Start card (ADR-0047 §5); `intake`: auto-queue, the owner's standing consent;
+ * `lead`: the lead's `start_ticket` by `ticketId`, only under Full auto.
+ */
+export const ProjectLeadStartRequestOriginSchema = z.enum(['board', 'chat', 'intake', 'lead']);
+export type ProjectLeadStartRequestOrigin = z.infer<typeof ProjectLeadStartRequestOriginSchema>;
+
+/**
+ * Who admitted a request: the lead's `start_ticket`, the engine's fallback after
+ * `START_DECISION_MS`, or the owner starting it directly while the lead is off.
+ */
+export const ProjectLeadAdmittedBySchema = z.enum(['lead', 'fallback', 'owner']);
+export type ProjectLeadAdmittedBy = z.infer<typeof ProjectLeadAdmittedBySchema>;
+
+/** ADR-0048 §3: a queued request with a free slot is admitted by the engine after this long. */
+export const START_DECISION_MS = 10 * 60 * 1000;
+
+/** The longest reason on a start request (the lead's, or the app's own), in characters. */
+export const START_REQUEST_REASON_MAX_CHARS = 300;
+
+/** One start request, as the queue lists it. No ticket text: the ids and the app's facts. */
+export const ProjectLeadStartRequestSchema = z.strictObject({
+  id: IdSchema,
+  ticketId: IdSchema,
+  state: ProjectLeadStartRequestStateSchema,
+  origin: ProjectLeadStartRequestOriginSchema,
+  options: ProjectLeadStartRequestOptionsSchema,
+  /** Set once the request is admitted: the run it made. */
+  runId: IdSchema.nullable(),
+  admittedBy: ProjectLeadAdmittedBySchema.nullable(),
+  reason: z.string().max(START_REQUEST_REASON_MAX_CHARS).nullable(),
+  createdAt: IsoTimestampSchema,
+  updatedAt: IsoTimestampSchema,
+});
+export type ProjectLeadStartRequest = z.infer<typeof ProjectLeadStartRequestSchema>;
 
 // --- The workflows the lead supports ---
 

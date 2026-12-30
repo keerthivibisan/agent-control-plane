@@ -13,7 +13,8 @@ import {
   hasGitBrokerTools,
   RESEARCHER_INSTRUCTIONS,
   STANDING_LEAD_INSTRUCTIONS,
-  standingLeadToolsFor,
+  leadChatToolsOf,
+  standingLeadToolsOf,
   MAX_AGENT_BYTES,
   MAX_CONTEXT_BYTES,
   MAX_REPO_MAP_BYTES,
@@ -26,7 +27,11 @@ import type { VmSpawner } from './vm.js';
 import { applyProtection, classifyStartupError, launchProtectionOf } from './full-auto.js';
 import type { LaunchProtection } from './full-auto.js';
 import { GIT_DENY_RULES, gitGuardHooks } from './branch-guard.js';
-import { createLeadToolServer, createStandingLeadToolServer } from './lead-tools.js';
+import {
+  createLeadChatToolServer,
+  createLeadToolServer,
+  createStandingLeadToolServer,
+} from './lead-tools.js';
 import { mapSdkMessage } from './messages.js';
 import type { MapperState, TurnResult } from './messages.js';
 import {
@@ -213,8 +218,13 @@ export function buildOptions(
     options.mcpServers = {
       [LEAD_MCP_SERVER_NAME]: createStandingLeadToolServer(
         spec.standingLeadTools,
-        standingLeadToolsFor(spec.leadAutonomy),
+        standingLeadToolsOf(spec),
       ),
+    };
+  } else if (leadChatToolsOf(spec).length > 0 && spec.leadChatTools !== undefined) {
+    // ADR-0047: the project lead's chat has its own tools, in place of the assistant's.
+    options.mcpServers = {
+      [LEAD_MCP_SERVER_NAME]: createLeadChatToolServer(spec.leadChatTools, leadChatToolsOf(spec)),
     };
   } else if (spec.leadTools !== undefined && toolNames.length > 0) {
     options.mcpServers = {

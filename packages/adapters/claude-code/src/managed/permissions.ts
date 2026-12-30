@@ -15,8 +15,10 @@ import {
   RESEARCHER_TOOL_NAMES,
   REVIEWER_TOOL_NAMES,
   specKeepsInputOpen,
+  LEAD_CHAT_TOOL_NAMES,
+  leadChatToolsOf,
   STANDING_LEAD_TOOL_NAMES,
-  standingLeadToolsFor,
+  standingLeadToolsOf,
 } from '@acp/core';
 import type { AgentRoleKind, ManagedAgentSpec, ManagedCallbacks } from '@acp/core';
 import type { CanUseTool, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
@@ -38,6 +40,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(['Read', 'Glob', 'Gr
 const LEAD_TOOL_SET: ReadonlySet<string> = new Set([
   ...LEAD_TOOL_NAMES,
   ...STANDING_LEAD_TOOL_NAMES,
+  ...LEAD_CHAT_TOOL_NAMES,
 ]);
 
 /**
@@ -282,10 +285,13 @@ export function createCanUseTool(spec: ManagedAgentSpec, callbacks: ManagedCallb
   if (isFollowUp(spec)) return followUpGate(spec);
   // ADR-0044 §5: a standing lead's turn has its own set (run-scoped ticket tools, `ask_owner`,
   // `yield_lead`); the lead's usual set is not offered to it.
+  // ADR-0047: the project lead's chat has its own set too, in place of the assistant's.
   const ownTools: ReadonlySet<string> = new Set(
-    spec.standingLeadTools === undefined
-      ? managedToolNames(spec)
-      : standingLeadToolsFor(spec.leadAutonomy),
+    spec.standingLeadTools !== undefined
+      ? standingLeadToolsOf(spec)
+      : leadChatToolsOf(spec).length > 0
+        ? leadChatToolsOf(spec)
+        : managedToolNames(spec),
   );
   const effective: ReadonlySet<string> = new Set(agentToolNames(spec));
   return async (toolName, input, options): Promise<PermissionResult> => {

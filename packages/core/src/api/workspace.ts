@@ -11,6 +11,7 @@ import { TicketCommentKindSchema } from '../workspace/ticket-activity.js';
 import { TicketPlanOptionSchema } from '../workspace/plan-options.js';
 import { PlaybookIdSchema } from '../workspace/playbook.js';
 import { LeadAutonomySchema } from '../workspace/lead-autonomy.js';
+import { ConcurrentTicketsSettingSchema } from '../workspace/capacity.js';
 import { AttachmentDtoSchema } from './activity.js';
 import { ProjectAutomationSchema } from '../workspace/conflict-resolution.js';
 import {
@@ -176,6 +177,8 @@ export const UpdateProjectSetupRequestSchema = z.object({
   provider: ManagedProviderIdSchema.nullable().optional(),
   /** ADR-0046 §3. Absent: the stored mode is kept; `null` resets it to `strict`. */
   leadAutonomy: LeadAutonomySchema.nullable().optional(),
+  /** ADR-0048 §2. Absent: the stored cap is kept; `null` resets it to `auto`. */
+  concurrentTickets: ConcurrentTicketsSettingSchema.nullable().optional(),
 });
 /**
  * POST `/api/tickets/:id/start` body (ADR-0021 §1, §3). Each field overrides the ticket's own

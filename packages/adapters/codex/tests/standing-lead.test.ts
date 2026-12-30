@@ -123,7 +123,8 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
 
   it('offers all four, with runId, in a guided or open project, and nothing else changes', () => {
     for (const mode of ['guided', 'open'] as const) {
-      expect(names(mode)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+      // ADR-0048 §3: `start_ticket` is offered only with `standingLeadStartTickets`.
+      expect(names(mode)).toEqual(STANDING_LEAD_TOOL_NAMES.filter((n) => n !== 'start_ticket'));
     }
     const tools = dynamicToolsFor(
       makeSpec({
