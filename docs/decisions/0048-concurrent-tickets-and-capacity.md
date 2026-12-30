@@ -98,7 +98,7 @@ Facts this has to respect:
      request is not `queued`, or the ticket changed column since. The lead may leave slots
      empty.
    - **Full auto only:** under _Full auto_ lead autonomy (ADR-0046), `start_ticket({ ticketId,
-     reason })` may also start a READY ticket of its project that has no start request. The engine
+reason })` may also start a READY ticket of its project that has no start request. The engine
      makes the request and admits it in the same transaction, under the same slot and pressure
      checks. Under every other autonomy the engine refuses a `ticketId` start.
    - The lead is told the queue, the slots and the open runs in its turn brief, woken by a new
