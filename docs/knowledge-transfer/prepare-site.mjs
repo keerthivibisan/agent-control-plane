@@ -18,7 +18,6 @@ const files = [
   'PUBLISHING.md',
   'LINKEDIN.md',
   'COMPLETION.md',
-  'pages-workflow.example.yml',
 ];
 for (const file of files) {
   if (file === 'README.md') {
@@ -35,21 +34,15 @@ for (const file of ['architecture.mmd', 'helper-authorization.mmd']) {
   await copyFile(join(root, 'diagrams', file), join(root, 'site', 'assets', file));
 }
 
-// Reuse the repository brand assets byte-for-byte in the standalone artifact.
-await copyFile(
-  join(root, '..', 'brand', 'control-plane-logo-on-dark.svg'),
-  join(root, 'site', 'assets', 'acp-logo-on-dark.svg'),
-);
-await copyFile(
-  join(root, '..', 'brand', 'favicon.svg'),
-  join(root, 'site', 'assets', 'favicon.svg'),
-);
-
-// Match the app's dark-theme accent while preserving the repository's original brand assets.
+// The site logo and favicon come from the repository brand assets with the blue centre of the app
+// (#1F6FEB) and white instead of ivory. No lime logo is ever written into the site folders.
 for (const [source, destination] of [
-  ['control-plane-logo-on-dark.svg', 'acp-logo-blue.svg'],
-  ['favicon.svg', 'favicon-blue.svg'],
+  ['control-plane-logo-on-dark.svg', 'acp-logo-on-dark.svg'],
+  ['favicon.svg', 'favicon.svg'],
 ]) {
   const svg = await readFile(join(root, '..', 'brand', source), 'utf8');
-  await writeFile(join(root, 'site', 'assets', destination), svg.replaceAll('#D8FF64', '#1F6FEB'));
+  await writeFile(
+    join(root, '..', 'site', 'assets', destination),
+    svg.replaceAll('#D8FF64', '#1F6FEB').replaceAll('#F4F0E8', '#FFFFFF'),
+  );
 }

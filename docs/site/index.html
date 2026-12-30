@@ -1,0 +1,914 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Agent Control Plane — a local-first control plane for coding agents</title>
+    <meta
+      name="description"
+      content="Agent Control Plane (ACP) is a local-first control plane for an agentic software factory. Bring tickets. A project lead and its agents plan, build, review and test. You approve the merge."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <script>
+      {
+        try {
+          const t = localStorage.getItem('acp-theme');
+          if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+        } catch {}
+      }
+    </script>
+    <link rel="stylesheet" href="assets/site.css" />
+    <link rel="stylesheet" href="assets/landing.css" />
+    <script src="assets/forward.js"></script>
+    <script src="assets/site.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="bar">
+        <a class="logo" href="./" aria-label="Agent Control Plane, home">
+          <img
+            src="assets/acp-logo-on-dark.svg"
+            alt="Agent Control Plane"
+            width="211"
+            height="26"
+          />
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+          Menu
+        </button>
+        <nav class="site-nav" id="site-nav" aria-label="Main">
+          <ul>
+            <li><a href="#run">A run</a></li>
+            <li><a href="#lead">The lead</a></li>
+            <li><a href="#playbooks">Playbooks</a></li>
+            <li><a href="#where">Where it runs</a></li>
+            <li><a href="#control">Control</a></li>
+            <li><a href="roadmap/">Roadmap</a></li>
+            <li class="has-menu">
+              <button
+                class="menu-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="docs-menu"
+              >
+                Docs
+                <svg class="chev" viewBox="0 0 10 10" aria-hidden="true">
+                  <path
+                    d="M1 3l4 4 4-4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <ul class="submenu" id="docs-menu" hidden>
+                <li>
+                  <a href="docs/">Guide <small>Architecture and knowledge transfer</small></a>
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                    >Getting started</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/architecture.md"
+                    >Architecture</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+                    >Security</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/tree/main/docs/decisions"
+                    >Decisions (ADRs)</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                    >Changelog</a
+                  >
+                </li>
+                <li>
+                  <a
+                    class="ext"
+                    href="https://github.com/keerthivibisan/agent-control-plane/releases"
+                    >Releases</a
+                  >
+                </li>
+              </ul>
+            </li>
+            <li class="spacer" aria-hidden="true"></li>
+            <li>
+              <a class="ext" href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+            <li>
+              <button class="theme-btn" type="button" aria-label="Switch to dark mode">
+                <svg
+                  class="on-light"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
+                  />
+                </svg>
+                <svg class="on-dark" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                  <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" />
+                </svg>
+              </button>
+            </li>
+            <li><a class="btn" href="#start">Get started</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="field hero" aria-labelledby="hero-title">
+        <div class="wrap hero-grid">
+          <div>
+            <h1 id="hero-title">A team of agents works your tickets. You approve what merges.</h1>
+            <p class="lede">
+              Agent Control Plane runs on your computer. A project lead plans each ticket, helpers
+              build it, and reviewers and a tester check it. By default, nothing merges without your
+              click.
+            </p>
+            <div class="actions">
+              <a class="btn" href="#start">Get started</a>
+              <a class="btn secondary" href="#demo">Watch the demo</a>
+              <a class="btn secondary" href="docs/">Read the docs</a>
+              <a
+                class="version"
+                href="https://github.com/keerthivibisan/agent-control-plane/releases/tag/v0.6.0"
+                ><b>v0.6.0</b> Experimental pre-release</a
+              >
+            </div>
+            <p class="note">Open source, MIT license. macOS and Linux are tested.</p>
+          </div>
+
+          <figure class="map" aria-labelledby="map-title">
+            <h2 id="map-title">One ticket run, in the order ACP runs it</h2>
+            <ol>
+              <li style="--i: 0">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Ticket</strong>
+                  <p>You write it on the board and set its type: feature, bug or chore.</p>
+                </div>
+              </li>
+              <li style="--i: 1">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Project lead</strong>
+                  <p>Takes the ticket. The playbook for its type sets the team.</p>
+                </div>
+              </li>
+              <li class="gate" style="--i: 2">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Plan <b>You approve</b></strong>
+                  <p>A planner proposes it. You approve it or ask for changes.</p>
+                </div>
+              </li>
+              <li style="--i: 3">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Helpers, reviewers, tester</strong>
+                  <p>Each helper edits in its own git worktree, or inside the project VM.</p>
+                </div>
+              </li>
+              <li style="--i: 4">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Checks</strong>
+                  <p>Your harness checks run. A failure goes back to whoever should fix it.</p>
+                </div>
+              </li>
+              <li class="gate" style="--i: 5">
+                <span class="node" aria-hidden="true"></span>
+                <div>
+                  <strong>Merge or pull request <b>You decide</b></strong>
+                  <p>Only your click merges the ticket branch or publishes it.</p>
+                </div>
+              </li>
+            </ol>
+            <figcaption>
+              Only the lead merges into the ticket branch. Only your click merges that branch into
+              its target.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="alt" id="demo" aria-labelledby="demo-title">
+        <div class="wrap">
+          <div class="head demo-head">
+            <p class="eyebrow">Demo</p>
+            <h2 id="demo-title">See it in action</h2>
+            <p class="lede">
+              Ninety-seven seconds, start to finish: three tickets go in, three agent teams work
+              them, and you step in only to review and merge.
+            </p>
+          </div>
+          <figure class="demo-video">
+            <div class="frame">
+              <video
+                controls
+                preload="metadata"
+                playsinline
+                width="1280"
+                height="720"
+                poster="assets/video/acp-demo-poster.jpg"
+              >
+                <source src="assets/video/acp-demo.mp4" type="video/mp4" />
+                Your browser cannot play this video.
+                <a href="assets/video/acp-demo.mp4">Download the demo video (MP4, 4.8 MB)</a>.
+              </video>
+            </div>
+            <nav aria-label="Chapters of the demo video">
+              <ol class="chaps">
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="0"
+                    aria-label="Play from 0:00: The board"
+                  >
+                    <span class="t">0:00</span><span class="l">The board</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="14"
+                    aria-label="Play from 0:14: Agents, workflow, checks"
+                  >
+                    <span class="t">0:14</span><span class="l">Agents, workflow, checks</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="39"
+                    aria-label="Play from 0:39: One ticket, start to merge"
+                  >
+                    <span class="t">0:39</span><span class="l">One ticket, start to merge</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="69"
+                    aria-label="Play from 1:09: You stay in control"
+                  >
+                    <span class="t">1:09</span><span class="l">You stay in control</span>
+                  </button>
+                </li>
+              </ol>
+            </nav>
+          </figure>
+        </div>
+      </section>
+
+      <section id="run" aria-labelledby="run-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="run-title">Every run is on screen: who works, what changed, what needs you</h2>
+          </div>
+          <div class="run-grid">
+            <figure class="frame">
+              <picture class="on-light">
+                <source srcset="assets/img/ticket-run-light.webp" type="image/webp" />
+                <img
+                  src="assets/img/ticket-run-light.png"
+                  alt="The Agents tab of a ticket run. A lead agent sits above helper agents and reviewers. A side panel shows a change that went back for rework."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+              <picture class="on-dark">
+                <source srcset="assets/img/ticket-run-dark.webp" type="image/webp" />
+                <img
+                  src="assets/img/ticket-run-dark.png"
+                  alt="The Agents tab of a ticket run. A lead agent sits above helper agents and reviewers. A side panel shows a change that went back for rework."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+            </figure>
+            <div class="points">
+              <h3>The agent tree</h3>
+              <p>
+                The lead, the helpers, the reviewers and the tester, each with its state, its budget
+                and the changes it made.
+              </p>
+              <h3>Rework with reasons</h3>
+              <p>
+                A change that is not right goes back to the agents with what the reviewer found.
+              </p>
+              <h3>Review like a pull request</h3>
+              <p>
+                Read a file tree and side-by-side diffs. Comment on a line, and the comment goes
+                back to the agents as a rework note. Then merge the ticket branch, or push it and
+                open a pull request.
+              </p>
+            </div>
+          </div>
+          <div class="pair">
+            <figure>
+              <div class="frame">
+                <picture class="on-light">
+                  <source srcset="assets/img/board-light.webp" type="image/webp" />
+                  <img
+                    src="assets/img/board-light.png"
+                    alt="The board of a sample project. Tickets sit in columns, from Backlog to Needs you."
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+                <picture class="on-dark">
+                  <source srcset="assets/img/board-dark.webp" type="image/webp" />
+                  <img
+                    src="assets/img/board-dark.png"
+                    alt="The board of a sample project. Tickets sit in columns, from Backlog to Needs you."
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+              </div>
+              <figcaption>The board: one for each project, from idea to merged change.</figcaption>
+            </figure>
+            <figure>
+              <div class="frame">
+                <picture class="on-light">
+                  <source srcset="assets/img/files-changed-light.webp" type="image/webp" />
+                  <img
+                    src="assets/img/files-changed-light.png"
+                    alt="The Files changed tab of a ticket. A file tree on the left and a side-by-side diff on the right."
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+                <picture class="on-dark">
+                  <source srcset="assets/img/files-changed-dark.webp" type="image/webp" />
+                  <img
+                    src="assets/img/files-changed-dark.png"
+                    alt="The Files changed tab of a ticket. A file tree on the left and a side-by-side diff on the right."
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+              </div>
+              <figcaption>
+                Files changed. The whole ticket as one reviewable change, with files you can mark as
+                viewed.
+              </figcaption>
+            </figure>
+          </div>
+          <p class="note">All screenshots show demo data, not a real project.</p>
+        </div>
+      </section>
+
+      <section class="deep" id="lead" aria-labelledby="lead-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="lead-title">One lead for the whole project, and you set how far it may go</h2>
+            <p class="lede">
+              The project lead keeps short notes that you can read, edit and delete, and it works
+              your tickets one at a time. It needs a project VM, and it stays off until you switch
+              it on.
+            </p>
+          </div>
+          <div class="modes">
+            <article>
+              <h3>Strict</h3>
+              <p class="sum">Follows the playbook exactly.</p>
+              <ul class="chain" aria-label="The blocks of a run in Strict">
+                <li class="blk">Plan</li>
+                <li class="blk">Build</li>
+                <li class="blk">Review</li>
+                <li class="blk">Test</li>
+              </ul>
+              <ul class="can">
+                <li>Runs the blocks of the playbook in order</li>
+                <li class="off"><span class="sr-only">Cannot: </span>Choose a playbook</li>
+                <li class="off">
+                  <span class="sr-only">Cannot: </span>Skip optional blocks or repeat a loop
+                </li>
+                <li class="off">
+                  <span class="sr-only">Cannot: </span>Add blocks from other playbooks
+                </li>
+              </ul>
+              <p class="dflt">Projects from before 0.6.0 stay here until you change it.</p>
+            </article>
+            <article>
+              <h3>Guided</h3>
+              <p class="sum">Chooses the playbook and trims it.</p>
+              <ul class="chain" aria-label="The blocks of a run in Guided">
+                <li class="blk">Plan</li>
+                <li class="blk">Build</li>
+                <li class="blk opt">Review</li>
+                <li class="blk">Test</li>
+              </ul>
+              <ul class="can">
+                <li>Runs the blocks of the playbook in order</li>
+                <li>Chooses the playbook for a ticket</li>
+                <li>Skips optional blocks, and repeats a loop within its cap</li>
+                <li class="off">
+                  <span class="sr-only">Cannot: </span>Add blocks from other playbooks
+                </li>
+              </ul>
+              <p class="dflt">The default for projects made in 0.6.0 or later.</p>
+            </article>
+            <article>
+              <h3>Open</h3>
+              <p class="sum">Guided, and it builds the team.</p>
+              <ul class="chain" aria-label="The blocks of a run in Open">
+                <li class="blk">Plan</li>
+                <li class="blk">Build</li>
+                <li class="blk opt">Review</li>
+                <li class="blk">Test</li>
+                <li class="blk add">Added</li>
+              </ul>
+              <ul class="can">
+                <li>Runs the blocks of the playbook in order</li>
+                <li>Chooses the playbook for a ticket</li>
+                <li>Skips optional blocks, and repeats a loop within its cap</li>
+                <li>Adds blocks from the project’s other playbooks</li>
+              </ul>
+              <p class="dflt">Dashed blocks may be skipped. White blocks are added by the lead.</p>
+            </article>
+          </div>
+          <div class="floor">
+            <h3>The floor stays</h3>
+            <p>
+              In all three modes, your required blocks, checks, gates and approval modes stay in
+              force. The engine enforces them. The model cannot grant itself a permission.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="playbooks" aria-labelledby="playbooks-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="playbooks-title">Each kind of ticket gets its own team</h2>
+            <p class="lede">
+              A project keeps a library of named workflows, called playbooks, and maps each ticket
+              type to one. The setup wizard makes a workflow for each type.
+            </p>
+          </div>
+          <svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+            <defs>
+              <marker
+                id="ah"
+                class="mk"
+                markerUnits="userSpaceOnUse"
+                markerWidth="10"
+                markerHeight="10"
+                viewBox="0 0 10 10"
+                refX="0"
+                refY="5"
+                orient="auto"
+              >
+                <path d="M0 0L10 5L0 10Z" />
+              </marker>
+            </defs>
+          </svg>
+          <div class="lane">
+            <div>
+              <h3>Feature</h3>
+              <p>Behaviour-driven flow</p>
+            </div>
+            <div class="flowbox">
+              <ol
+                class="flow"
+                aria-label="Blocks of the behaviour-driven flow, in order. Scenario tests and Developer run in parallel."
+              >
+                <li>
+                  <span class="blk">Behaviour analyst</span>
+                  <svg class="arr h fork" viewBox="0 0 56 112" aria-hidden="true" focusable="false">
+                    <path d="M0 56H20Q28 56 28 48V32Q28 24 36 24H46" marker-end="url(#ah)" />
+                    <path d="M0 56H20Q28 56 28 64V80Q28 88 36 88H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v fork" aria-hidden="true" focusable="false">
+                    <line x1="50%" y1="0" x2="50%" y2="14" />
+                    <line x1="25%" y1="14" x2="75%" y2="14" />
+                    <line x1="25%" y1="14" x2="25%" y2="34" marker-end="url(#ah)" />
+                    <line x1="75%" y1="14" x2="75%" y2="34" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li class="par">
+                  <span class="blk">Scenario tests</span>
+                  <span class="blk">Developer</span>
+                  <svg class="arr h join" viewBox="0 0 56 112" aria-hidden="true" focusable="false">
+                    <path d="M0 24H20Q28 24 28 32V48Q28 56 36 56H46" marker-end="url(#ah)" />
+                    <path d="M0 88H20Q28 88 28 80V64Q28 56 36 56H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v join" aria-hidden="true" focusable="false">
+                    <line x1="25%" y1="0" x2="25%" y2="24" />
+                    <line x1="75%" y1="0" x2="75%" y2="24" />
+                    <line x1="25%" y1="24" x2="75%" y2="24" />
+                    <line x1="50%" y1="24" x2="50%" y2="34" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li><span class="blk">Tester on the merged work</span></li>
+              </ol>
+            </div>
+          </div>
+          <div class="lane">
+            <div>
+              <h3>Bug</h3>
+              <p>Bug fix flow</p>
+            </div>
+            <div class="flowbox eq">
+              <ol class="flow" aria-label="Blocks of the bug fix flow, in order">
+                <li>
+                  <span class="blk">Planner</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li>
+                  <span class="blk">Helper</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li>
+                  <span class="blk">Change reviewer</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li><span class="blk">Tester</span></li>
+              </ol>
+              <svg class="loop h" aria-hidden="true" focusable="false">
+                <svg class="clip"><rect rx="10" /></svg>
+                <path d="M1 22V10" marker-end="url(#ah)" class="solid" />
+              </svg>
+              <svg class="loop v" aria-hidden="true" focusable="false">
+                <svg class="clip"><rect rx="10" /></svg>
+                <path d="M22 1H10" marker-end="url(#ah)" class="solid" />
+              </svg>
+              <p class="back">A failed test goes back to the helper</p>
+            </div>
+          </div>
+          <div class="lane">
+            <div>
+              <h3>Chore</h3>
+              <p>Lead only</p>
+            </div>
+            <div class="flowbox">
+              <ol class="flow" aria-label="Blocks of the chore flow">
+                <li><span class="blk">Lead</span></li>
+              </ol>
+            </div>
+          </div>
+          <figure class="shot">
+            <div class="frame">
+              <picture class="on-light">
+                <source srcset="assets/img/workflow-light.webp" type="image/webp" />
+                <img
+                  src="assets/img/workflow-light.png"
+                  alt="The Workflow page. A list of playbooks (Default, Feature, Bug and Chore flow), and under it the graph editor for the selected playbook."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+              <picture class="on-dark">
+                <source srcset="assets/img/workflow-dark.webp" type="image/webp" />
+                <img
+                  src="assets/img/workflow-dark.png"
+                  alt="The Workflow page. A list of playbooks (Default, Feature, Bug and Chore flow), and under it the graph editor for the selected playbook."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+            </div>
+            <figcaption>
+              The Workflow page. Each playbook is a graph of blocks joined by arrows. Pick a ticket
+              type for each one.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="alt" id="where" aria-labelledby="where-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="where-title">The host holds the authority. Agents run in a VM and only ask.</h2>
+          </div>
+          <div class="where">
+            <div class="zone">
+              <h3>Your computer</h3>
+              <p>The host</p>
+              <ul>
+                <li>Git: branches, commits and merges</li>
+                <li>The database</li>
+                <li>The run engine and the project lead</li>
+                <li>The git broker, which answers from the host’s own records</li>
+              </ul>
+            </div>
+            <div class="wire" aria-hidden="true"><b>asks</b></div>
+            <div class="zone vm">
+              <h3>Project VM</h3>
+              <p>One for each project</p>
+              <ul>
+                <li>Helpers, reviewers and the tester</li>
+                <li>Broker tools only: no git with authority</li>
+                <li>Hosts opened one by one on a network allowlist</li>
+              </ul>
+            </div>
+            <div class="allow">
+              <strong>A VM is optional.</strong>
+              <p>
+                Without one, each helper works in its own git worktree on your computer. The VM uses
+                Docker Sandboxes (the <code>sbx</code> command). The network allowlist is enforced
+                only with your own global <code>sbx</code> deny-all policy. Project VMs are new.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="providers" aria-labelledby="providers-title">
+        <div class="wrap prov">
+          <div>
+            <h2 id="providers-title">Claude or Codex, chosen for each block</h2>
+            <ul class="picks" aria-label="What each workflow block sets">
+              <li>Provider</li>
+              <li>Model</li>
+              <li>Effort</li>
+            </ul>
+          </div>
+          <dl>
+            <div>
+              <dt>Claude</dt>
+              <dd>
+                Claude Code runs through the Agent SDK, with your own Claude Code login or API key.
+              </dd>
+            </div>
+            <div>
+              <dt>Codex</dt>
+              <dd>
+                Codex runs through <code>codex app-server</code>, with your own Codex login. ACP
+                does not observe Codex session files.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="deep" id="control" aria-labelledby="control-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="control-title">
+              Nothing merges or publishes without you, unless you delegate it
+            </h2>
+          </div>
+          <ul class="facts">
+            <li>
+              <b>127.0.0.1</b>
+              <span
+                >The only address ACP listens on. Nothing outside your computer can reach it.</span
+              >
+            </li>
+            <li>
+              <b>2 gates</b>
+              <span>You approve the plan and you merge. Both are yours by default.</span>
+            </li>
+            <li>
+              <b>0 uploads</b>
+              <span>No telemetry and no update checks. ACP makes no network calls of its own.</span>
+            </li>
+          </ul>
+          <ul class="rules">
+            <li>
+              <strong>The host owns git, merges and the database.</strong>
+              <span>
+                Agents never get the authority to create, switch, commit to, reset or push a branch.
+              </span>
+            </li>
+            <li>
+              <strong>In a VM, agents get broker tools only.</strong>
+              <span>
+                An agent in a project VM asks the host’s git broker, which answers from the host’s
+                own records.
+              </span>
+            </li>
+            <li>
+              <strong>No token is stored.</strong>
+              <span>
+                GitHub features use your own <code>git</code> and <code>gh</code> login. ACP never
+                reads or stores a GitHub token.
+              </span>
+            </li>
+            <li>
+              <strong>Only your click merges or publishes.</strong>
+              <span>
+                Only the lead merges into a ticket branch. You can delegate delivery after conflict
+                recovery by explicit project policy. It is off by default.
+              </span>
+            </li>
+            <li>
+              <strong>No conversation content is stored.</strong>
+              <span>
+                ACP stores ids, names, models, timestamps, statuses and token counts, plus the text
+                you exchange in the app. Agent runs still talk to Anthropic or OpenAI, as the tools
+                do.
+              </span>
+            </li>
+            <li>
+              <strong>Missing usage is never shown as 0.</strong>
+              <span>
+                Each number says if it is observed, derived, estimated or unavailable. Each reply is
+                counted once.
+              </span>
+            </li>
+          </ul>
+          <div class="status">
+            <p>
+              <strong>Plain status.</strong> ACP is an experimental pre-release. Back up your data
+              folder before you upgrade, and use a disposable project to try it. The project lead
+              has had one real run. Playbooks and lead autonomy are tested with fake agents only.
+              Windows is untested.
+            </p>
+            <a
+              href="https://github.com/keerthivibisan/agent-control-plane/blob/main/docs/security.md"
+              >Read the security notes</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section class="alt" id="whats-next" aria-labelledby="whats-next-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="whats-next-title">Next on the list, and not built yet</h2>
+          </div>
+          <ul class="next up">
+            <li>
+              <h3>The lead as the project’s chat</h3>
+              <p>Talk to the project lead like a session, and give it goals.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Ticket sources</h3>
+              <p>Pull tickets in from GitHub Issues first, then from Jira and Linear.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+            <li>
+              <h3>Headless intake</h3>
+              <p>A ticket arrives, the lead runs it, and a pull request comes out.</p>
+              <span class="tag">Planned, not built</span>
+            </li>
+          </ul>
+          <p class="more">
+            <a class="btn secondary" href="roadmap/">See the roadmap and releases</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="field" id="start" aria-labelledby="start-title">
+        <div class="wrap">
+          <div class="head">
+            <h2 id="start-title">Start it in three steps</h2>
+          </div>
+          <ol class="steps">
+            <li>
+              <h3>Clone and start</h3>
+              <p>
+                The script checks for Node 22 and pnpm 10, installs them through nvm if needed,
+                installs the dependencies and starts the app.
+              </p>
+              <div class="cmd">
+                <code
+                  data-copy="git clone https://github.com/keerthivibisan/agent-control-plane.git && cd agent-control-plane && ./start.sh"
+                  ><span>git clone https://github.com/keerthivibisan/agent-control-plane.git</span
+                  ><span>cd agent-control-plane</span><span>./start.sh</span></code
+                >
+              </div>
+            </li>
+            <li>
+              <h3>Add a project</h3>
+              <p>
+                Open <code>http://127.0.0.1:5173</code>. On All projects, choose New project. Add a
+                git repository that is already on your computer, or let the app create an empty one.
+              </p>
+            </li>
+            <li>
+              <h3>Run your first ticket</h3>
+              <p>
+                On the board, choose New ticket and start it. Approve the plan, follow the run, then
+                merge once. Sign in to Claude Code first: runs use your own login.
+              </p>
+            </li>
+          </ol>
+          <div class="demo">
+            <p>
+              <strong>Want to look around first?</strong> The demo has sample data and starts no
+              agents.
+            </p>
+            <div class="cmd">
+              <code data-copy="./start.sh --demo">./start.sh --demo</code>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="inner">
+        <div>
+          <img
+            src="assets/acp-logo-on-dark.svg"
+            alt="Agent Control Plane"
+            width="211"
+            height="26"
+          />
+          <p>
+            Open source under the
+            <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/LICENSE"
+              >MIT license</a
+            >. © 2026 Agent Control Plane contributors.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul>
+            <li><a href="docs/">Guide</a></li>
+            <li><a href="roadmap/">Roadmap</a></li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane">GitHub</a>
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/START.md"
+                >Getting started</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/CHANGELOG.md"
+                >Changelog</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/keerthivibisan/agent-control-plane/blob/main/SECURITY.md"
+                >Security policy</a
+              >
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+    <script src="assets/landing.js"></script>
+  </body>
+</html>
