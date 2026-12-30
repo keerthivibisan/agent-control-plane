@@ -43,7 +43,7 @@ diagram sources, and update the matching text in `site/index.html`.
   are older than the release.
 - **Fonts:** Archivo, Source Serif 4 and IBM Plex Mono, self-hosted as woff2 in
   `docs/site/assets/fonts/` (SIL Open Font License; the licence texts are in `OFL.txt` there).
-- **Brand:** the logo and favicon in `docs/site/assets/` are copies of `docs/brand/`.
+- **Brand:** the blue logo and favicon in `docs/site/assets/` (`acp-logo.svg`, `acp-logo-on-dark.svg`, `favicon.svg`) are the guide's `acp-logo-blue.svg` and `favicon-blue.svg`, with a dark-text variant for light pages. Name stays Agent Control Plane.
 
 ## GitHub Pages
 
