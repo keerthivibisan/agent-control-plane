@@ -14,7 +14,7 @@ import { createWorkflowRouter } from './routes/workflow.js';
 import { createSkillsRouter, type SkillsRouterDeps } from './routes/skills.js';
 import { createAgentsRouter, type AgentsRouterDeps } from './routes/agents.js';
 import { createCodeMapRouter } from './routes/code-map.js';
-import { createAssistantRouter } from './routes/assistant.js';
+import { createLeadChatRouter } from './routes/lead-chat.js';
 import { createProjectRemovalRouter } from './routes/project-removal.js';
 import { createProjectPolicyRouter } from './routes/project-policy.js';
 import { createProjectVmRouter } from './routes/project-vm.js';
@@ -25,7 +25,7 @@ import type { ProjectLeadStore } from './lead/project-lead-store.js';
 import type { ProjectPolicyService } from './vm/project-policy-service.js';
 import type { ProjectVmService } from './vm/types.js';
 import type { ProjectRemovalService } from './projects/removal.js';
-import type { AssistantService } from './assistant/index.js';
+import type { LeadChatService } from './lead-chat/index.js';
 import type { CodeMapService } from './codemap/service.js';
 import type { BoardService } from './board/service.js';
 import type { ControlService } from './control/service.js';
@@ -63,7 +63,7 @@ export interface AppDeps {
   /**
    * The project assistant (ADR-0035); mounted with the control panel, which owns the CSRF token.
    */
-  assistant?: AssistantService;
+  assistant?: LeadChatService;
   /** Removing a project from ACP (ADR-0036); mounted with the control panel (CSRF token). */
   projectRemoval?: ProjectRemovalService;
   /** The project's VM (ADR-0043, proposed); mounted with the control panel (CSRF token). */
@@ -132,7 +132,7 @@ export function createApp(deps: AppDeps): Express {
   if (deps.control !== undefined && deps.assistant !== undefined) {
     app.use(
       '/api',
-      createAssistantRouter({ assistant: deps.assistant, csrfToken: deps.control.csrfToken }),
+      createLeadChatRouter({ assistant: deps.assistant, csrfToken: deps.control.csrfToken }),
     );
   }
   app.use('/api', notFoundHandler);

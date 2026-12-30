@@ -460,6 +460,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     /** ADR-0048: the start queue (with `startQueue`), and the host facts it measures. */
     queue,
     hostFacts,
+    /** The real standing lead when `standingLead: true` (its `serves` is the board's own test). */
+    standingLead,
     homeDir,
     checks,
     fake,

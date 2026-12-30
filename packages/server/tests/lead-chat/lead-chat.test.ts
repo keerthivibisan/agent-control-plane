@@ -1,14 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCodeMapRepositories, createRepositories } from '@acp/db';
-import type { AssistantProposalDto, AssistantStreamEvent } from '@acp/core/api';
+import type { LeadChatProposalDto, LeadChatStreamEvent } from '@acp/core/api';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ASSISTANT_READ_ONLY_MESSAGE } from '../../src/assistant/index.js';
-import { ANSWER_CUT_NOTE, capAnswer } from '../../src/assistant/tools.js';
+import { LEAD_CHAT_READ_ONLY_MESSAGE } from '../../src/lead-chat/index.js';
+import { ANSWER_CUT_NOTE, capAnswer } from '../../src/lead-chat/tools.js';
 import { createCodeMapService } from '../../src/codemap/index.js';
 import { createGitRunner } from '../../src/workspace/index.js';
 import { GIT_TEST_ENV, tempDir } from '../workspace/helpers.js';
-import { setupAssistant } from './helpers.js';
+import { setupLeadChat } from './helpers.js';
 
 /*
  * The project assistant's server side (ADR-0035, AS-1): sessions in memory, the role's tools, the
@@ -21,14 +21,14 @@ const SKILL = (slug: string, body = 'Run the tests before you finish.') =>
 const AGENT = (slug: string) =>
   `---\nname: ${slug}\ndescription: Reviews database code\ntools: Read, Grep\nmodel: sonnet\n---\n\nYou review SQL.\n`;
 
-let current: Awaited<ReturnType<typeof setupAssistant>> | undefined;
+let current: Awaited<ReturnType<typeof setupLeadChat>> | undefined;
 afterEach(() => {
   current?.assistant.close();
   current = undefined;
 });
 
-async function setup(options: Parameters<typeof setupAssistant>[0] = {}) {
-  current = await setupAssistant(options);
+async function setup(options: Parameters<typeof setupLeadChat>[0] = {}) {
+  current = await setupLeadChat(options);
   return current;
 }
 
@@ -40,7 +40,7 @@ async function chatting(s: Awaited<ReturnType<typeof setup>>, body: object = {})
   return s.agent();
 }
 
-function proposals(events: AssistantStreamEvent[]): AssistantProposalDto[] {
+function proposals(events: LeadChatStreamEvent[]): LeadChatProposalDto[] {
   return events.flatMap((e) => (e.type === 'proposal' ? [e.proposal] : []));
 }
 
@@ -67,12 +67,12 @@ describe('assistant sessions (ADR-0035 §2, §4)', () => {
     expect(agent.spec).toMatchObject({
       kind: 'assistant',
       cwd: s.repo,
-      prompt: 'What is open?',
       model: 'sonnet',
       effort: 'medium',
-      title: 'Project assistant',
+      title: 'Project lead',
     });
-    expect(agent.spec.leadTools).toBeTypeOf('function');
+    expect(agent.spec.prompt).toMatch(/=== The owner's first message ===\nWhat is open\?$/);
+    expect(agent.spec.leadChatTools).toBeTypeOf('function');
     // Claude does not enforce denyRead per agent; its gate keeps reads inside the folder.
     expect(agent.spec.denyRead).toBeUndefined();
     expect((await s.get('/session')).body.id).toBe(started.body.id);
@@ -190,7 +190,7 @@ describe('assistant sessions (ADR-0035 §2, §4)', () => {
     for (const tool of ['Bash', 'Edit', 'Write', 'Read']) {
       await expect(agent.ask(tool, `${tool} something`)).resolves.toEqual({
         allow: false,
-        message: ASSISTANT_READ_ONLY_MESSAGE,
+        message: LEAD_CHAT_READ_ONLY_MESSAGE,
       });
     }
     // Nothing reached the owner's approval queue.
@@ -282,16 +282,16 @@ describe('the assistant tools (ADR-0035 §3)', () => {
     const { ticket } = await s.startTicket('Add dark mode');
     const other = await s.createTicket('Write the docs');
     const agent = await chatting(s);
-    const all = await agent.callLead('ticket_status', {});
+    const all = await agent.callChat('ticket_status', {});
     expect(all).toContain('2 open tickets:');
     expect(all).toContain(`${ticket.key} · Add dark mode · stage PLANNING`);
     expect(all).toContain('Current run: PLANNING');
     expect(all).toMatch(/- .+ \(lead, claude-code\): RUNNING/);
     expect(all).toContain(`${other.key} · Write the docs · stage BACKLOG`);
-    const one = await agent.callLead('ticket_status', { ticketKey: other.key.toLowerCase() });
+    const one = await agent.callChat('ticket_status', { ticketKey: other.key.toLowerCase() });
     expect(one).toContain(`${other.key} · Write the docs`);
     expect(one).not.toContain(ticket.key);
-    await expect(agent.callLead('ticket_status', { ticketKey: 'ZZ-99' })).rejects.toThrow(
+    await expect(agent.callChat('ticket_status', { ticketKey: 'ZZ-99' })).rejects.toThrow(
       'There is no ticket ZZ-99 in this project.',
     );
   });
@@ -302,7 +302,7 @@ describe('the assistant tools (ADR-0035 §3)', () => {
       await s.board.createTicket(s.project.id, { title: `Ticket ${i} ${'é'.repeat(150)}` });
     }
     const agent = await chatting(s);
-    const all = await agent.callLead('ticket_status', {});
+    const all = await agent.callChat('ticket_status', {});
     expect(Buffer.byteLength(all)).toBeLessThanOrEqual(8 * 1024);
     expect(all.endsWith(ANSWER_CUT_NOTE)).toBe(true);
     expect(capAnswer('short')).toBe('short');
@@ -319,7 +319,7 @@ describe('the assistant tools (ADR-0035 §3)', () => {
       instructions: 'Use vitest.',
     });
     const agent = await chatting(s);
-    const info = await agent.callLead('project_info', {});
+    const info = await agent.callChat('project_info', {});
     expect(info).toContain('Provider: claude-code');
     expect(info).toContain('Approval mode:');
     expect(info).toContain('Workflow nodes:');
@@ -333,11 +333,11 @@ describe('the assistant tools (ADR-0035 §3)', () => {
   it('code_map refuses without a ready map, and every ticket control tool is refused', async () => {
     const s = await setup();
     const agent = await chatting(s);
-    await expect(agent.callLead('code_map', { action: 'search', query: 'x' })).rejects.toThrow(
+    await expect(agent.callChat('code_map', { action: 'search', query: 'x' })).rejects.toThrow(
       'The code map is switched off.',
     );
     for (const name of ['start_agent', 'message_agent', 'stop_agent', 'merge_change'] as const) {
-      await expect(agent.callLead(name, {})).rejects.toThrow('cannot use this tool');
+      await expect(agent.callChat(name, {})).rejects.toThrow('cannot use this tool');
     }
   });
 
@@ -365,7 +365,7 @@ describe('the assistant tools (ADR-0035 §3)', () => {
     await ref.map.idle();
     const agent = await chatting(s);
     expect(agent.spec.repoMap).toContain('=== Repository map: commit');
-    const answer = await agent.callLead('code_map', { action: 'find_symbol', query: 'greetOwner' });
+    const answer = await agent.callChat('code_map', { action: 'find_symbol', query: 'greetOwner' });
     expect(answer).toContain('src/greet.ts');
   });
 
@@ -381,7 +381,7 @@ describe('the assistant tools (ADR-0035 §3)', () => {
     });
     const agent = await chatting(s);
     expect(agent.spec.repoMap).toBeUndefined();
-    await expect(agent.callLead('code_map', { action: 'search', query: 'x' })).rejects.toThrow(
+    await expect(agent.callChat('code_map', { action: 'search', query: 'x' })).rejects.toThrow(
       'no code map for this commit yet',
     );
   });
@@ -392,7 +392,7 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const s = await setup();
     const agent = await chatting(s);
     const rec = s.record();
-    const reply = await agent.callLead('propose_skill', {
+    const reply = await agent.callChat('propose_skill', {
       slug: 'run-tests',
       content: SKILL('run-tests'),
     });
@@ -423,7 +423,7 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const s = await setup();
     const agent = await chatting(s);
     const rec = s.record();
-    await agent.callLead('propose_agent', { slug: 'sql-reviewer', content: AGENT('sql-reviewer') });
+    await agent.callChat('propose_agent', { slug: 'sql-reviewer', content: AGENT('sql-reviewer') });
     const [pending] = proposals(rec.events);
     expect(pending?.path).toBe('.claude/agents/sql-reviewer.md');
     const discarded = await s.post(`/proposals/${pending?.id}/discard`);
@@ -437,7 +437,7 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const s = await setup();
     const agent = await chatting(s, { mode: 'auto' });
     const rec = s.record();
-    const reply = await agent.callLead('propose_agent', {
+    const reply = await agent.callChat('propose_agent', {
       slug: 'sql-reviewer',
       content: AGENT('sql-reviewer'),
     });
@@ -457,10 +457,10 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const agent = await chatting(s);
     const rec = s.record();
     await expect(
-      agent.callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
+      agent.callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
     ).rejects.toThrow('propose it again with replace: true');
     expect(proposals(rec.events)).toEqual([]);
-    await agent.callLead('propose_skill', {
+    await agent.callChat('propose_skill', {
       slug: 'run-tests',
       content: SKILL('run-tests', 'New body.'),
       replace: true,
@@ -487,7 +487,7 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
       [{ slug: 'a', content: SKILL('a', 'é'.repeat(33_000)) }, 'larger than 64 KiB'],
     ];
     for (const [input, message] of cases) {
-      await expect(agent.callLead('propose_skill', input)).rejects.toThrow(message);
+      await expect(agent.callChat('propose_skill', input)).rejects.toThrow(message);
     }
     expect(existsSync(join(s.repo, '.claude'))).toBe(false);
   });
@@ -497,10 +497,10 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const agent = await chatting(s, { mode: 'auto' });
     for (const slug of ['../evil', 'a/b', 'Upper', '.hidden', '', 'x'.repeat(65)]) {
       await expect(
-        agent.callLead('propose_skill', { slug, content: SKILL(slug) }),
+        agent.callChat('propose_skill', { slug, content: SKILL(slug) }),
       ).rejects.toThrow();
       await expect(
-        agent.callLead('propose_agent', { slug, content: AGENT(slug) }),
+        agent.callChat('propose_agent', { slug, content: AGENT(slug) }),
       ).rejects.toThrow();
     }
     expect(existsSync(join(s.repo, '.claude'))).toBe(false);
@@ -514,11 +514,11 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     symlinkSync(outside, join(s.repo, '.claude', 'skills'));
     const agent = await chatting(s, { mode: 'auto' });
     await expect(
-      agent.callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
+      agent.callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
     ).rejects.toThrow('symbolic link');
     await s.post('/session/mode', { mode: 'approve' });
     await expect(
-      agent.callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
+      agent.callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') }),
     ).rejects.toThrow('symbolic link');
     expect(existsSync(join(outside, 'run-tests'))).toBe(false);
   });
@@ -527,7 +527,7 @@ describe('proposals (ADR-0035 §5, ADR-0018)', () => {
     const s = await setup();
     const agent = await chatting(s);
     const rec = s.record();
-    await agent.callLead('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') });
+    await agent.callChat('propose_skill', { slug: 'run-tests', content: SKILL('run-tests') });
     const [pending] = proposals(rec.events);
     const outside = tempDir('acp-assistant-outside-');
     mkdirSync(join(s.repo, '.claude'));
@@ -561,11 +561,11 @@ describe('session only: nothing persisted (ADR-0035 §4, ADR-0009)', () => {
     await s.flush();
     const agent = s.agent();
     agent.emit({ type: 'lead-text', text: 'ASSISTANT-SECRET-REPLY' });
-    await agent.callLead('propose_skill', {
+    await agent.callChat('propose_skill', {
       slug: 'run-tests',
       content: SKILL('run-tests', 'SKILL-SECRET-BODY'),
     });
-    await agent.callLead('ticket_status', {});
+    await agent.callChat('ticket_status', {});
     await s.post('/session/messages', { text: 'OWNER-SECRET-TWO' });
     await s.flush();
     await s.post('/session/end');
@@ -583,7 +583,7 @@ describe('session only: nothing persisted (ADR-0035 §4, ADR-0009)', () => {
       expect(dump).not.toContain(secret);
       expect(logText).not.toContain(secret);
     }
-    expect(s.logs.some((l) => l.message === 'assistant session ended')).toBe(true);
+    expect(s.logs.some((l) => l.message === 'lead chat session ended')).toBe(true);
   });
 });
 
@@ -592,8 +592,8 @@ describe('the chat stream (SSE)', () => {
     const s = await setup();
     const agent = await chatting(s);
     agent.emit({ type: 'lead-text', text: 'Earlier reply.' });
-    await agent.callLead('propose_skill', { slug: 'a', content: SKILL('a') });
-    await agent.callLead('propose_skill', { slug: 'b', content: SKILL('b') });
+    await agent.callChat('propose_skill', { slug: 'a', content: SKILL('a') });
+    await agent.callChat('propose_skill', { slug: 'b', content: SKILL('b') });
     await s.flush();
     const first = proposals(s.record().replay.map((r) => r.event));
     await s.post(`/proposals/${first[1]?.id}/discard`);

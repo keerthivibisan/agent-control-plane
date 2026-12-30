@@ -31,7 +31,7 @@ import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
 import { createAgentsService, createSkillsService } from './skills/index.js';
-import { createAssistantService, type AssistantService } from './assistant/index.js';
+import { createLeadChatService, type LeadChatService } from './lead-chat/index.js';
 import { createProjectRemovalService } from './projects/removal.js';
 import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
@@ -255,7 +255,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const notifier = createNotifier();
   // Set below; the pipeline and scheduler only call it once polling starts.
   const controlRef: { current?: ControlService } = {};
-  const assistantRef: { current?: AssistantService } = {};
+  const assistantRef: { current?: LeadChatService } = {};
   const extraRoots = () => controlRef.current?.extraRoots() ?? [];
   const pipeline = createPipeline({
     db,
@@ -744,9 +744,26 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     workflowOf: (projectId) => workflow.effective(projectId),
   });
 
-  // ADR-0035: the project assistant, a read-only chat session per project, in memory only.
-  const assistant = createAssistantService({
+  // ADR-0047 (ADR-0035 folded in): the project lead's chat, a read-only session per project, in
+  // memory only; its notes go through the lead's repositories.
+  const assistant = createLeadChatService({
     sessions,
+    lead: projectLeadRepos,
+    // ADR-0047 §4, §5: the chat's board tools. An Approve is a plain Start while the standing lead
+    // does not serve the project, and a start request while it does. `serves` is the board's own
+    // test (on, dispatch on, a VM, no flow issues), so an Approve never queues what no lead admits.
+    playbooksOf: (projectId) => redesignRepos.playbooks.list(projectId),
+    leadActive: (projectId) => standingLead?.serves(projectId) === true,
+    // ADR-0048 §1: the start queue's request (origin `chat`, the column the ticket came from).
+    queueStart: (projectId, ticketId) => {
+      const queue = startQueueRef.current;
+      const ticket = workspaceRepos.tickets.getById(ticketId);
+      if (queue === undefined || ticket === undefined || ticket.projectId !== projectId) {
+        throw new HttpError(409, 'start_queue_unavailable', 'The start queue is not available.');
+      }
+      return queue.queueNow(ticket, {}, 'chat');
+    },
+    capacityWords: (projectId) => startQueueRef.current?.capacityWords(projectId) ?? null,
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),

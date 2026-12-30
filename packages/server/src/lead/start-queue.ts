@@ -186,6 +186,14 @@ export interface StartQueue {
     options: TicketRunOptions,
     origin: ProjectLeadStartRequestOrigin,
   ): Promise<StartQueuedDto>;
+  /** The same, synchronously, for the chat's Approve (ADR-0047 §5): the request's id. */
+  queueNow(
+    ticket: QueueTicket,
+    options: TicketRunOptions,
+    origin: ProjectLeadStartRequestOrigin,
+  ): { requestId: string };
+  /** The capacity in words from the last measured facts; null before the first measure. */
+  capacityWords(projectId: string): string | null;
   /** The owner cancels a queued request. `404` unknown, `409` when it no longer waits. */
   cancel(projectId: string, requestId: string): Promise<LeadQueueDto>;
   /**
@@ -623,6 +631,31 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     return `${key} started (run ${runId}). It holds a slot while its agents work.`;
   }
 
+  /** Makes the ticket's request (or finds the one it has waiting), then looks at the queue. */
+  function queueRequest(
+    ticket: QueueTicket,
+    options: TicketRunOptions,
+    origin: ProjectLeadStartRequestOrigin,
+  ): ProjectLeadStartRequestRecord {
+    const lead = repos.leads.ensure(ticket.projectId);
+    const request =
+      startRequests.queuedFor(lead.id, ticket.id) ??
+      startRequests.enqueue(lead.id, ticket.id, options, {
+        origin,
+        queuedFromColumn: ticket.status,
+      });
+    deps.logger.log('info', 'start request queued', {
+      projectId: ticket.projectId,
+      ticketId: ticket.id,
+      requestId: request.id,
+      origin: request.origin,
+    });
+    count('start-queued');
+    deps.onChanged?.(ticket.projectId);
+    void pass();
+    return request;
+  }
+
   return {
     async capacity(projectId) {
       return capacityDto(projectId, await measure());
@@ -640,26 +673,19 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       };
     },
 
+    queueNow(ticket, options, origin) {
+      return { requestId: queueRequest(ticket, options, origin).id };
+    },
+
+    capacityWords(projectId) {
+      return lastFacts === undefined ? null : capacityWith(projectId, lastFacts).summary;
+    },
+
     async enqueue(ticket, options, origin) {
-      const lead = repos.leads.ensure(ticket.projectId);
-      const request =
-        startRequests.queuedFor(lead.id, ticket.id) ??
-        startRequests.enqueue(lead.id, ticket.id, options, {
-          origin,
-          queuedFromColumn: ticket.status,
-        });
-      deps.logger.log('info', 'start request queued', {
-        projectId: ticket.projectId,
-        ticketId: ticket.id,
-        requestId: request.id,
-        origin: request.origin,
-      });
-      count('start-queued');
-      deps.onChanged?.(ticket.projectId);
+      const request = queueRequest(ticket, options, origin);
       const facts = await measure();
       const dto = requestDto(request);
       if (dto === undefined) throw new StartRefusal('ticket-gone', 'The ticket is gone.');
-      void pass();
       return { queued: true, request: dto, capacity: capacityDto(ticket.projectId, facts) };
     },
 

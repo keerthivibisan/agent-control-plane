@@ -2,11 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isPathInside } from '@acp/core';
-import type { AssistantVm } from '../../src/assistant/index.js';
+import type { LeadChatVm } from '../../src/lead-chat/index.js';
 import { fakeVmRuntime, type FakeVmRuntime } from '../control/vm-helpers.js';
 import { stringMatching } from '../vm/fakes.js';
 import { createRepositories } from '@acp/db';
-import { setupAssistant } from './helpers.js';
+import { setupLeadChat } from './helpers.js';
 
 /*
  * ADR-0043 (proposed), phase 2b: the project assistant chats inside the project's VM when the
@@ -14,7 +14,7 @@ import { setupAssistant } from './helpers.js';
  * synthetic data only.
  */
 
-let current: Awaited<ReturnType<typeof setupAssistant>> | undefined;
+let current: Awaited<ReturnType<typeof setupLeadChat>> | undefined;
 afterEach(() => {
   current?.assistant.close();
   current = undefined;
@@ -26,7 +26,7 @@ interface Fixture {
   drops: string[];
   /** Makes the next checkout fail. */
   failCheckout: { value: boolean };
-  vm: AssistantVm;
+  vm: LeadChatVm;
 }
 
 function fixture(dataDir: () => string): Fixture {
@@ -34,7 +34,7 @@ function fixture(dataDir: () => string): Fixture {
   const checkouts: string[] = [];
   const drops: string[] = [];
   const failCheckout = { value: false };
-  const vm: AssistantVm = {
+  const vm: LeadChatVm = {
     runtime,
     checkout(project) {
       if (failCheckout.value) return Promise.reject(new Error('git said no at /secret/path'));
@@ -55,7 +55,7 @@ function fixture(dataDir: () => string): Fixture {
 async function setup(options: { withVm?: boolean; claudeProjectVm?: boolean } = {}) {
   let dir = '';
   const f = fixture(() => dir);
-  const s = await setupAssistant({
+  const s = await setupLeadChat({
     vm: f.runtime,
     claudeProjectVm: options.claudeProjectVm ?? true,
     assistant: { vm: f.vm },
@@ -93,6 +93,23 @@ describe('the assistant in a project VM (ADR-0043)', () => {
       { projectId: s.project.id, agentRunId: agent.spec.agentRunId },
     ]);
     expect(s.assistant.vmInUse(s.project.id)).toBe(true);
+  });
+
+  it('carries the brief with the lead notes into the VM chat, and update_notes works there', async () => {
+    const s = await setup();
+    const lead = s.lead.leads.setEnabled(s.project.id, true);
+    s.lead.notes.add(lead.id, { text: 'VM fact', author: 'lead' });
+    expect((await chat(s)).status).toBe(200);
+    await s.flush();
+    const agent = s.agent();
+    expect(agent.spec.vm).toBeDefined();
+    expect(agent.spec.prompt).toContain('"VM fact"');
+    expect(agent.spec.prompt).toContain('The standing lead is on');
+    expect(agent.spec.prompt.endsWith("=== The owner's first message ===\nHello")).toBe(true);
+    const reply = await agent.callChat('update_notes', {
+      noteUpdates: [{ op: 'add', text: 'Learned in the VM' }],
+    });
+    expect(reply).toContain('2 notes now');
   });
 
   it('stops the VM agent once and drops the checkout when the chat ends', async () => {
