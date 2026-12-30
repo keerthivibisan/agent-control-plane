@@ -2,6 +2,10 @@
    Layout: full-width colour bands (light-blue field, paper, deep, alt), content up to 1240px.
    Left aligned throughout. Blue marks the agents; white marks you (the gates). */
 
+:root {
+  /* Arrows and connectors: the app's stale grey, 3:1 or more on the page in both themes. */
+  --arrow: #818b98;
+}
 .wrap {
   max-width: var(--wrap);
   margin: 0 auto;
@@ -415,11 +419,20 @@ figcaption {
   color: var(--muted);
   font-size: 16px;
 }
+/* The arrows are inline SVG: a 2px line in --arrow and a filled head from the shared marker. */
+.defs {
+  position: absolute;
+}
+.mk path {
+  fill: var(--arrow);
+}
+.flowbox {
+  position: relative;
+  min-width: 0;
+}
 .flow {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 16px 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -427,62 +440,106 @@ figcaption {
 .flow > li {
   position: relative;
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: 8px;
-  padding-right: 40px;
+  gap: 16px;
+  padding-right: 56px;
 }
 .flow > li:last-child {
   padding-right: 0;
 }
-.flow > li:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  width: 28px;
-  height: 2px;
-  margin-top: -1px;
-  background: var(--ink);
+/* Four equal columns, so the loop-back below can start and end at a node's middle. */
+.flowbox.eq .flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.flow > li:not(:last-child)::before {
-  content: '';
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  margin-top: -4px;
-  border-top: 1px solid var(--line-strong);
-  border-right: 1px solid var(--line-strong);
-  transform: rotate(45deg);
-  transform-origin: 70% 30%;
+.flowbox.eq .flow > li:last-child {
+  padding-right: 56px;
 }
+/* Nodes look like the app's workflow canvas: a surface, a 1px line, 6px corners, a small accent bar. */
 .flow .blk {
-  display: block;
-  padding: 10px 16px;
-  border-color: var(--ink);
-  font-size: 16px;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 12px 0 18px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: inset 4px 0 0 var(--blue);
+  color: var(--ink);
+  font: 600 15px/1.2 var(--display);
+}
+.flow svg,
+.loop {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--arrow);
+  stroke-width: 2;
+}
+.arr.h {
+  right: 0;
+  top: 0;
+  width: 56px;
+  height: 48px;
+}
+.arr.h.fork,
+.arr.h.join {
+  top: 50%;
+  height: 112px;
+  margin-top: -56px;
+}
+.arr.h.join {
+  top: 0;
+  margin-top: 0;
+}
+.arr.v,
+.loop.v {
+  display: none;
+}
+.arr.v {
+  left: 50%;
+  bottom: 0;
+  width: 24px;
+  height: 32px;
+  margin-left: -12px;
+}
+/* The loop-back: from the middle of Tester, under the row, up into Helper. */
+.loop.h {
+  left: calc(37.5% - 28px);
+  top: 48px;
+  width: 50%;
+  height: 44px;
+  stroke-dasharray: 6 5;
+}
+.loop .solid {
+  stroke-dasharray: none;
+}
+.loop .clip {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.loop rect {
+  x: 1px;
+  y: -30px;
+  width: calc(100% - 2px);
+  height: calc(100% + 29px);
 }
 .back {
-  grid-column: 2;
+  position: absolute;
+  left: calc(37.5% - 28px);
+  top: 60px;
+  width: 50%;
   margin: 0;
-  padding: 10px 16px 10px 36px;
-  border: 2px dashed var(--ink);
-  border-top: 0;
   color: var(--ink);
   font-size: 15px;
-  position: relative;
+  line-height: 20px;
+  text-align: center;
 }
-.back::before {
-  content: '';
-  position: absolute;
-  left: 12px;
-  top: -2px;
-  width: 8px;
-  height: 8px;
-  border-top: 1px solid var(--line-strong);
-  border-left: 1px solid var(--line-strong);
-  transform: rotate(45deg);
+.flowbox.eq {
+  padding-bottom: 56px;
 }
 
 /* Where it runs */
@@ -831,6 +888,90 @@ figcaption {
   margin: 0;
 }
 
+/* Playbook flows on a narrow screen: the same flows, stacked, with downward arrows. */
+@media (max-width: 860px) {
+  .flowbox {
+    max-width: 480px;
+  }
+  .flow,
+  .flowbox.eq .flow {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .flow > li,
+  .flowbox.eq .flow > li:last-child {
+    padding: 0 0 32px;
+  }
+  .flow > li:last-child,
+  .flowbox.eq .flow > li:last-child {
+    padding-bottom: 0;
+  }
+  .flow > li:has(> .arr.v.fork),
+  .flow > li:has(> .arr.v.join) {
+    padding-bottom: 44px;
+  }
+  .flow > li.par {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+  }
+  .flow > li.par .blk {
+    margin: 0 6px;
+  }
+  .arr.h,
+  .loop.h {
+    display: none;
+  }
+  .arr.v {
+    display: block;
+  }
+  .arr.v.fork,
+  .arr.v.join {
+    left: 0;
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    stroke-linecap: square;
+  }
+  .flowbox.eq {
+    padding: 0 36px 0 0;
+  }
+  .loop.v {
+    display: block;
+    top: 104px;
+    right: 0;
+    width: 36px;
+    height: 160px;
+    stroke-dasharray: 6 5;
+  }
+  .loop.v .clip {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .loop.v rect {
+    x: -30px;
+    y: 1px;
+    width: calc(100% + 29px);
+    height: calc(100% - 2px);
+  }
+  .back {
+    position: static;
+    width: auto;
+    margin: 20px -36px 0 0;
+    text-align: left;
+  }
+  .back::before {
+    content: '';
+    display: inline-block;
+    width: 28px;
+    margin-right: 10px;
+    border-top: 2px dashed var(--arrow);
+    vertical-align: middle;
+  }
+}
+
 @media (max-width: 1100px) {
   .hero-grid,
   .run-grid,
@@ -870,9 +1011,6 @@ figcaption {
   }
   .lane {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .back {
-    grid-column: 1;
   }
   .where {
     grid-template-columns: minmax(0, 1fr);
@@ -931,9 +1069,6 @@ figcaption {
   .prov dl {
     grid-template-columns: minmax(0, 1fr);
     gap: 32px;
-  }
-  .flow > li {
-    padding-right: 40px;
   }
   .actions .btn {
     flex: 1 1 100%;

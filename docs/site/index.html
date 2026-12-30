@@ -420,41 +420,121 @@
               type to one. The setup wizard makes a workflow for each type.
             </p>
           </div>
+          <svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+            <defs>
+              <marker
+                id="ah"
+                class="mk"
+                markerUnits="userSpaceOnUse"
+                markerWidth="10"
+                markerHeight="10"
+                viewBox="0 0 10 10"
+                refX="0"
+                refY="5"
+                orient="auto"
+              >
+                <path d="M0 0L10 5L0 10Z" />
+              </marker>
+            </defs>
+          </svg>
           <div class="lane">
             <div>
               <h3>Feature</h3>
               <p>Behaviour-driven flow</p>
             </div>
-            <ol class="flow" aria-label="Blocks of the behaviour-driven flow, in order">
-              <li><span class="blk">Behaviour analyst</span></li>
-              <li>
-                <span class="blk">Scenario tests</span>
-                <span class="blk">Developer</span>
-              </li>
-              <li><span class="blk">Tester on the merged work</span></li>
-            </ol>
+            <div class="flowbox">
+              <ol
+                class="flow"
+                aria-label="Blocks of the behaviour-driven flow, in order. Scenario tests and Developer run in parallel."
+              >
+                <li>
+                  <span class="blk">Behaviour analyst</span>
+                  <svg class="arr h fork" viewBox="0 0 56 112" aria-hidden="true" focusable="false">
+                    <path d="M0 56H20Q28 56 28 48V32Q28 24 36 24H46" marker-end="url(#ah)" />
+                    <path d="M0 56H20Q28 56 28 64V80Q28 88 36 88H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v fork" aria-hidden="true" focusable="false">
+                    <line x1="50%" y1="0" x2="50%" y2="14" />
+                    <line x1="25%" y1="14" x2="75%" y2="14" />
+                    <line x1="25%" y1="14" x2="25%" y2="34" marker-end="url(#ah)" />
+                    <line x1="75%" y1="14" x2="75%" y2="34" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li class="par">
+                  <span class="blk">Scenario tests</span>
+                  <span class="blk">Developer</span>
+                  <svg class="arr h join" viewBox="0 0 56 112" aria-hidden="true" focusable="false">
+                    <path d="M0 24H20Q28 24 28 32V48Q28 56 36 56H46" marker-end="url(#ah)" />
+                    <path d="M0 88H20Q28 88 28 80V64Q28 56 36 56H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v join" aria-hidden="true" focusable="false">
+                    <line x1="25%" y1="0" x2="25%" y2="24" />
+                    <line x1="75%" y1="0" x2="75%" y2="24" />
+                    <line x1="25%" y1="24" x2="75%" y2="24" />
+                    <line x1="50%" y1="24" x2="50%" y2="34" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li><span class="blk">Tester on the merged work</span></li>
+              </ol>
+            </div>
           </div>
           <div class="lane">
             <div>
               <h3>Bug</h3>
               <p>Bug fix flow</p>
             </div>
-            <ol class="flow" aria-label="Blocks of the bug fix flow, in order">
-              <li><span class="blk">Planner</span></li>
-              <li><span class="blk">Helper</span></li>
-              <li><span class="blk">Change reviewer</span></li>
-              <li><span class="blk">Tester</span></li>
-            </ol>
-            <p class="back">A failed test goes back to the helper.</p>
+            <div class="flowbox eq">
+              <ol class="flow" aria-label="Blocks of the bug fix flow, in order">
+                <li>
+                  <span class="blk">Planner</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li>
+                  <span class="blk">Helper</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li>
+                  <span class="blk">Change reviewer</span>
+                  <svg class="arr h" viewBox="0 0 56 48" aria-hidden="true" focusable="false">
+                    <path d="M0 24H46" marker-end="url(#ah)" />
+                  </svg>
+                  <svg class="arr v" viewBox="0 0 24 32" aria-hidden="true" focusable="false">
+                    <path d="M12 0V22" marker-end="url(#ah)" />
+                  </svg>
+                </li>
+                <li><span class="blk">Tester</span></li>
+              </ol>
+              <svg class="loop h" aria-hidden="true" focusable="false">
+                <svg class="clip"><rect rx="10" /></svg>
+                <path d="M1 22V10" marker-end="url(#ah)" class="solid" />
+              </svg>
+              <svg class="loop v" aria-hidden="true" focusable="false">
+                <svg class="clip"><rect rx="10" /></svg>
+                <path d="M22 1H10" marker-end="url(#ah)" class="solid" />
+              </svg>
+              <p class="back">A failed test goes back to the helper</p>
+            </div>
           </div>
           <div class="lane">
             <div>
               <h3>Chore</h3>
               <p>Lead only</p>
             </div>
-            <ol class="flow" aria-label="Blocks of the chore flow">
-              <li><span class="blk">Lead</span></li>
-            </ol>
+            <div class="flowbox">
+              <ol class="flow" aria-label="Blocks of the chore flow">
+                <li><span class="blk">Lead</span></li>
+              </ol>
+            </div>
           </div>
           <figure class="shot">
             <div class="frame">
