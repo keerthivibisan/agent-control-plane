@@ -5697,7 +5697,7 @@ export const LEAD_CHAT_COPY = {
 export const LEAD_COPY = {
   title: 'Project lead',
   description:
-    'One lead that works this project’s tickets, one at a time, and remembers what it learned.',
+    'One lead that works this project’s tickets, several at once within the machine’s slots, and remembers what it learned.',
   tip: 'With the lead on, new ticket runs follow one long-lived lead instead of a lead of their own. It works inside the project’s VM, keeps a few short notes between tickets that you can read, edit and delete, and asks you when it needs a decision. Runs that already started keep the lead they began with.',
   unavailable:
     'This server has no project lead. It is part of the app from version 0.6.0, and it is not in demo mode.',
@@ -5714,7 +5714,7 @@ export const LEAD_COPY = {
     switching: 'Saving…',
     /** Plain words for what changes, and what does not. */
     whatChanges:
-      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works one ticket at a time: starting another is refused until the first run is over.',
+      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works several tickets at once, within the machine’s slots. A ticket that cannot start yet waits in the queue.',
     notWorking:
       'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
     needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',
