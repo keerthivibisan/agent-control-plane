@@ -1,70 +1,58 @@
-/* Shared by the landing page (/) and the guide (/docs/): fonts, tokens, base type, header, footer, buttons.
-   Static CSS, no build step, fonts self-hosted (assets/fonts, SIL OFL).
-   Idea: the brand lime is a field you stand on, not a sticker. Light is paper and lime; dark is the
-   same palette at night, moss instead of neutral black. Square nodes from the logo are the one
-   recurring mark. */
-
-@font-face {
-  font-family: 'Archivo';
-  src: url('fonts/archivo.woff2') format('woff2');
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Source Serif 4';
-  src: url('fonts/source-serif-4.woff2') format('woff2');
-  font-weight: 200 900;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Plex Mono';
-  src: url('fonts/plex-mono-400.woff2') format('woff2');
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Plex Mono';
-  src: url('fonts/plex-mono-500.woff2') format('woff2');
-  font-weight: 500;
-  font-display: swap;
-}
+/* Shared by the landing page (/), the roadmap and the guide (/docs/): tokens, base type, header, footer, buttons.
+   Static CSS, no build step, no font files: the same system font stack as the app.
+   The colours are the app's own (packages/web/src/index.css): GitHub-like white and grey surfaces in
+   the light theme, GitHub's default dark theme, one blue accent, a dark top bar in both themes.
+   Square nodes from the logo are the one recurring mark. */
 
 :root {
   color-scheme: light dark;
-  --lime: #d8ff64;
-  --bg: light-dark(#eff2e4, #151b0e);
-  --alt: light-dark(#e1e8cd, #1d2614);
-  --surface: light-dark(#f8faf0, #1b2412);
-  --field: light-dark(#d8ff64, #212d12);
-  --deep: light-dark(#182010, #0d1207);
-  --ink: light-dark(#141a0b, #eef3dc);
-  --muted: light-dark(#4d5934, #b4c09a);
-  --line: light-dark(#c3cca6, #313e20);
-  --link: light-dark(#34450a, #d8ff64);
-  --link-hover: light-dark(#141a0b, #f0ffc0);
-  --focus: light-dark(#141a0b, #d8ff64);
-  --btn-bg: light-dark(#182010, #d8ff64);
-  --btn-ink: light-dark(#d8ff64, #141a0b);
-  --btn-hover: light-dark(#2d3a1a, #ecffa8);
-  --ok-ink: light-dark(#1d5a2d, #8fe3a0);
-  --warn-ink: light-dark(#7a2e1d, #ffaa98);
-  --ok-bg: light-dark(#e3f3e6, #16301d);
-  --warn-bg: light-dark(#fbe7e2, #3a1c17);
-  --info-ink: light-dark(#1d4478, #a9c9f5);
-  --info-bg: light-dark(#e4edfa, #17263d);
-  --note-ink: light-dark(#6b4a00, #f0cd7a);
-  --note-bg: light-dark(#faf0d4, #35290f);
-  --shadow: 0 1px 2px rgb(20 26 11 / 10%), 0 12px 32px rgb(20 26 11 / 12%);
+  /* The app's palette. Light first, dark second. */
+  --bg: light-dark(#ffffff, #0d1117);
+  --alt: light-dark(#f6f8fa, #151b23);
+  --surface: light-dark(#ffffff, #0d1117);
+  --field: light-dark(#ddf4ff, #121d2f);
+  --deep: light-dark(#1f2328, #010409);
+  --ink: light-dark(#1f2328, #f0f6fc);
+  --muted: light-dark(#59636e, #9198a1);
+  --line: light-dark(#d1d9e0, #3d444d);
+  --line-strong: light-dark(#afb8c1, #59636e);
+  --link: light-dark(#0969da, #4493f8);
+  --link-hover: light-dark(#0550ae, #79c0ff);
+  --focus: light-dark(#0969da, #4493f8);
+  /* The accent as a solid fill (markers, buttons) and the brighter blue for text on dark bands. */
+  --blue: light-dark(#0969da, #1f6feb);
+  --blue-lit: #4493f8;
+  --btn-bg: light-dark(#0969da, #1f6feb);
+  --btn-ink: #ffffff;
+  --btn-edge: light-dark(#0969da, #4493f8);
+  --btn-hover: light-dark(#0550ae, #1a5fd0);
+  /* The top bar, dark in both themes like the app's. */
+  --header: light-dark(#1f2328, #010409);
+  --header-ink: light-dark(#ffffff, #f0f6fc);
+  --header-dim: light-dark(#d1d9e0, #9198a1);
+  --header-line: #3d444d;
+  --header-hover: light-dark(#32383f, #212830);
+  --ok-ink: light-dark(#1a7f37, #3fb950);
+  --ok-bg: light-dark(#dafbe1, #12261e);
+  --warn-ink: light-dark(#d1242f, #fa5b53);
+  --warn-bg: light-dark(#ffebe9, #301b1f);
+  --info-ink: light-dark(#0969da, #4493f8);
+  --info-bg: light-dark(#ddf4ff, #121d2f);
+  --note-ink: light-dark(#9a6700, #d29922);
+  --note-bg: light-dark(#fff8c5, #272215);
+  --shadow: 0 1px 3px rgb(31 35 40 / 12%), 0 8px 24px rgb(31 35 40 / 16%);
   /* Names the guide's own stylesheet still uses. */
   --sunken: var(--alt);
-  --accent: var(--lime);
-  --on-accent: #141a0b;
+  --accent: var(--blue);
+  --on-accent: #ffffff;
   --header-h: 68px;
   --wrap: 1240px;
-  --display: 'Archivo', 'Helvetica Neue', Arial, sans-serif;
-  --body: 'Source Serif 4', Charter, 'Iowan Old Style', Georgia, serif;
-  --mono: 'Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+  /* The app's font stacks (packages/web/src/index.css). */
+  --display:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif,
+    'Apple Color Emoji', 'Segoe UI Emoji';
+  --body: var(--display);
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 :root[data-theme='light'] {
   color-scheme: light;
@@ -170,7 +158,7 @@ code {
   gap: 8px;
   min-height: 48px;
   padding: 10px 22px;
-  border: 2px solid var(--btn-bg);
+  border: 2px solid var(--btn-edge);
   border-radius: 2px;
   background: var(--btn-bg);
   color: var(--btn-ink);
@@ -180,7 +168,7 @@ code {
 }
 .btn:hover {
   background: var(--btn-hover);
-  border-color: var(--btn-hover);
+  border-color: var(--btn-edge);
   color: var(--btn-ink);
 }
 .btn.secondary {
@@ -198,8 +186,20 @@ code {
   position: sticky;
   top: 0;
   z-index: 60;
-  background: var(--bg);
-  border-bottom: 2px solid var(--ink);
+  /* The bar is dark in both themes, so it re-points the tokens its children read. */
+  --ink: var(--header-ink);
+  --muted: var(--header-dim);
+  --line: var(--header-line);
+  --alt: var(--header-hover);
+  --surface: var(--header);
+  --focus: #4493f8;
+  --blue: #4493f8;
+  --btn-bg: #1f6feb;
+  --btn-edge: #4493f8;
+  --btn-hover: #1a5fd0;
+  background: var(--header);
+  color: var(--header-ink);
+  border-bottom: 1px solid var(--header-line);
 }
 .site-header .bar {
   display: flex;
@@ -255,7 +255,7 @@ code {
   color: var(--ink);
 }
 .site-nav [aria-current='page'] {
-  box-shadow: inset 0 -4px var(--lime);
+  box-shadow: inset 0 -4px var(--blue);
 }
 .site-nav a.btn {
   min-height: 44px;
@@ -278,8 +278,8 @@ code {
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 2px solid var(--ink);
-  border-radius: 2px;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
   background: none;
   color: var(--ink);
 }
@@ -313,9 +313,9 @@ code {
   padding: 6px;
   list-style: none;
   background: var(--surface);
-  border: 2px solid var(--ink);
-  border-radius: 2px;
-  box-shadow: 6px 6px 0 var(--lime);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(1 4 9 / 40%);
 }
 .submenu a {
   display: flex;
@@ -360,8 +360,8 @@ code {
     max-height: calc(100dvh - var(--header-h));
     overflow-y: auto;
     padding: 8px 16px 20px;
-    background: var(--bg);
-    border-bottom: 2px solid var(--ink);
+    background: var(--header);
+    border-bottom: 1px solid var(--header-line);
   }
   .site-nav > ul {
     flex-direction: column;
@@ -386,10 +386,10 @@ code {
   .site-nav a.btn {
     justify-content: center;
     margin: 16px 0 0;
-    border: 2px solid var(--btn-bg);
+    border: 2px solid var(--btn-edge);
   }
   .site-nav [aria-current='page'] {
-    box-shadow: inset 4px 0 var(--lime);
+    box-shadow: inset 4px 0 var(--blue);
   }
   .submenu {
     position: static;
@@ -406,8 +406,8 @@ code {
 
 /* Footer: the last band carries the deep colour to the bottom edge. */
 .site-footer {
-  background: var(--deep);
-  color: #b4c09a;
+  background: var(--header);
+  color: var(--header-dim);
   font-size: 15px;
 }
 .site-footer .inner {
@@ -439,10 +439,10 @@ code {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  color: #eef3dc;
+  color: var(--header-ink);
 }
 .site-footer a:hover {
-  color: var(--lime);
+  color: var(--blue-lit);
 }
 @media (max-width: 720px) {
   .site-footer .inner {

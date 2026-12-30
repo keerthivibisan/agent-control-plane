@@ -7,7 +7,7 @@ The published site has two parts:
 | `/`      | [`docs/site/`](../site/)                           | the landing page, the roadmap and the shared assets |
 | `/docs/` | [`docs/knowledge-transfer/site/`](site/index.html) | this knowledge-transfer guide                       |
 
-Both are plain HTML, CSS and a little JavaScript. There is no build step, no CDN, no third-party font request, no
+Both are plain HTML, CSS and a little JavaScript. There is no build step, no CDN, no font files, no
 tracker and no ACP server. All URLs are relative, so the site works under a project-site prefix
 (`https://<owner>.github.io/<repository>/`). Old guide links such as `/#engine` still work: the
 landing page forwards a known chapter id in the hash to `/docs/#<id>`
@@ -41,9 +41,13 @@ diagram sources, and update the matching text in `site/index.html`.
   `docs/knowledge-transfer/site/index.html` (links there start with `../`). Change both.
 - **Screenshots:** copies of files in `docs/images/` (light and dark). Say on the page when they
   are older than the release.
-- **Fonts:** Archivo, Source Serif 4 and IBM Plex Mono, self-hosted as woff2 in
-  `docs/site/assets/fonts/` (SIL Open Font License; the licence texts are in `OFL.txt` there).
-- **Brand:** the blue logo and favicon in `docs/site/assets/` (`acp-logo.svg`, `acp-logo-on-dark.svg`, `favicon.svg`) are the guide's `acp-logo-blue.svg` and `favicon-blue.svg`, with a dark-text variant for light pages. Name stays Agent Control Plane.
+- **Fonts:** none. The pages use the same system font stack as the app (`packages/web/src/index.css`),
+  so there is no font file and no font request.
+- **Colours:** the app's own palette from `packages/web/src/index.css`, light and dark. The tokens are
+  at the top of `docs/site/assets/site.css`; change them there.
+- **Brand:** the blue logo and favicon in `docs/site/assets/` (`acp-logo-on-dark.svg`, `favicon.svg`) are
+  written by `prepare-site.mjs` from `docs/brand/` with the app's blue centre (#1F6FEB). The header is
+  dark in both themes, so one logo serves both. Name stays Agent Control Plane.
 
 ## GitHub Pages
 
