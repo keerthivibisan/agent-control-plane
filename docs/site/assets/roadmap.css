@@ -1,0 +1,147 @@
+/* The roadmap page (/roadmap/). Tokens, header, footer and bands come from site.css and
+   landing.css. A vertical timeline, newest release first: version and date on the left, a spine
+   of square nodes, the headline and points on the right. */
+
+.rm h1 {
+  max-width: 18ch;
+  font-size: clamp(40px, 5.2vw, 72px);
+  font-weight: 700;
+  font-stretch: 108%;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.rm .lede {
+  color: var(--ink);
+}
+.tl {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tl > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 0 72px;
+  padding-bottom: 64px;
+}
+.tl > li::before {
+  content: '';
+  position: absolute;
+  left: 215px;
+  top: 12px;
+  bottom: -12px;
+  width: 2px;
+  background: var(--ink);
+}
+.tl > li:last-child {
+  padding-bottom: 0;
+}
+.tl > li:last-child::before {
+  bottom: auto;
+  height: 12px;
+}
+.tl > li::after {
+  content: '';
+  position: absolute;
+  left: 204px;
+  top: 6px;
+  width: 24px;
+  height: 24px;
+  background: var(--blue);
+  border: 1px solid var(--line-strong);
+}
+.tl > li.now::after {
+  background: var(--ink);
+  box-shadow: inset 0 0 0 5px var(--blue);
+}
+.tl .meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.tl .ver {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font: 700 34px/1 var(--display);
+  font-stretch: 108%;
+  letter-spacing: -0.02em;
+}
+.tl time {
+  color: var(--muted);
+  font-size: 16px;
+}
+.chip {
+  margin-top: 8px;
+  padding: 4px 10px;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+  font: 700 14px/1.3 var(--display);
+}
+.tl .body {
+  min-width: 0;
+}
+.tl h3 {
+  max-width: 30ch;
+  font-size: clamp(24px, 2.6vw, 32px);
+  font-weight: 700;
+  font-stretch: 104%;
+}
+.pts {
+  display: grid;
+  gap: 10px;
+  max-width: 68ch;
+  margin: 20px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.pts li {
+  position: relative;
+  padding-left: 28px;
+}
+.pts li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.55em;
+  width: 10px;
+  height: 10px;
+  background: var(--ink);
+}
+.tl .ext {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font: 600 16px/1.2 var(--display);
+}
+.rm .actions {
+  margin-top: 32px;
+}
+
+@media (max-width: 860px) {
+  .tl > li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 0 0 48px 44px;
+  }
+  .tl > li::before {
+    left: 11px;
+  }
+  .tl > li::after {
+    left: 0;
+  }
+  .tl .meta {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+  }
+  .chip {
+    margin: 0;
+  }
+}

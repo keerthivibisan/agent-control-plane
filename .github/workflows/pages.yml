@@ -1,0 +1,40 @@
+# Publishes the project site: the landing page at the root and the guide under /docs/.
+# Source: docs/site (landing) and docs/knowledge-transfer/site (guide). docs/site/assemble.sh
+# builds the folder, so a local preview is the same as the deployed site (see
+# docs/knowledge-transfer/PUBLISHING.md).
+#
+# Cost rule (owner decision 2026-12-28, as in ci.yml): free GitHub-hosted `ubuntu-latest` runners
+# and free official actions only. No build step, no paid service.
+name: Publish the site
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/site/**'
+      - 'docs/knowledge-transfer/site/**'
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: docs/site/assemble.sh "$RUNNER_TEMP/site"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+      - uses: actions/deploy-pages@v4
+        id: deployment

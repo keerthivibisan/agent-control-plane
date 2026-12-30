@@ -71,12 +71,12 @@ function showPage(focus = false) {
   document.querySelectorAll('.page').forEach((section) => {
     section.hidden = section.id !== key;
   });
-  document.querySelectorAll('nav a').forEach((link) => {
+  document.querySelectorAll('.chapters a').forEach((link) => {
     if (link.hash === `#${key}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
   document.getElementById('current').textContent = pageLabels[key];
-  document.title = `${pageLabels[key]} — ACP Knowledge Transfer`;
+  document.title = `${pageLabels[key]} — Guide — Agent Control Plane`;
   closeMenu();
   if (focus) document.getElementById('main').focus({ preventScroll: true });
   window.scrollTo({ top: 0, behavior: 'instant' });

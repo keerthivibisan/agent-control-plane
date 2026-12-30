@@ -1,0 +1,471 @@
+/* Shared by the landing page (/), the roadmap and the guide (/docs/): tokens, base type, header, footer, buttons.
+   Static CSS, no build step, no font files: the same system font stack as the app.
+   The colours are the app's own (packages/web/src/index.css): GitHub-like white and grey surfaces in
+   the light theme, GitHub's default dark theme, one blue accent, a dark top bar in both themes.
+   Square nodes from the logo are the one recurring mark. */
+
+:root {
+  color-scheme: light dark;
+  /* The app's palette. Light first, dark second. */
+  --bg: light-dark(#ffffff, #0d1117);
+  --alt: light-dark(#f6f8fa, #151b23);
+  --surface: light-dark(#ffffff, #0d1117);
+  --field: light-dark(#ddf4ff, #121d2f);
+  --deep: light-dark(#1f2328, #010409);
+  --ink: light-dark(#1f2328, #f0f6fc);
+  --muted: light-dark(#59636e, #9198a1);
+  --line: light-dark(#d1d9e0, #3d444d);
+  --line-strong: light-dark(#afb8c1, #59636e);
+  --link: light-dark(#0969da, #4493f8);
+  --link-hover: light-dark(#0550ae, #79c0ff);
+  --focus: light-dark(#0969da, #4493f8);
+  /* The accent as a solid fill (markers, buttons) and the brighter blue for text on dark bands. */
+  --blue: light-dark(#0969da, #1f6feb);
+  --blue-lit: #4493f8;
+  --btn-bg: light-dark(#0969da, #1f6feb);
+  --btn-ink: #ffffff;
+  --btn-edge: light-dark(#0969da, #4493f8);
+  --btn-hover: light-dark(#0550ae, #1a5fd0);
+  /* The top bar, dark in both themes like the app's. */
+  --header: light-dark(#1f2328, #010409);
+  --header-ink: light-dark(#ffffff, #f0f6fc);
+  --header-dim: light-dark(#d1d9e0, #9198a1);
+  --header-line: #3d444d;
+  --header-hover: light-dark(#32383f, #212830);
+  --ok-ink: light-dark(#1a7f37, #3fb950);
+  --ok-bg: light-dark(#dafbe1, #12261e);
+  --warn-ink: light-dark(#d1242f, #fa5b53);
+  --warn-bg: light-dark(#ffebe9, #301b1f);
+  --info-ink: light-dark(#0969da, #4493f8);
+  --info-bg: light-dark(#ddf4ff, #121d2f);
+  --note-ink: light-dark(#9a6700, #d29922);
+  --note-bg: light-dark(#fff8c5, #272215);
+  --shadow: 0 1px 3px rgb(31 35 40 / 12%), 0 8px 24px rgb(31 35 40 / 16%);
+  /* Names the guide's own stylesheet still uses. */
+  --sunken: var(--alt);
+  --accent: var(--blue);
+  --on-accent: #ffffff;
+  --header-h: 68px;
+  --wrap: 1240px;
+  /* The app's font stacks (packages/web/src/index.css). */
+  --display:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif,
+    'Apple Color Emoji', 'Segoe UI Emoji';
+  --body: var(--display);
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* A logo or picture that exists in a light and a dark version. */
+.on-dark {
+  display: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .on-dark {
+    display: block;
+  }
+  :root:not([data-theme='light']) .on-light {
+    display: none;
+  }
+}
+:root[data-theme='dark'] .on-dark {
+  display: block;
+}
+:root[data-theme='dark'] .on-light {
+  display: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--header-h) + 16px);
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--bg);
+  font: 18px/1.6 var(--body);
+  overflow-wrap: break-word;
+}
+img,
+svg {
+  max-width: 100%;
+}
+a {
+  color: var(--link);
+  text-underline-offset: 3px;
+}
+a:hover {
+  color: var(--link-hover);
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+[hidden] {
+  display: none !important;
+}
+code {
+  font: 0.82em/1.5 var(--mono);
+  background: var(--alt);
+  padding: 1px 6px;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+
+.skip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 10px 16px;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+  font-family: var(--display);
+}
+/* Visually hidden until it has keyboard focus. */
+.skip:not(:focus) {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip:focus {
+  position: fixed;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 22px;
+  border: 2px solid var(--btn-edge);
+  border-radius: 2px;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+  font: 600 16px/1.2 var(--display);
+  font-stretch: 108%;
+  text-decoration: none;
+}
+.btn:hover {
+  background: var(--btn-hover);
+  border-color: var(--btn-edge);
+  color: var(--btn-ink);
+}
+.btn.secondary {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.btn.secondary:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+/* Header */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  /* The bar is dark in both themes, so it re-points the tokens its children read. */
+  --ink: var(--header-ink);
+  --muted: var(--header-dim);
+  --line: var(--header-line);
+  --alt: var(--header-hover);
+  --surface: var(--header);
+  --focus: #4493f8;
+  --blue: #4493f8;
+  --btn-bg: #1f6feb;
+  --btn-edge: #4493f8;
+  --btn-hover: #1a5fd0;
+  background: var(--header);
+  color: var(--header-ink);
+  border-bottom: 1px solid var(--header-line);
+}
+.site-header .bar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  max-width: var(--wrap);
+  height: var(--header-h);
+  margin: 0 auto;
+  padding: 0 32px;
+}
+.site-header .logo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+}
+.site-header .logo img {
+  height: 26px;
+  width: auto;
+}
+.site-nav {
+  flex: 1;
+}
+.site-nav > ul {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.site-nav .spacer {
+  flex: 1;
+}
+.site-nav a,
+.site-nav .menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--ink);
+  font: 500 15px/1.2 var(--display);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.site-nav a:hover,
+.site-nav .menu-btn:hover {
+  background: var(--alt);
+  color: var(--ink);
+}
+.site-nav [aria-current='page'] {
+  box-shadow: inset 0 -4px var(--blue);
+}
+.site-nav a.btn {
+  min-height: 44px;
+  padding: 6px 16px;
+  margin-left: 8px;
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+  font-weight: 600;
+}
+.site-nav a.btn:hover {
+  background: var(--btn-hover);
+  color: var(--btn-ink);
+}
+/* The theme switch. Without script it does nothing, so it stays hidden until site.js adds "js". */
+.theme-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+}
+.js .theme-btn {
+  display: inline-flex;
+}
+.theme-btn:hover {
+  background: var(--alt);
+}
+.theme-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.menu-btn .chev {
+  width: 10px;
+  height: 10px;
+  transition: transform 0.15s;
+}
+.menu-btn[aria-expanded='true'] .chev {
+  transform: rotate(180deg);
+}
+.has-menu {
+  position: relative;
+}
+.submenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 260px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(1 4 9 / 40%);
+}
+.submenu a {
+  display: flex;
+  width: 100%;
+  padding: 8px 12px;
+}
+.submenu small {
+  display: block;
+  color: var(--muted);
+  font: 400 13px/1.4 var(--body);
+}
+.ext::after {
+  content: '\2197';
+  font-size: 0.8em;
+  color: var(--muted);
+}
+.nav-toggle {
+  display: none;
+  margin-left: auto;
+  min-height: 44px;
+  padding: 6px 16px;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  background: var(--surface);
+  font: 600 15px/1.2 var(--display);
+}
+
+@media (max-width: 1100px) {
+  .site-header .bar {
+    padding: 0 16px;
+    gap: 12px;
+  }
+  .nav-toggle {
+    display: inline-flex;
+    align-items: center;
+  }
+  .site-nav {
+    position: absolute;
+    top: var(--header-h);
+    left: 0;
+    right: 0;
+    max-height: calc(100dvh - var(--header-h));
+    overflow-y: auto;
+    padding: 8px 16px 20px;
+    background: var(--header);
+    border-bottom: 1px solid var(--header-line);
+  }
+  .site-nav > ul {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .site-nav .spacer {
+    display: none;
+  }
+  .site-nav a,
+  .site-nav .menu-btn {
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 8px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    justify-content: space-between;
+  }
+  .theme-btn {
+    margin: 16px 0 0;
+  }
+  .site-nav a.btn {
+    justify-content: center;
+    margin: 16px 0 0;
+    border: 2px solid var(--btn-edge);
+  }
+  .site-nav [aria-current='page'] {
+    box-shadow: inset 4px 0 var(--blue);
+  }
+  .submenu {
+    position: static;
+    min-width: 0;
+    padding: 0 0 0 16px;
+    border: 0;
+    box-shadow: none;
+    background: none;
+  }
+  .js .site-nav:not(.open) {
+    display: none;
+  }
+}
+
+/* Footer: the last band carries the deep colour to the bottom edge. */
+.site-footer {
+  background: var(--header);
+  color: var(--header-dim);
+  font-size: 15px;
+}
+.site-footer .inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 32px 64px;
+  max-width: var(--wrap);
+  margin: 0 auto;
+  padding: 56px 32px;
+}
+.site-footer img {
+  display: block;
+  height: 26px;
+  width: auto;
+  margin-bottom: 20px;
+}
+.site-footer p {
+  margin: 0 0 6px;
+}
+.site-footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--header-ink);
+}
+.site-footer a:hover {
+  color: var(--blue-lit);
+}
+@media (max-width: 720px) {
+  .site-footer .inner {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 40px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media print {
+  .site-header,
+  .skip {
+    display: none !important;
+  }
+}
