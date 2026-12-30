@@ -412,13 +412,14 @@ same files from `packages/web/public/brand/`):
 | -------------------------------- | -------------------------------------------------------------- |
 | `control-plane-logo.svg`         | primary: the mark and the AGENT CONTROL PLANE wordmark, light  |
 | `control-plane-logo-on-dark.svg` | the same on dark backgrounds                                   |
-| `control-plane-mark.svg`         | the symbol alone (navigation, avatar), lime centre, light      |
+| `control-plane-mark.svg`         | the symbol alone (navigation, avatar), blue centre, light      |
 | `control-plane-mark-on-dark.svg` | the symbol on dark backgrounds                                 |
 | `control-plane-*-mono-dark.svg`  | one colour, graphite, for light backgrounds                    |
 | `control-plane-*-mono-light.svg` | one colour, ivory, for dark backgrounds                        |
 | `favicon.svg`                    | the browser tab: a 16-pixel grid, follows the light/dark theme |
 
-Identity colours: graphite `#171717`, warm ivory `#F4F0E8` and signal lime `#D8FF64`. The app uses
+Identity colours: graphite `#171717`, warm ivory `#F4F0E8` and the mark's blue `#1F6FEB`; signal
+lime `#D8FF64` stays the interface accent. The app uses
 the system font stack; no fonts are bundled. Keep the mark square and undistorted, and don't
 recolour it beyond these variants.
 
