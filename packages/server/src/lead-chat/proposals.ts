@@ -10,7 +10,7 @@ import {
   AgentDefinitionWriteRequestSchema,
   SkillWriteRequestSchema,
   type AgentDefinitionWriteRequest,
-  type AssistantProposalKind,
+  type LeadChatProposalKind,
   type SkillWriteRequest,
 } from '@acp/core/api';
 import { ZodError } from 'zod';
@@ -39,7 +39,7 @@ export class ProposalRefusedError extends Error {
 }
 
 export interface CheckedProposal {
-  kind: AssistantProposalKind;
+  kind: LeadChatProposalKind;
   slug: string;
   /** Repo-relative, exactly `.claude/skills/<slug>/SKILL.md` or `.claude/agents/<slug>.md`. */
   path: string;
@@ -55,7 +55,7 @@ export interface ProposalWriters {
   agents: Pick<AgentsService, 'list' | 'create' | 'update'>;
 }
 
-export function proposalPath(kind: AssistantProposalKind, slug: string): string {
+export function proposalPath(kind: LeadChatProposalKind, slug: string): string {
   return kind === 'skill' ? `${SKILLS_DIR}/${slug}/${SKILL_FILE}` : `${AGENTS_DIR}/${slug}.md`;
 }
 
@@ -80,7 +80,7 @@ function refuse(message: string): never {
 
 /** The write request a file's text stands for, by the page's parser and schemas. */
 function requestOf(
-  kind: AssistantProposalKind,
+  kind: LeadChatProposalKind,
   slug: string,
   content: string,
 ): SkillWriteRequest | AgentDefinitionWriteRequest {
@@ -126,7 +126,7 @@ function requestOf(
 
 async function existingNames(
   writers: ProposalWriters,
-  kind: AssistantProposalKind,
+  kind: LeadChatProposalKind,
   project: ProjectRef,
 ): Promise<string[]> {
   // The listing walks `.claude/<kind>` with the writer's own checks: a symlinked folder throws.
@@ -143,7 +143,7 @@ async function existingNames(
 export async function checkProposal(
   writers: ProposalWriters,
   project: ProjectRef,
-  input: { kind: AssistantProposalKind; slug: string; content: string; replace: boolean },
+  input: { kind: LeadChatProposalKind; slug: string; content: string; replace: boolean },
 ): Promise<CheckedProposal> {
   const { kind, slug, content } = input;
   const request = requestOf(kind, slug, content);

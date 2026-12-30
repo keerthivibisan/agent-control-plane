@@ -2,11 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isPathInside } from '@acp/core';
-import type { AssistantVm } from '../../src/assistant/index.js';
+import type { LeadChatVm } from '../../src/lead-chat/index.js';
 import { fakeVmRuntime, type FakeVmRuntime } from '../control/vm-helpers.js';
 import { stringMatching } from '../vm/fakes.js';
 import { createRepositories } from '@acp/db';
-import { setupAssistant } from './helpers.js';
+import { setupLeadChat } from './helpers.js';
 
 /*
  * ADR-0043 (proposed), phase 2b: the project assistant chats inside the project's VM when the
@@ -14,7 +14,7 @@ import { setupAssistant } from './helpers.js';
  * synthetic data only.
  */
 
-let current: Awaited<ReturnType<typeof setupAssistant>> | undefined;
+let current: Awaited<ReturnType<typeof setupLeadChat>> | undefined;
 afterEach(() => {
   current?.assistant.close();
   current = undefined;
@@ -26,7 +26,7 @@ interface Fixture {
   drops: string[];
   /** Makes the next checkout fail. */
   failCheckout: { value: boolean };
-  vm: AssistantVm;
+  vm: LeadChatVm;
 }
 
 function fixture(dataDir: () => string): Fixture {
@@ -34,7 +34,7 @@ function fixture(dataDir: () => string): Fixture {
   const checkouts: string[] = [];
   const drops: string[] = [];
   const failCheckout = { value: false };
-  const vm: AssistantVm = {
+  const vm: LeadChatVm = {
     runtime,
     checkout(project) {
       if (failCheckout.value) return Promise.reject(new Error('git said no at /secret/path'));
@@ -55,7 +55,7 @@ function fixture(dataDir: () => string): Fixture {
 async function setup(options: { withVm?: boolean; claudeProjectVm?: boolean } = {}) {
   let dir = '';
   const f = fixture(() => dir);
-  const s = await setupAssistant({
+  const s = await setupLeadChat({
     vm: f.runtime,
     claudeProjectVm: options.claudeProjectVm ?? true,
     assistant: { vm: f.vm },

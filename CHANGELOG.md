@@ -19,6 +19,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The project assistant is now the project lead's chat (0.7.0, ADR-0047 §1 to §3, proposed).**
+  The server module `assistant` became `lead-chat`; the chat routes are
+  `/api/projects/:id/lead/chat/*` and the old `/assistant/*` paths stay as aliases. The chat is
+  titled "Project lead", starts with a brief that carries the lead's stored notes, and has an
+  `update_notes` tool (the same caps as `yield_lead`: 10 changes per call, 40 notes, 8 KiB). A chat
+  is still not a lead turn: it makes no `project_lead_turns` row and holds a normal session slot.
+  The board and workflow tools of the chat are answered by later 0.7.0 phases; until then they say
+  they are not available yet.
+
 - **The Pages workflow** is now `.github/workflows/pages.yml` ("Publish the site"). It builds the
   landing page and the guide into one artifact, runs on **Run workflow** and on a push to `main`
   that changes `docs/site/**` or `docs/knowledge-transfer/site/**`. The inactive example

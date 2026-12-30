@@ -31,7 +31,7 @@ import { createWorkflowService } from './workflow/service.js';
 import { createTokensService } from './tokens/service.js';
 import { createCodeMapService } from './codemap/service.js';
 import { createAgentsService, createSkillsService } from './skills/index.js';
-import { createAssistantService, type AssistantService } from './assistant/index.js';
+import { createLeadChatService, type LeadChatService } from './lead-chat/index.js';
 import { createProjectRemovalService } from './projects/removal.js';
 import { fullAutoDenyRead } from './control/full-auto.js';
 import type { ServerConfig } from './config.js';
@@ -248,7 +248,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const notifier = createNotifier();
   // Set below; the pipeline and scheduler only call it once polling starts.
   const controlRef: { current?: ControlService } = {};
-  const assistantRef: { current?: AssistantService } = {};
+  const assistantRef: { current?: LeadChatService } = {};
   const extraRoots = () => controlRef.current?.extraRoots() ?? [];
   const pipeline = createPipeline({
     db,
@@ -669,9 +669,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     workflowOf: (projectId) => workflow.effective(projectId),
   });
 
-  // ADR-0035: the project assistant, a read-only chat session per project, in memory only.
-  const assistant = createAssistantService({
+  // ADR-0047 (ADR-0035 folded in): the project lead's chat, a read-only session per project, in
+  // memory only; its notes go through the lead's repositories.
+  const assistant = createLeadChatService({
     sessions,
+    lead: projectLeadRepos,
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),

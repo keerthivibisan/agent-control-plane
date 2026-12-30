@@ -1,66 +1,70 @@
 import express, { Router } from 'express';
 import {
-  AssistantProposalDtoSchema,
-  AssistantSessionDtoSchema,
-  type AssistantStreamEvent,
+  LeadChatProposalDtoSchema,
+  LeadChatSessionDtoSchema,
+  type LeadChatStreamEvent,
 } from '@acp/core/api';
-import type { AssistantService } from '../assistant/index.js';
+import type { LeadChatService } from '../lead-chat/index.js';
 import { requireCsrf } from '../control/csrf.js';
 import { out, param } from './respond.js';
 import { HEARTBEAT_MS } from './stream.js';
 
 /**
- * The project assistant's routes (ADR-0035), under `/api/projects/:projectId/assistant`. Thin:
+ * The project lead chat's routes (ADR-0047 §1), under `/api/projects/:projectId/lead/chat`; the
+ * assistant's own paths, `/api/projects/:projectId/assistant`, stay as aliases of the same
+ * handlers (ADR-0035 clients keep working). Thin:
  * parse, call the service, send the DTO. Every POST needs the `X-ACP-CSRF` token. The stream is
  * server-sent events with unnamed `data:` frames (as `/api/events/stream`: the web client listens
  * on `onmessage`), each with an `id:` so a reconnect sends `Last-Event-ID`.
  */
 
-export interface AssistantRouterDeps {
-  assistant: AssistantService;
+export interface LeadChatRouterDeps {
+  assistant: LeadChatService;
   csrfToken: string;
   heartbeatMs?: number;
 }
 
-function frame(event: AssistantStreamEvent, id: number): string {
+function frame(event: LeadChatStreamEvent, id: number): string {
   return `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-export function createAssistantRouter(deps: AssistantRouterDeps): Router {
+export function createLeadChatRouter(deps: LeadChatRouterDeps): Router {
   const router = Router();
   const csrf = requireCsrf(deps.csrfToken);
   // A message is at most 8000 characters; JSON escaping can grow it.
   const json = express.json({ limit: '64kb' });
-  const base = '/projects/:projectId/assistant';
+  // The chat's paths first, then the assistant's aliases: one handler answers both.
+  const base = ['/projects/:projectId/lead/chat', '/projects/:projectId/assistant'];
+  const paths = (suffix: string) => base.map((b) => `${b}${suffix}`);
   const pid = (req: express.Request) => param(req.params['projectId']);
 
-  router.post(`${base}/session`, csrf, json, async (req, res) => {
+  router.post(paths('/session'), csrf, json, async (req, res) => {
     const dto = await deps.assistant.start(pid(req), req.body);
-    res.status(201).json(out(AssistantSessionDtoSchema, dto));
+    res.status(201).json(out(LeadChatSessionDtoSchema, dto));
   });
-  router.get(`${base}/session`, (req, res) => {
-    res.json(out(AssistantSessionDtoSchema, deps.assistant.current(pid(req))));
+  router.get(paths('/session'), (req, res) => {
+    res.json(out(LeadChatSessionDtoSchema, deps.assistant.current(pid(req))));
   });
-  router.post(`${base}/session/messages`, csrf, json, async (req, res) => {
-    res.json(out(AssistantSessionDtoSchema, await deps.assistant.send(pid(req), req.body)));
+  router.post(paths('/session/messages'), csrf, json, async (req, res) => {
+    res.json(out(LeadChatSessionDtoSchema, await deps.assistant.send(pid(req), req.body)));
   });
-  router.post(`${base}/session/mode`, csrf, json, (req, res) => {
-    res.json(out(AssistantSessionDtoSchema, deps.assistant.setMode(pid(req), req.body)));
+  router.post(paths('/session/mode'), csrf, json, (req, res) => {
+    res.json(out(LeadChatSessionDtoSchema, deps.assistant.setMode(pid(req), req.body)));
   });
-  router.post(`${base}/session/end`, csrf, (req, res) => {
+  router.post(paths('/session/end'), csrf, (req, res) => {
     deps.assistant.end(pid(req));
     res.status(204).end();
   });
-  router.post(`${base}/proposals/:id/apply`, csrf, async (req, res) => {
+  router.post(paths('/proposals/:id/apply'), csrf, async (req, res) => {
     const dto = await deps.assistant.apply(pid(req), param(req.params['id']));
-    res.json(out(AssistantProposalDtoSchema, dto));
+    res.json(out(LeadChatProposalDtoSchema, dto));
   });
-  router.post(`${base}/proposals/:id/discard`, csrf, (req, res) => {
+  router.post(paths('/proposals/:id/discard'), csrf, (req, res) => {
     const dto = deps.assistant.discard(pid(req), param(req.params['id']));
-    res.json(out(AssistantProposalDtoSchema, dto));
+    res.json(out(LeadChatProposalDtoSchema, dto));
   });
 
-  router.get(`${base}/stream`, (req, res) => {
+  router.get(paths('/stream'), (req, res) => {
     const projectId = pid(req);
     res.status(200).set({
       'Content-Type': 'text/event-stream',
