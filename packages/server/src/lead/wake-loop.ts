@@ -265,9 +265,22 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     }
   }
 
+  /**
+   * ADR-0048 §3: the run the next turn serves. Runs are taken in turn: the run whose oldest queued
+   * event is oldest, but not the run of the previous turn while another run has events, so a busy
+   * run never starves the others. One turn at a time per lead stays.
+   */
+  function nextRunFor(lead: ProjectLeadRecord): string | undefined {
+    const order = repos.events.queuedRunIds(lead.id);
+    const [first, second] = order;
+    if (first === undefined) return undefined;
+    if (second !== undefined && repos.turns.latest(lead.id)?.runId === first) return second;
+    return first;
+  }
+
   /** Claims one run's batch for one lead and starts its turn. */
   function claimFor(lead: ProjectLeadRecord): void {
-    const runId = repos.events.nextRunId(lead.id);
+    const runId = nextRunFor(lead);
     if (runId === undefined) return;
     const claim = repos.turns.claim(lead.id, runId);
     if (!claim.ok) return;

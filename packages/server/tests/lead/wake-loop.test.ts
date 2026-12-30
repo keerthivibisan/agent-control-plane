@@ -227,10 +227,44 @@ describe('the wake loop', () => {
     expect(one.input.runId).toBe(first.run.id);
     expect(s.lead.events.counts(s.record.id)).toMatchObject({ queued: 1, claimed: 1 });
     one.end();
-    // The first turn was interrupted (no yield), so its event is queued again and goes first.
+    // The first turn was interrupted (no yield), so its event is queued again. ADR-0048 §3: the
+    // next turn still takes the other run, which has events too, so no run starves.
     const two = await nextSession(fake, 2, loop);
-    expect(two.input.runId).toBe(first.run.id);
+    expect(two.input.runId).toBe(second.run.id);
     await endAndClose(two, loop);
+  });
+
+  it("takes runs in turn: oldest event first, skipping the previous turn's run while another has events", async () => {
+    const s = engineSetup();
+    const a = s.ticketRun('First');
+    const b = s.ticketRun('Second');
+    s.queue(a, 3, 'a');
+    s.queue(b, 1, 'b');
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    const served: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      if (i === 1) await loop.wake();
+      const session = await nextSession(fake, i, loop);
+      served.push(session.input.runId);
+      const turn = s.lead.turns.latest(s.record.id);
+      if (turn === undefined) throw new Error('no turn');
+      // A turn that handles only the first event it claimed: more of that run stay queued.
+      const claimed = s.lead.events
+        .list(s.record.id, { states: ['claimed'] })
+        .filter((e) => e.turnId === turn.id);
+      // New work for A arrives while each turn runs, so A always has events.
+      s.queue(a, 1, `a${i}`);
+      s.lead.turns.completeYield(turn.id, {
+        runId: session.input.runId,
+        handledEventIds: claimed.slice(0, 1).map((e) => e.id),
+        noteUpdates: [],
+      });
+      loop.yielded(turn.id, turn.generation);
+      if (i === 4) await loop.close();
+    }
+    // A, then B (A had the previous turn), then A, then A again: B has nothing left.
+    expect(served).toEqual([a.run.id, b.run.id, a.run.id, a.run.id]);
   });
 
   it('is an interrupt when a session ends without a yield: the events requeue, the third try blocks', async () => {

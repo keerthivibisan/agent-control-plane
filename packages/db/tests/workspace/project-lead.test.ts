@@ -1118,19 +1118,25 @@ describe('start requests: one ticket at a time', () => {
     expect(code(() => repos.startRequests.release(leadId, r.id, 'discarded'))).toBe('conflict');
   });
 
-  it('are held to one admitted request per lead by the database itself', () => {
-    const { store, repos, leadId, work } = started();
+  it('allow several admitted requests per lead since 0029, and check origin and admitted_by', () => {
+    // ADR-0048 §1: the lead runs several tickets at once; the server counts them against the
+    // machine's capacity in the admission's transaction, so the table no longer caps them at one.
+    const { store, leadId, work } = started();
     const second = ticketWithRun(store, 'Second ticket');
-    repos.startRequests.enqueue(leadId, work.ticket.id);
-    repos.startRequests.admitNext(leadId);
-    const raw = () =>
+    const raw = (id: string, ticketId: string, extra = '', values = '') =>
       store.db.connection
         .prepare(
-          `INSERT INTO project_lead_start_requests (id, lead_id, ticket_id, state, created_at, updated_at)
-           VALUES ('raw', ?, ?, 'admitted', 'x', 'x')`,
+          `INSERT INTO project_lead_start_requests (id, lead_id, ticket_id, state, created_at, updated_at${extra})
+           VALUES (?, ?, ?, 'admitted', 'x', 'x'${values})`,
         )
-        .run(leadId, second.ticket.id);
-    expect(raw).toThrow(/UNIQUE/);
+        .run(id, leadId, ticketId);
+    raw('a', work.ticket.id);
+    raw('b', second.ticket.id);
+    expect(count(store.db, 'project_lead_start_requests')).toBe(2);
+    const third = ticketWithRun(store, 'Third ticket');
+    expect(() => raw('c', third.ticket.id, ', origin', ", 'agent'")).toThrow(/CHECK/);
+    expect(() => raw('d', third.ticket.id, ', admitted_by', ", 'model'")).toThrow(/CHECK/);
+    raw('e', third.ticket.id, ', origin, admitted_by', ", 'intake', 'fallback'");
   });
 
   it('refuse a ticket of another project, options core refuses, and an unknown ticket', () => {
