@@ -51,3 +51,5 @@ accepts or rejects it. Copy [0000-template.md](0000-template.md).
 | [0044](0044-standing-project-lead.md)                      | The standing project lead: notes, turns, one ticket at a time  | accepted |
 | [0045](0045-dependency-cache-for-setup-steps.md)           | Dependency cache for setup steps                               | accepted |
 | [0046](0046-playbooks-and-lead-autonomy.md)                | Playbooks and lead autonomy                                    | accepted |
+| [0047](0047-lead-as-project-chat.md)                       | The project lead as the project's chat                         | proposed |
+| [0048](0048-concurrent-tickets-and-capacity.md)            | Concurrent tickets, capacity, ticket sources, headless intake  | proposed |
