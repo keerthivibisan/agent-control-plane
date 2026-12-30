@@ -8,6 +8,8 @@
 --     project (UNIQUE project, provider, repo, number), so importing an issue twice makes one
 --     ticket. Read only towards GitHub: the row records a link, ACP writes nothing to the issue.
 --     `repo` is `owner/name` (as the code host status gives it), `url` the issue's own address.
+--     `repo` compares without regard to case (COLLATE NOCASE, also in the UNIQUE key): GitHub
+--     names are case-insensitive, so `Acme/App` and `acme/app` are one repository.
 --     `via`: import (made from the issue), link (the owner linked an existing ticket), intake (the
 --     timer of P10). Rows go with the ticket or the project (ON DELETE CASCADE).
 --     The issue's title and body are not stored here: they became the ticket's own text on import.
@@ -22,7 +24,7 @@ CREATE TABLE ticket_sources (
   ticket_id TEXT PRIMARY KEY REFERENCES tickets (id) ON DELETE CASCADE,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   provider TEXT NOT NULL CHECK (provider IN ('github')),
-  repo TEXT NOT NULL CHECK (length(repo) BETWEEN 3 AND 200),
+  repo TEXT NOT NULL COLLATE NOCASE CHECK (length(repo) BETWEEN 3 AND 200),
   number INTEGER NOT NULL CHECK (number BETWEEN 1 AND 9999999999),
   url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 400),
   via TEXT NOT NULL CHECK (via IN ('import', 'link', 'intake')),

@@ -46,7 +46,9 @@ never runs in demo mode.
   click, never on a timer or for an agent; no token is read or stored. Also reads the origin's open
   issues for the Board's "Import from GitHub" (`issues.ts`, ADR-0048 §5): list, import as Backlog
   tickets and link, all read only (a ticket's source is kept in `ticket_sources`); the only thing
-  that goes back is "Closes #n" in the body of a pull request the owner opens.
+  that goes back is "Closes #n" in the body of a pull request the owner opens (built from the
+  stored link; `closing-keywords.ts` breaks any other "closes #n" in the body). An import reads
+  with no lock held and within one deadline (75 s), then takes the project's lock only to write.
 - `harness/`: `.acp/harness.json`, the check runner, main-branch checks and check blocks, and
   the `docker` client (ADR-0041, proposed): whether Docker and a project's image are there, stopping
   and removing check containers, and the startup sweep of leftovers, which runs only when a project

@@ -56,24 +56,67 @@ const LIST = {
   ],
 };
 
-async function serve(page: Page, request: APIRequestContext, list: unknown = LIST): Promise<void> {
+interface Serve {
+  /** The list never answers (the loading state) until `release` is called. */
+  hang?: boolean;
+  /** The list answers with a server error. */
+  listError?: boolean;
+  /** The import answers with a refusal. */
+  importError?: boolean;
+}
+
+async function serve(
+  page: Page,
+  request: APIRequestContext,
+  list: unknown = LIST,
+  options: Serve = {},
+): Promise<() => void> {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
   await withFixtureProject(page);
   await withBoard(page, (await demoApi(request)).id);
   await page.route('**/api/control/token', (route) => route.fulfill({ json: { token: CSRF } }));
-  await page.route(/\/api\/projects\/[^/]+\/issues(\?.*)?$/, (route) =>
-    route.fulfill({ json: list }),
-  );
+  await page.route(/\/api\/projects\/[^/]+\/issues(\?.*)?$/, async (route) => {
+    if (options.hang === true) await gate;
+    if (options.listError === true) {
+      await route.fulfill({
+        status: 502,
+        json: {
+          error: {
+            code: 'gh-failed',
+            message:
+              'The GitHub CLI could not list issues (exit 1); check gh in a terminal and try again',
+            requestId: 'e2e',
+          },
+        },
+      });
+      return;
+    }
+    await route.fulfill({ json: list });
+  });
   await page.route(/\/api\/projects\/[^/]+\/issues\/import$/, (route) =>
-    route.fulfill({
-      json: {
-        results: [
-          { number: 142, outcome: 'created', ticketKey: 'WEB-20' },
-          { number: 139, outcome: 'created', ticketKey: 'WEB-21' },
-          { number: 120, outcome: 'refused', problem: 'The issue is closed.' },
-        ],
-      },
-    }),
+    options.importError === true
+      ? route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'gh-not-logged-in',
+              message: 'Log in to GitHub in a terminal with gh auth login, then try again',
+              requestId: 'e2e',
+            },
+          },
+        })
+      : route.fulfill({
+          json: {
+            results: [
+              { number: 142, outcome: 'created', ticketKey: 'WEB-20' },
+              { number: 139, outcome: 'created', ticketKey: 'WEB-21' },
+              { number: 120, outcome: 'refused', problem: 'The issue is closed.' },
+            ],
+          },
+        }),
   );
+  return release;
 }
 
 async function shoot(page: Page, name: string, reveal?: () => Promise<void>): Promise<void> {
@@ -141,4 +184,35 @@ test('empty', async ({ page, request }) => {
   await openDialog(page);
   await expect(page.getByTestId('issues-empty')).toBeVisible();
   await shoot(page, 'empty');
+});
+
+test('loading', async ({ page, request }) => {
+  const release = await serve(page, request, LIST, { hang: true });
+  await openDialog(page);
+  await expect(page.getByRole('status', { name: 'Reading the issues from GitHub…' })).toBeVisible();
+  await shoot(page, 'loading');
+  release();
+});
+
+test('loaded, nothing picked yet', async ({ page, request }) => {
+  await serve(page, request);
+  await openDialog(page);
+  await expect(page.getByTestId('issue-142')).toBeVisible();
+  await shoot(page, 'loaded');
+});
+
+test('the list could not be read', async ({ page, request }) => {
+  await serve(page, request, LIST, { listError: true });
+  await openDialog(page);
+  await expect(page.getByTestId('issues-error')).toBeVisible();
+  await shoot(page, 'error-list');
+});
+
+test('the import was refused', async ({ page, request }) => {
+  await serve(page, request, LIST, { importError: true });
+  await openDialog(page);
+  await page.getByLabel('Issue #142: Login redirect loops when the session cookie expires').check();
+  await page.getByRole('button', { name: /^Import 1 issue/ }).click();
+  await expect(page.getByRole('dialog').getByRole('alert').first()).toBeVisible();
+  await shoot(page, 'error-import');
 });

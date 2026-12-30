@@ -223,22 +223,33 @@ describe('ticket prompts per planner mode', () => {
   const limits = { maxConcurrentHelpers: 2, maxDepth: 2 };
 
   it('builds the planner and lead prompts for separate mode', () => {
-    const planner = ticketPlannerPrompt(ticket, limits);
-    expect(planner).toContain('Ticket WEB-1 (feature, high priority): Dark mode');
+    const newFence = () => 'fixedfence000000';
+    const planner = ticketPlannerPrompt(ticket, limits, { newFence });
+    expect(planner).toContain('Ticket WEB-1 (feature, high priority).');
+    expect(planner).toContain('Title: Dark mode');
     expect(planner).toContain('You are the planner');
     expect(planner).toContain('Helpers may start helpers of their own.');
-    const lead = ticketOrchestratorPrompt(ticket, limits);
+    const lead = ticketOrchestratorPrompt(ticket, limits, { newFence });
     expect(lead).toContain('You cannot change the plan.');
-    expect(ticketRunPrompts(ticket, limits, { plannerMode: 'separate' })).toEqual({
+    expect(ticketRunPrompts(ticket, limits, { plannerMode: 'separate' }, { newFence })).toEqual({
       leadPrompt: lead,
       plannerPrompt: planner,
     });
   });
 
   it('gives the Phase 4 lead prompt in lead mode or without a workflow', () => {
-    const plain = ticketRunPrompts(ticket, limits);
+    const plain = ticketRunPrompts(ticket, limits, undefined, {
+      newFence: () => 'fixedfence000000',
+    });
     expect(Object.keys(plain)).toEqual(['leadPrompt']);
     expect(plain.leadPrompt).toContain('Plan first.');
-    expect(ticketRunPrompts(ticket, limits, { plannerMode: 'lead' })).toEqual(plain);
+    expect(
+      ticketRunPrompts(
+        ticket,
+        limits,
+        { plannerMode: 'lead' },
+        { newFence: () => 'fixedfence000000' },
+      ),
+    ).toEqual(plain);
   });
 });

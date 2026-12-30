@@ -135,7 +135,10 @@ describe('Full auto briefs (ADR-0022)', () => {
   });
 
   it('without Full auto the briefs are unchanged', () => {
-    expect(ticketLeadPrompt(TICKET, LIMITS)).toBe(ticketLeadPrompt(TICKET, LIMITS, {}));
+    const newFence = () => 'fixedfence000000';
+    expect(ticketLeadPrompt(TICKET, LIMITS, { newFence })).toBe(
+      ticketLeadPrompt(TICKET, LIMITS, { newFence }),
+    );
     expect(ticketLeadPrompt(TICKET, LIMITS)).toContain('the owner approves your plan');
     expect(ticketLeadPrompt(TICKET, LIMITS)).not.toContain(FULL_AUTO_PLAN_LINE);
   });

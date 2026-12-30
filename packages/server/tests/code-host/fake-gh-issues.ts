@@ -22,6 +22,8 @@ export interface FakeGhIssues extends FakeGh {
   issues: FakeIssue[];
   /** A canned result for `gh issue list` / `gh issue view`. */
   issueFail: { list?: CliResult; view?: CliResult };
+  /** `issue view` for these numbers never answers (a hung `gh`). */
+  hangView: Set<number>;
   /** Calls to anything but a read. */
   writes(): { file: string; args: string[] }[];
   /** The `issue list` and `issue view` calls. */
@@ -42,6 +44,7 @@ export function createFakeGhIssues(): FakeGhIssues {
   const baseRun = base.run;
   const issues: FakeIssue[] = [];
   const issueFail: FakeGhIssues['issueFail'] = {};
+  const hangView = new Set<number>();
   const all: FakeGhIssues['calls'] = [];
   const urlOf = (i: FakeIssue) => i.url ?? `https://github.com/${REPO}/issues/${i.number}`;
 
@@ -74,6 +77,7 @@ export function createFakeGhIssues(): FakeGhIssues {
     }
     if (args[1] === 'view') {
       if (issueFail.view !== undefined) return Promise.resolve(issueFail.view);
+      if (hangView.has(Number(args[2]))) return new Promise<CliResult>(() => undefined);
       const issue = issues.find((i) => String(i.number) === args[2]);
       if (issue === undefined) return Promise.resolve({ ...ok(''), exitCode: 1 });
       return Promise.resolve(
@@ -102,6 +106,7 @@ export function createFakeGhIssues(): FakeGhIssues {
     calls: all,
     issues,
     issueFail,
+    hangView,
     writes: () => all.filter((c) => !isRead(c.args)).map(({ file, args }) => ({ file, args })),
     issueCalls: () => all.filter((c) => c.args[0] === 'issue'),
   });

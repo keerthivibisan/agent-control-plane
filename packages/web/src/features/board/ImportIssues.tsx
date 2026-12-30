@@ -9,7 +9,6 @@ import { Badge } from '../../components/Pill';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { EmptyState } from '../../components/EmptyState';
-import { ErrorNotice } from '../../components/ErrorNotice';
 import { hintClass, inputClass, labelClass } from '../../components/Input';
 import { Skeleton } from '../../components/Skeleton';
 import {
@@ -107,6 +106,7 @@ function IssueRow({
             variant="quiet"
             onClick={onLink}
             disabled={disabled}
+            data-link-for={issue.number}
             aria-expanded={linking}
             aria-label={C.link.openLabel(issue.number)}
           >
@@ -292,6 +292,9 @@ export function ImportIssuesDialog({
   const [linked, setLinked] = useState<string | null>(null);
   const [result, setResult] = useState<ImportIssuesResultDto | null>(null);
   const run = useBoardAction(importIssues);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Where focus goes back to when the link row closes (its select is gone by then).
+  const refocusLink = useRef<number | null>(null);
 
   const list = useApiQuery(issuesPaths.list(projectId, label), issuesSchemas.list);
   const board = useApiQuery(boardPaths.board(projectId), boardSchemas.board);
@@ -304,6 +307,7 @@ export function ImportIssuesDialog({
   const importable = (data?.issues ?? []).filter((i) => i.ticketKey === null);
   const chosen = importable.filter((i) => picked.has(i.number));
   const allPicked = importable.length > 0 && chosen.length === importable.length;
+  const someChosen = chosen.length > 0 && chosen.length < importable.length;
   const busy = run.pending;
 
   const toggle = (n: number) =>
@@ -314,10 +318,24 @@ export function ImportIssuesDialog({
       return next;
     });
 
+  // A closed link row takes its select with it: put focus back on that issue's "Link a ticket".
+  useEffect(() => {
+    if (linking !== null || refocusLink.current === null) return;
+    const n = refocusLink.current;
+    refocusLink.current = null;
+    rootRef.current?.querySelector<HTMLElement>(`[data-link-for="${n}"]`)?.focus();
+  }, [linking]);
+  // The Import button is gone once the result shows: focus Done, so the keyboard is not lost and
+  // a screen reader hears the result.
+  useEffect(() => {
+    if (result !== null) rootRef.current?.querySelector<HTMLElement>('[data-done]')?.focus();
+  }, [result]);
+
   const apply = (e: FormEvent) => {
     e.preventDefault();
     setPicked(new Set());
     setLinking(null);
+    setLinked(null);
     setLabel(draft.trim());
   };
 
@@ -329,6 +347,7 @@ export function ImportIssuesDialog({
     if (done === null) return;
     store.invalidate(isIssuesPath);
     setPicked(new Set());
+    setLinked(null);
     setResult(done);
   };
 
@@ -345,13 +364,13 @@ export function ImportIssuesDialog({
       testId="import-issues"
       wide
     >
-      <div className="flex flex-col gap-4">
+      <div ref={rootRef} className="flex flex-col gap-4">
         <form className="flex flex-wrap items-end gap-3" onSubmit={apply}>
           <div className="flex min-w-0 flex-col gap-1.5">
             <span className={labelClass}>{C.repoLabel}</span>
             <span
               data-testid="issues-repo"
-              className="inline-flex h-8 items-center rounded-control border border-line bg-sunken px-3 font-mono text-caption text-dim"
+              className="inline-flex min-h-8 min-w-[7.5rem] items-center rounded-control border border-line bg-sunken px-3 py-[5px] font-mono text-caption text-dim"
             >
               {data === undefined ? '…' : (data.repo ?? '—')}
             </span>
@@ -384,7 +403,20 @@ export function ImportIssuesDialog({
           <ImportResult result={result} />
         ) : list.data === undefined ? (
           list.error !== null ? (
-            <ErrorNotice error={list.error} />
+            <div className="rounded-card border border-dashed border-line">
+              <EmptyState
+                compact
+                testId="issues-error"
+                icon={<AlertIcon size={16} />}
+                title={C.error.title}
+                text={list.error.kind === 'http' ? list.error.message : C.error.offline}
+                action={
+                  <Button size="sm" onClick={() => store.invalidate(isIssuesPath)}>
+                    {C.error.retry}
+                  </Button>
+                }
+              />
+            </div>
           ) : (
             <ListSkeleton />
           )
@@ -418,7 +450,12 @@ export function ImportIssuesDialog({
               <label className="flex cursor-pointer items-center gap-2 text-caption text-dim">
                 <input
                   type="checkbox"
+                  ref={(el) => {
+                    // "Some, not all": the mixed state, for the eye and for a screen reader.
+                    if (el !== null) el.indeterminate = someChosen;
+                  }}
                   checked={allPicked}
+                  aria-checked={someChosen ? 'mixed' : allPicked}
                   disabled={importable.length === 0 || busy}
                   onChange={() =>
                     setPicked(allPicked ? new Set() : new Set(importable.map((i) => i.number)))
@@ -449,8 +486,12 @@ export function ImportIssuesDialog({
                     <LinkRow
                       issue={issue}
                       cards={cards}
-                      onCancel={() => setLinking(null)}
+                      onCancel={() => {
+                        refocusLink.current = issue.number;
+                        setLinking(null);
+                      }}
                       onDone={(key) => {
+                        refocusLink.current = issue.number;
                         setLinking(null);
                         setLinked(C.link.linked(key, issue.number));
                       }}
@@ -463,7 +504,7 @@ export function ImportIssuesDialog({
         )}
 
         <p role="status" aria-live="polite" className="sr-only">
-          {linked ?? (result === null ? C.selected(chosen.length) : C.result.title)}
+          {result !== null ? C.result.title : (linked ?? C.selected(chosen.length))}
         </p>
         {linked !== null && result === null ? (
           <p className="flex items-center gap-2 text-caption text-dim" data-testid="issues-linked">
@@ -492,7 +533,7 @@ export function ImportIssuesDialog({
                 </Button>
               </>
             ) : (
-              <Button variant="primary" onClick={finish} data-autofocus>
+              <Button variant="primary" onClick={finish} data-autofocus data-done>
                 {C.done}
               </Button>
             )}

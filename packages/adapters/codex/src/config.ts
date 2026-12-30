@@ -99,7 +99,8 @@ export function profileOverrides(profile: CodexProfile): string[] {
  * The environment for a managed `codex` process (ADR-0012, ADR-0031 §3): the server's own
  * environment without any `ACP_*` variable (the hook token, the data folder) and without `GIT_*`
  * variables (a server started from inside a git hook must not point an agent's git at another
- * repository), as the server does for `claude`. Everything else stays: Codex finds its login
+ * repository) and without the owner's GitHub tokens (`gh` reads them; an agent must never hold
+ * one), as the server does for `claude`. Everything else stays: Codex finds its login
  * through HOME and its tools through PATH. ACP never reads Codex's credentials itself.
  */
 export function codexEnv(
@@ -109,8 +110,15 @@ export function codexEnv(
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
     const upper = key.toUpperCase();
-    if (upper.startsWith('ACP_') || upper.startsWith('GIT_')) continue;
+    if (upper.startsWith('ACP_') || upper.startsWith('GIT_') || GITHUB_TOKENS.has(upper)) continue;
     out[key] = value;
   }
   return out;
 }
+
+const GITHUB_TOKENS: ReadonlySet<string> = new Set([
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+]);

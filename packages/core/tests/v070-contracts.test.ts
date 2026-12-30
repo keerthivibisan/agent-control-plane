@@ -561,6 +561,10 @@ describe('ticket sources and intake (ADR-0048 §5, §6)', () => {
     const long = 'l'.repeat(50);
     expect(PutIntakeRequestSchema.safeParse({ ...intake, label: long }).success).toBe(true);
     expect(PutIntakeRequestSchema.safeParse({ ...intake, label: `${long}x` }).success).toBe(false);
+    // A control character is not a label: it would fail later, as a process argument.
+    for (const bad of ['a\u0000b', 'a\nb', 'a\u007fb', 'a\tb']) {
+      expect(PutIntakeRequestSchema.safeParse({ ...intake, label: bad }).success).toBe(false);
+    }
   });
 
   it('imports at most 50 distinct issues and lists them read only', () => {

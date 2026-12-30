@@ -193,7 +193,10 @@ export function resolveManagedAdapters(
       ...(vmSpawner !== undefined && { vmSpawner }),
     }),
   );
-  registry.set('codex', createManagedCodex({ env: process.env, bin: config.codexBin }));
+  registry.set(
+    'codex',
+    createManagedCodex({ env: managedAgentEnv(process.env), bin: config.codexBin }),
+  );
   return registry;
 }
 
@@ -484,9 +487,14 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
         autonomyOf: (runId) => controlService.autonomyBrief(runId),
         ticketOf: (ticketId) => {
           const ticket = workspaceRepos.tickets.getById(ticketId);
-          return ticket === undefined
-            ? undefined
-            : { key: ticket.key, title: ticket.title, description: ticket.description };
+          if (ticket === undefined) return undefined;
+          const source = workspaceRepos.ticketSources.getByTicket(ticketId);
+          return {
+            key: ticket.key,
+            title: ticket.title,
+            description: ticket.description,
+            ...(source !== undefined && { source: { repo: source.repo, number: source.number } }),
+          };
         },
         logger,
       })

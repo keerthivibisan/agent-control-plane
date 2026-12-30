@@ -107,6 +107,35 @@ describe('ticket sources', () => {
     ).toMatchObject({ repo: 'octo/api', number: 7 });
   });
 
+  it('treats a repository name in another case as the same repository (review of P9)', () => {
+    const store = setupWorkspace();
+    const a = store.ws.tickets.insert({ projectId: store.projectId, title: 'A' });
+    const b = store.ws.tickets.insert({ projectId: store.projectId, title: 'B' });
+    const made = store.ws.ticketSources.insert({
+      ticketId: a.id,
+      repo: 'Octo/Web',
+      number: 7,
+      url: url(7, 'Octo/Web'),
+      via: 'import',
+    });
+    // The stored name keeps the case it was given; lookups ignore case.
+    expect(made.repo).toBe('Octo/Web');
+    expect(store.ws.ticketSources.getByIssue(store.projectId, 'octo/web', 7)).toEqual(made);
+    expect(store.ws.ticketSources.getByIssue(store.projectId, 'OCTO/WEB', 7)).toEqual(made);
+    // A second ticket for the same issue under another case is a conflict, not a duplicate.
+    expect(
+      thrown(() =>
+        store.ws.ticketSources.insert({
+          ticketId: b.id,
+          repo: 'octo/web',
+          number: 7,
+          url: url(7, 'octo/web'),
+          via: 'link',
+        }),
+      ),
+    ).toMatchObject({ code: 'conflict' });
+  });
+
   it('refuses an unknown ticket and a shape the contract refuses', () => {
     const store = setupWorkspace();
     const t = store.ws.tickets.insert({ projectId: store.projectId, title: 'A' });

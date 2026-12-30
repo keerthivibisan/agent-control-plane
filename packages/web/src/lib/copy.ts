@@ -5815,6 +5815,11 @@ export const ISSUES_COPY = {
     noLabel: 'This repository has no open issues.',
   },
   problem: { title: 'GitHub is not ready' },
+  error: {
+    title: 'The issues could not be read',
+    offline: 'The app could not reach its server. Check that it is running, then try again.',
+    retry: 'Try again',
+  },
   import: (n: number) => `Import ${formatCount(n)} ${n === 1 ? 'issue' : 'issues'}`,
   importing: 'Importing…',
   cancel: 'Cancel',

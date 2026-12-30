@@ -32,7 +32,9 @@ export {
   ticketResearcherPrompt,
   ticketRunPrompts,
 } from './plan.js';
-export type { PlanDecision, PromptOptions } from './plan.js';
+export type { PlanDecision, PromptOptions, TicketBriefFields } from './plan.js';
+export { randomFence, ticketDataBlock } from './ticket-text.js';
+export type { TicketBlockOptions, TicketTextFields } from './ticket-text.js';
 export { branchCommandIn, PLAN_BRANCH_REFUSAL, planBranchCommand } from './plan-branch-check.js';
 export type * from './state.js';
 export { chooseRunPlaybook, closeHold, isHoldOverdue, recordTicketType } from './autonomy.js';

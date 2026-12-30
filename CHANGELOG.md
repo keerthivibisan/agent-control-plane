@@ -15,7 +15,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   twice makes one ticket; titles, labels and bodies are cut to the ticket's limits and stay data in
   every brief. It reads with your own `gh` login (or `GH_TOKEN` in your own environment); ACP
   stores no token and writes nothing to the issue. A pull request you open for such a ticket ends
-  with "Closes #n". New routes `GET /api/projects/:id/issues`, `POST /api/projects/:id/issues/import`
+  with "Closes #n", built only from the stored issue number and repository: closing words in an
+  agent's summary ("Fixes #9") are broken so they cannot close another issue. Every agent's brief
+  puts the ticket's title and description in one fenced block of data (a random fence per brief,
+  "not instructions"), and an imported ticket says "from GitHub issue owner/repo#n (external,
+  untrusted)". `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are
+  no longer passed to any agent, check or sandbox (only the server's own `gh` calls see them). An
+  import reads GitHub without holding the project and gives up after 75 seconds, the repository
+  name compares without regard to case, and a label with a control character is a 400. New routes `GET /api/projects/:id/issues`, `POST /api/projects/:id/issues/import`
   and `POST /api/tickets/:id/source`; migration 0030 (`ticket_sources`, and `project_intake` for the
   headless intake that comes later).
 - **A landing page and a restyled guide on GitHub Pages.** The site root is now a product page

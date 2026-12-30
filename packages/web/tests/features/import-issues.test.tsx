@@ -197,6 +197,140 @@ describe('Import from GitHub', () => {
   });
 });
 
+describe('Import from GitHub, when the list cannot be read', () => {
+  it('says so in words, with the server’s sentence and a Try again', async () => {
+    const s = server({
+      [LIST]: jsonResponse(502, {
+        error: {
+          code: 'gh-failed',
+          message: 'The GitHub CLI could not list issues',
+          requestId: 'r',
+        },
+      }),
+    });
+    open(s);
+    const box = await screen.findByTestId('issues-error');
+    expect(box.textContent).toContain(C.error.title);
+    expect(box.textContent).toContain('The GitHub CLI could not list issues');
+    const before = s.calls.filter((c) => c.path === LIST).length;
+    fireEvent.click(within(box).getByRole('button', { name: C.error.retry }));
+    await waitFor(() =>
+      expect(s.calls.filter((c) => c.path === LIST).length).toBeGreaterThan(before),
+    );
+  });
+});
+
+describe('Import from GitHub, focus and the live region (P9 review)', () => {
+  const linked = (ticketId: string) => ({
+    ticketId,
+    provider: 'github',
+    repo: 'acme/widgets',
+    number: 5,
+    url: 'https://github.com/acme/widgets/issues/5',
+    via: 'link',
+    createdAt: '2026-12-30T08:00:00.000Z',
+  });
+
+  async function openLink(s: ReturnType<typeof server>) {
+    open(s);
+    await screen.findByTestId('issue-5');
+    fireEvent.click(screen.getByRole('button', { name: C.link.openLabel(5) }));
+    const select = await screen.findByLabelText<HTMLSelectElement>(/^Ticket for #5/);
+    await waitFor(() => expect(select.options.length).toBeGreaterThan(1));
+    return select;
+  }
+
+  it('returns focus to the issue’s "Link a ticket" button after Cancel', async () => {
+    const select = await openLink(server({ [LIST]: listOf([issue(5), issue(6)]) }));
+    await waitFor(() => expect(document.activeElement).toBe(select));
+    fireEvent.click(
+      within(screen.getByTestId('link-5')).getByRole('button', { name: C.link.cancel }),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: C.link.openLabel(5) }),
+      ),
+    );
+  });
+
+  it('returns focus there after a link, and the live region then says what was linked', async () => {
+    const ticket = board().columns.flatMap((c) => c.tickets)[0];
+    if (ticket === undefined) throw new Error('no ticket in the fixture');
+    const select = await openLink(
+      server({
+        [LIST]: listOf([issue(5), issue(6)]),
+        [`POST /api/tickets/${ticket.id}/source`]: linked(ticket.id),
+      }),
+    );
+    fireEvent.change(select, { target: { value: ticket.id } });
+    fireEvent.click(screen.getByRole('button', { name: C.link.confirm }));
+    await screen.findByTestId('issues-linked');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: C.link.openLabel(5) }),
+      ),
+    );
+    expect(within(dialog()).getByRole('status', { hidden: true }).textContent).toBe(
+      C.link.linked(ticket.key, 5),
+    );
+  });
+
+  it('after a link and then an import, the live region and the page speak of the import', async () => {
+    const ticket = board().columns.flatMap((c) => c.tickets)[0];
+    if (ticket === undefined) throw new Error('no ticket in the fixture');
+    const select = await openLink(
+      server({
+        [LIST]: listOf([issue(5), issue(6)]),
+        [`POST /api/tickets/${ticket.id}/source`]: linked(ticket.id),
+        [`POST ${P}/issues/import`]: {
+          results: [{ number: 6, outcome: 'created', ticketKey: 'WEB-21' }],
+        },
+      }),
+    );
+    fireEvent.change(select, { target: { value: ticket.id } });
+    fireEvent.click(screen.getByRole('button', { name: C.link.confirm }));
+    await screen.findByTestId('issues-linked');
+    fireEvent.click(screen.getByLabelText('Issue #6: Issue 6'));
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 issue' }));
+    await screen.findByTestId('import-result');
+    expect(screen.queryByTestId('issues-linked')).toBeNull();
+    expect(within(dialog()).getByRole('status', { hidden: true }).textContent).toBe(C.result.title);
+  });
+
+  it('moves focus to Done when the import has finished', async () => {
+    open(
+      server({
+        [LIST]: listOf([issue(1)]),
+        [`POST ${P}/issues/import`]: {
+          results: [{ number: 1, outcome: 'created', ticketKey: 'WEB-20' }],
+        },
+      }),
+    );
+    await screen.findByTestId('issue-1');
+    fireEvent.click(screen.getByLabelText('Issue #1: Issue 1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 issue' }));
+    await screen.findByTestId('import-result');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: C.done })),
+    );
+  });
+
+  it('shows the select-all box as mixed when some, not all, issues are picked', async () => {
+    open(server({ [LIST]: listOf([issue(1), issue(2)]) }));
+    await screen.findByTestId('issue-1');
+    const all = screen.getByLabelText<HTMLInputElement>(C.selectAll(2));
+    expect(all.indeterminate).toBe(false);
+    expect(all.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByLabelText('Issue #1: Issue 1'));
+    expect(all.indeterminate).toBe(true);
+    expect(all.getAttribute('aria-checked')).toBe('mixed');
+    fireEvent.click(screen.getByLabelText('Issue #2: Issue 2'));
+    expect(all.indeterminate).toBe(false);
+    expect(all.checked).toBe(true);
+    expect(all.getAttribute('aria-checked')).toBe('true');
+  });
+});
+
 describe('the Board', () => {
   it('opens the dialog from the header and says what was imported', async () => {
     const s = server({

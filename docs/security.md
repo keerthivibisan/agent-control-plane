@@ -110,7 +110,11 @@
 - **Processes:** `git` (execFile, argument arrays), the SDK-spawned `claude`, the adapter-spawned
   `codex app-server` (below, ADR-0031), `gh` (below) and the harness's checks and setup steps (`spawn` with `shell: false`, a bare command name, its own
   process group, a filtered environment and a time limit); no text reaches a shell. Managed agents
-  never inherit `CLAUDE_CODE_EXIT_AFTER_STOP_DELAY` from the owner's shell.
+  never inherit `CLAUDE_CODE_EXIT_AFTER_STOP_DELAY` from the owner's shell, nor `GH_TOKEN`,
+  `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` (0.7.0 P9: a ticket can come
+  from an issue whose author is not the owner, and no agent may hold a token that writes to GitHub;
+  the host, docker and sandbox launches all use `managedAgentEnv`). A ticket's title and
+  description reach a brief only inside one fenced data block (`ticketDataBlock`).
 - **Isolation:** one git worktree per helper and tester under `<ACP_DATA_DIR>/worktrees/`; the lead,
   planner and reviewers are read-only; the owner's working tree is never written by an agent.
 - **Approval gates:** a helper's or tester's tool use that is not read-only goes to the owner unless
@@ -227,7 +231,8 @@ Any agent block may run on Codex (ADR-0031). The safety rules stay on for Codex 
 Codex section of the [adversarial suite](testing/adversarial.md) (C1 to C10).
 
 - **The process and its network.** One `codex app-server` per agent, spawned as an argument array
-  with `shell: false`, with the server's environment minus `ACP_*` and `GIT_*`. It uses the
+  with `shell: false`, with the server's environment minus `ACP_*`, `GIT_*` and the owner's GitHub
+  tokens (`GH_TOKEN`, `GITHUB_TOKEN` and the two enterprise ones). It uses the
   owner's own Codex login (ChatGPT sign-in) under its default home and talks to OpenAI as the Codex
   CLI always does. That is the same kind of exception as the SDK's `claude` under ADR-0012, and ACP
   adds no network call of its own. ACP never reads, copies or stores Codex credentials or

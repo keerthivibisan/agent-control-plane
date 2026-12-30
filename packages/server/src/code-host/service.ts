@@ -22,6 +22,7 @@ import {
   type IssueInfo,
   type PullRequestInfo,
 } from './github.js';
+import { breakClosingKeywords } from './closing-keywords.js';
 import { originPushUrl, PUSH_CONFIG } from './push-target.js';
 import { parseRemoteUrl, providerOf, repoSlug, type RemoteRepo } from './remote.js';
 import { createCliRunner, type CliRunner } from './runner.js';
@@ -163,11 +164,14 @@ function withClosesLine(
   closes: { repo: string; number: number } | undefined,
   remote: RemoteRepo,
 ): string {
+  // The text is never trusted to close an issue: only the line built below, from the stored
+  // number and repository, can.
+  const text = breakClosingKeywords(body);
   if (closes === undefined || closes.repo.toLowerCase() !== repoSlug(remote).toLowerCase()) {
-    return body;
+    return text;
   }
   const line = `Closes #${closes.number}`;
-  return `${body.slice(0, MAX_BODY_CHARS - line.length - 2)}\n\n${line}`;
+  return `${text.slice(0, MAX_BODY_CHARS - line.length - 2)}\n\n${line}`;
 }
 
 export function createCodeHostService(deps: CodeHostServiceDeps): CodeHostService {

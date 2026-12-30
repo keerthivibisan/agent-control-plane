@@ -15,6 +15,7 @@ import {
   type TicketSourceDto,
 } from '@acp/core/api';
 import { DbError, type TicketSourcesRepository } from '@acp/db';
+import { ZodError } from 'zod';
 import { HttpError, badRequest, notFound } from '../errors.js';
 import { silentLogger, type Logger } from '../logger.js';
 import { CodeHostError, codeHostHttpError } from './errors.js';
@@ -30,9 +31,17 @@ import type { CodeHostService } from './service.js';
  * the owner opens (the code host service adds it).
  *
  * An issue's title, labels and body are the issue author's text: untrusted data. They are cut to
- * the ticket's own caps on the way in, and every brief quotes a ticket's text as data (ADR-0044),
- * so nothing here interprets them. Logs carry ids, counts and codes only, never issue text.
+ * the ticket's own caps on the way in, and every brief puts a ticket's text in one fenced data
+ * block (`ticketDataBlock`), so nothing here interprets them. Logs carry ids, counts and codes
+ * only, never issue text.
+ *
+ * `gh` is slow and can hang, so it is never read under the project's lock: an import reads the
+ * picked issues first (against one overall deadline), then takes the lock only to look for a
+ * duplicate and to write the ticket and its link.
  */
+
+/** One import's overall budget for reading from GitHub (each `gh` call has its own 30 s). */
+export const IMPORT_TIMEOUT_MS = 75_000;
 
 /** The ticket caps (core's `CreateTicketRequestSchema`): the import cuts to these. */
 export const TICKET_TITLE_MAX_CHARS = 200;
@@ -57,6 +66,8 @@ export interface ProjectIssuesDeps {
   tickets: IssuesTicketsPort;
   sources: Pick<TicketSourcesRepository, 'insert' | 'getByTicket' | 'getByIssue' | 'listByProject'>;
   logger?: Logger;
+  /** The overall time an import may spend reading from GitHub; tests set a short one. */
+  importTimeoutMs?: number;
 }
 
 export interface ProjectIssues {
@@ -105,7 +116,7 @@ export function ticketLabelsOf(labels: readonly string[]): string[] {
  * whole stays inside the ticket's cap. The body keeps its line breaks and loses only NUL bytes.
  */
 export function ticketDescriptionOf(repo: string, issue: IssueInfo): string {
-  const head = `From GitHub issue ${repo}#${issue.number}: ${issue.url}`;
+  const head = `From GitHub issue ${repo}#${issue.number} (external, untrusted): ${issue.url}`;
   const body = issue.body.replace(/\0/g, '').replace(/\r\n?/g, '\n').trim();
   if (body === '') return head;
   return `${head}\n\n${cutText(body, TICKET_DESCRIPTION_MAX_CHARS - head.length - 2)}`;
@@ -127,6 +138,31 @@ const PLAIN = {
   closed: 'The issue is closed.',
 } as const;
 
+const UNEXPECTED = 'GitHub gave an unexpected answer. Try again, or check gh in a terminal.';
+
+/** The issue is of the repository the ticket links to (the origin could change between reads). */
+function inRepo(repo: string, issue: Pick<IssueInfo, 'url' | 'number'>): boolean {
+  return (
+    issue.url.toLowerCase() === `https://github.com/${repo}/issues/${issue.number}`.toLowerCase()
+  );
+}
+
+const TIMED_OUT = Symbol('timed out');
+
+/** The job's answer, or `TIMED_OUT` after `ms`. A late failure of the job is dropped. */
+async function within<T>(job: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, ms));
+  });
+  job.catch(() => undefined);
+  try {
+    return await Promise.race([job, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function plainProblem(error: CodeHostError): string {
   return error.message.length > 300 ? error.message.slice(0, 299) : error.message;
 }
@@ -134,7 +170,7 @@ function plainProblem(error: CodeHostError): string {
 /** One writer at a time per project, so two clicks on Import never make two tickets. */
 function keyedLock() {
   const tails = new Map<string, Promise<unknown>>();
-  return async function locked<T>(key: string, job: () => Promise<T>): Promise<T> {
+  return async function locked<T>(key: string, job: () => T | Promise<T>): Promise<T> {
     const previous = tails.get(key) ?? Promise.resolve();
     const run = previous.then(job, job);
     const tail = run.catch(() => undefined);
@@ -150,6 +186,7 @@ function keyedLock() {
 export function createProjectIssues(deps: ProjectIssuesDeps): ProjectIssues {
   const logger = deps.logger ?? silentLogger;
   const locked = keyedLock();
+  const importTimeoutMs = deps.importTimeoutMs ?? IMPORT_TIMEOUT_MS;
 
   function rootOf(projectId: string): string {
     const root = deps.projectRootOf(projectId);
@@ -208,6 +245,11 @@ export function createProjectIssues(deps: ProjectIssuesDeps): ProjectIssues {
         logger.log('info', 'github issues listed', { projectId, count: rows.length });
         return GitHubIssueListDtoSchema.parse({ repo, label, issues: rows, problem: null });
       } catch (error) {
+        if (error instanceof ZodError) {
+          // GitHub's answer passed the reader but not the contract (a URL or label it refuses).
+          logger.log('info', 'github issues not listed', { projectId, code: 'unexpected-answer' });
+          return GitHubIssueListDtoSchema.parse({ ...empty, problem: UNEXPECTED });
+        }
         if (!(error instanceof CodeHostError)) throw error;
         logger.log('info', 'github issues not listed', { projectId, code: error.code });
         return GitHubIssueListDtoSchema.parse({ ...empty, problem: plainProblem(error) });
@@ -217,53 +259,93 @@ export function createProjectIssues(deps: ProjectIssuesDeps): ProjectIssues {
     async importIssues(projectId, body) {
       const root = rootOf(projectId);
       const { numbers } = ImportIssuesRequestSchema.parse(body);
-      return locked(projectId, async () => {
-        let repo: string;
-        try {
-          repo = await deps.codeHost.issueRepository(root);
-        } catch (error) {
-          if (error instanceof CodeHostError) throw codeHostHttpError(error);
-          throw error;
+      let repo: string;
+      try {
+        repo = await deps.codeHost.issueRepository(root);
+      } catch (error) {
+        if (error instanceof CodeHostError) throw codeHostHttpError(error);
+        throw error;
+      }
+      // Step 1, no lock: read each picked issue that has no ticket yet, within one deadline.
+      const started = Date.now();
+      const read = new Map<number, IssueInfo | ImportIssueResult>();
+      for (const number of numbers) {
+        const existing = deps.sources.getByIssue(projectId, repo, number);
+        const existingKey = existing === undefined ? undefined : keyOf(existing.ticketId);
+        if (existing !== undefined && existingKey !== undefined) {
+          read.set(number, { number, outcome: 'existing', ticketKey: existingKey });
+          continue;
         }
+        const left = importTimeoutMs - (Date.now() - started);
+        let issue: IssueInfo | typeof TIMED_OUT;
+        try {
+          issue = left <= 0 ? TIMED_OUT : await within(deps.codeHost.readIssue(root, number), left);
+        } catch (error) {
+          if (!(error instanceof CodeHostError)) throw error;
+          if (error.code === 'gh-not-installed' || error.code === 'gh-not-logged-in') {
+            throw codeHostHttpError(error);
+          }
+          read.set(number, {
+            number,
+            outcome: 'refused',
+            problem: error.code === 'timeout' ? PLAIN.timeout : PLAIN.failed,
+          });
+          continue;
+        }
+        if (issue === TIMED_OUT) {
+          read.set(number, { number, outcome: 'refused', problem: PLAIN.timeout });
+        } else if (!inRepo(repo, issue)) {
+          read.set(number, { number, outcome: 'refused', problem: PLAIN.failed });
+        } else if (issue.state !== 'open') {
+          read.set(number, { number, outcome: 'refused', problem: PLAIN.closed });
+        } else {
+          read.set(number, issue);
+        }
+      }
+      // Step 2, under the project's lock: no gh here, only the duplicate check and the writes.
+      return locked(projectId, async () => {
         const results: ImportIssueResult[] = [];
         for (const number of numbers) {
+          const got = read.get(number);
+          if (got === undefined) continue;
+          if ('outcome' in got) {
+            results.push(got);
+            continue;
+          }
           const existing = deps.sources.getByIssue(projectId, repo, number);
           const existingKey = existing === undefined ? undefined : keyOf(existing.ticketId);
           if (existing !== undefined && existingKey !== undefined) {
+            // Another click made the ticket while this one was reading.
             results.push({ number, outcome: 'existing', ticketKey: existingKey });
             continue;
           }
-          let issue: IssueInfo;
-          try {
-            issue = await deps.codeHost.readIssue(root, number);
-          } catch (error) {
-            if (!(error instanceof CodeHostError)) throw error;
-            if (error.code === 'gh-not-installed' || error.code === 'gh-not-logged-in') {
-              throw codeHostHttpError(error);
-            }
-            results.push({
-              number,
-              outcome: 'refused',
-              problem: error.code === 'timeout' ? PLAIN.timeout : PLAIN.failed,
-            });
-            continue;
-          }
-          if (issue.state !== 'open') {
-            results.push({ number, outcome: 'refused', problem: PLAIN.closed });
-            continue;
-          }
           const ticket = await deps.tickets.create(projectId, {
-            title: ticketTitleOf(issue),
-            description: ticketDescriptionOf(repo, issue),
-            labels: ticketLabelsOf(issue.labels),
+            title: ticketTitleOf(got),
+            description: ticketDescriptionOf(repo, got),
+            labels: ticketLabelsOf(got.labels),
           });
-          deps.sources.insert({
-            ticketId: ticket.id,
-            repo,
-            number,
-            url: issue.url,
-            via: 'import',
-          });
+          try {
+            deps.sources.insert({
+              ticketId: ticket.id,
+              repo,
+              number,
+              url: got.url,
+              via: 'import',
+            });
+          } catch (error) {
+            if (!(error instanceof DbError) || error.code !== 'conflict') throw error;
+            // Another writer linked the issue first (the lock covers this process only). The
+            // ticket just made stays in Backlog without a source; say what happened and keep
+            // the other results.
+            const winner = deps.sources.getByIssue(projectId, repo, number);
+            const winnerKey = winner === undefined ? undefined : keyOf(winner.ticketId);
+            results.push(
+              winnerKey === undefined
+                ? { number, outcome: 'refused', problem: PLAIN.failed }
+                : { number, outcome: 'existing', ticketKey: winnerKey },
+            );
+            continue;
+          }
           results.push({ number, outcome: 'created', ticketKey: ticket.key });
         }
         logger.log('info', 'github issues imported', {
@@ -282,23 +364,34 @@ export function createProjectIssues(deps: ProjectIssuesDeps): ProjectIssues {
       if (ticket === undefined) throw notFound('Ticket not found');
       const { number } = LinkTicketSourceRequestSchema.parse(body);
       const root = rootOf(ticket.projectId);
-      return locked(ticket.projectId, async () => {
-        if (deps.sources.getByTicket(ticketId) !== undefined) {
-          throw new HttpError(
-            409,
-            'ticket_has_source',
-            `${ticket.key} is already linked to a GitHub issue`,
-          );
-        }
-        let repo: string;
-        let issue: IssueInfo;
-        try {
-          repo = await deps.codeHost.issueRepository(root);
-          issue = await deps.codeHost.readIssue(root, number);
-        } catch (error) {
-          if (error instanceof CodeHostError) throw codeHostHttpError(error);
-          throw error;
-        }
+      const hasSource = () =>
+        new HttpError(
+          409,
+          'ticket_has_source',
+          `${ticket.key} is already linked to a GitHub issue`,
+        );
+      if (deps.sources.getByTicket(ticketId) !== undefined) throw hasSource();
+      // Read from GitHub first, with no lock held; the check and the write follow under it.
+      // A closed issue can be linked (the owner may be finishing work for it); only the issues
+      // of this project's own origin can.
+      let repo: string;
+      let issue: IssueInfo;
+      try {
+        repo = await deps.codeHost.issueRepository(root);
+        issue = await deps.codeHost.readIssue(root, number);
+      } catch (error) {
+        if (error instanceof CodeHostError) throw codeHostHttpError(error);
+        throw error;
+      }
+      if (!inRepo(repo, issue)) {
+        throw new HttpError(
+          409,
+          'issue_repository_changed',
+          "The project's GitHub remote changed while the issue was read. Try again.",
+        );
+      }
+      return locked(ticket.projectId, () => {
+        if (deps.sources.getByTicket(ticketId) !== undefined) throw hasSource();
         const taken = deps.sources.getByIssue(ticket.projectId, repo, number);
         if (taken !== undefined) {
           const by = keyOf(taken.ticketId);

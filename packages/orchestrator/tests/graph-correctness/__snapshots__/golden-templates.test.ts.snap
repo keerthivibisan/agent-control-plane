@@ -2,7 +2,7 @@
 
 exports[`template traces > lead-only approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#72432fee/1999 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#0de70914/2308 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -58,7 +58,7 @@ final run=COMPLETED
 
 exports[`template traces > lead-only failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#72432fee/1999 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#0de70914/2308 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -136,7 +136,7 @@ final run=COMPLETED
 
 exports[`template traces > lead-only rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#72432fee/1999 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#0de70914/2308 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -208,7 +208,7 @@ final run=COMPLETED
 
 exports[`template traces > lead-only with a planner approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -223,7 +223,7 @@ exports[`template traces > lead-only with a planner approve 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#c0cdc0a8/2435 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b382ba0e/2744 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -272,7 +272,7 @@ final run=COMPLETED
 
 exports[`template traces > lead-only with a planner failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -287,7 +287,7 @@ exports[`template traces > lead-only with a planner failed-check 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#c0cdc0a8/2435 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b382ba0e/2744 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -358,7 +358,7 @@ final run=COMPLETED
 
 exports[`template traces > lead-only with a planner rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -373,7 +373,7 @@ exports[`template traces > lead-only with a planner rework-then-approve 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#c0cdc0a8/2435 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b382ba0e/2744 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -438,7 +438,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#85982076/2310 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#3d4c283c/2619 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -509,7 +509,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#85982076/2310 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#3d4c283c/2619 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -585,7 +585,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#85982076/2310 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#3d4c283c/2619 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -683,7 +683,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop with a planner approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -698,7 +698,7 @@ exports[`template traces > reviewer-helper-loop with a planner approve 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#6782b3c0/2746 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ab7960e6/3055 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -762,7 +762,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop with a planner failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -777,7 +777,7 @@ exports[`template traces > reviewer-helper-loop with a planner failed-check 1`] 
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#6782b3c0/2746 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ab7960e6/3055 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -846,7 +846,7 @@ final run=COMPLETED
 
 exports[`template traces > reviewer-helper-loop with a planner rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -861,7 +861,7 @@ exports[`template traces > reviewer-helper-loop with a planner rework-then-appro
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#6782b3c0/2746 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ab7960e6/3055 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -952,7 +952,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#a088e11a/2229 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ae1f66ec/2538 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -1023,7 +1023,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#a088e11a/2229 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ae1f66ec/2538 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -1131,7 +1131,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#a088e11a/2229 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#ae1f66ec/2538 role="Lead"
   ~ +L lead role="Lead" stage=orchestrate STARTING
 #2 Lead "started" -> ok
   > link-session agentRunId=L provider="claude-code" providerSessionId="sess:L"
@@ -1233,7 +1233,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup with a planner approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -1248,7 +1248,7 @@ exports[`template traces > todays-setup with a planner approve 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b1932650/2665 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b5cfa9d2/2974 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -1312,7 +1312,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup with a planner failed-check 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -1327,7 +1327,7 @@ exports[`template traces > todays-setup with a planner failed-check 1`] = `
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b1932650/2665 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b5cfa9d2/2974 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
@@ -1428,7 +1428,7 @@ final run=COMPLETED
 
 exports[`template traces > todays-setup with a planner rework-then-approve 1`] = `
 "#1 owner "create run" -> ok
-  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#53bbf88e/944 role="Planner"
+  > start-agent agentRunId=P1 kind="planner" prompt="Ticket WEB-12 (feature, medium priority)…"#d16df51c/1253 role="Planner"
   ~ +L lead role="Lead" stage=orchestrate QUEUED
   ~ +P1 planner role="Planner" stage=plan STARTING
 #2 Planner "started" -> ok
@@ -1443,7 +1443,7 @@ exports[`template traces > todays-setup with a planner rework-then-approve 1`] =
   > plan-decided planId=plan1 status="approved"
   > create-ticket-branch ticketKey="WEB-12"
   > abort-agent agentRunId=P1
-  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b1932650/2665 role="Lead"
+  > start-agent agentRunId=L kind="lead" prompt="Ticket WEB-12 (feature, medium priority)…"#b5cfa9d2/2974 role="Lead"
   ~ run RUNNING
   ~ L STARTING
   ~ P1 SUCCEEDED
