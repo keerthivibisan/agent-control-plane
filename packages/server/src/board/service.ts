@@ -892,6 +892,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         automation: automationInput,
         provider: providerInput,
         leadAutonomy: autonomyInput,
+        // ADR-0048 §2: accepted by the contract; stored from P5 of 0.7.0 (the start queue). Until
+        // then it is not written, so a save keeps the setup exactly as before.
+        concurrentTickets: _concurrentTickets,
         ...rest
       } = input;
       const branching =

@@ -1,12 +1,18 @@
 import {
+  isLeadChatOwnTool,
+  isStandingLeadOwnTool,
+  LEAD_CHAT_OWN_TOOL_DESCRIPTIONS,
+  leadChatToolsOf,
+  LeadChatToolInputs,
   LeadToolInputs,
   STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
-  standingLeadToolsFor,
+  standingLeadToolsOf,
   standingTicketToolDescription,
   StandingLeadToolInputs,
   managedToolNames,
 } from '@acp/core';
 import type {
+  LeadChatToolName,
   LeadToolName,
   ManagedAgentSpec,
   StandingLeadTicketToolName,
@@ -115,6 +121,8 @@ type ToolSpec = Pick<
   | 'canStartHelpers'
   | 'leadTools'
   | 'standingLeadTools'
+  | 'standingLeadStartTickets'
+  | 'leadChatTools'
   | 'vm'
   | 'leadAutonomy'
 >;
@@ -124,8 +132,17 @@ type ToolSpec = Pick<
  * turn (ADR-0044 §5, `spec.standingLeadTools`) gets its own set instead of the lead's.
  */
 export function offeredToolNames(spec: ToolSpec): readonly string[] {
-  if (spec.standingLeadTools !== undefined) return standingLeadToolsFor(spec.leadAutonomy);
+  if (spec.standingLeadTools !== undefined) return standingLeadToolsOf(spec);
+  // ADR-0047: the project lead's chat has its own set, in place of the assistant's.
+  const chat = leadChatToolsOf(spec);
+  if (chat.length > 0) return chat;
   return spec.leadTools === undefined ? [] : managedToolNames(spec);
+}
+
+/** Which tool set a spec is offered: its schemas and descriptions differ by set. */
+function toolSetOf(spec: ToolSpec): 'standing' | 'chat' | 'lead' {
+  if (spec.standingLeadTools !== undefined) return 'standing';
+  return leadChatToolsOf(spec).length > 0 ? 'chat' : 'lead';
 }
 
 /**
@@ -133,21 +150,26 @@ export function offeredToolNames(spec: ToolSpec): readonly string[] {
  * (`additionalProperties: false`), and the `$schema` key is dropped: the model gets a plain schema.
  */
 export function toolInputSchema(
-  name: LeadToolName | StandingLeadToolName,
-  standing = false,
+  name: LeadToolName | StandingLeadToolName | LeadChatToolName,
+  standing: boolean | 'chat' = false,
 ): Record<string, unknown> {
-  // A standing turn's tools carry `runId` (ADR-0044 §5); the lead's own tools of the same name do not.
-  const contract = standing
-    ? StandingLeadToolInputs[name as StandingLeadToolName]
-    : LeadToolInputs[name as LeadToolName];
+  // A standing turn's tools carry `runId` (ADR-0044 §5); the lead's own tools of the same name do
+  // not. The chat's `ask_owner` is its own (ADR-0047 §4), not the review loop's.
+  const contract =
+    standing === 'chat'
+      ? LeadChatToolInputs[name as LeadChatToolName]
+      : standing
+        ? StandingLeadToolInputs[name as StandingLeadToolName]
+        : LeadToolInputs[name as LeadToolName];
   const { $schema: _ignored, ...schema } = z.toJSONSchema(contract) as Record<string, unknown>;
   return { ...schema, additionalProperties: false };
 }
 
 function descriptionOf(spec: ToolSpec, name: string): string {
-  if (spec.standingLeadTools === undefined) return DESCRIPTIONS[name as LeadToolName];
-  if (name === 'ask_owner' || name === 'yield_lead')
-    return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
+  const set = toolSetOf(spec);
+  if (set === 'chat' && isLeadChatOwnTool(name)) return LEAD_CHAT_OWN_TOOL_DESCRIPTIONS[name];
+  if (set !== 'standing') return DESCRIPTIONS[name as LeadToolName];
+  if (isStandingLeadOwnTool(name)) return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
   return standingTicketToolDescription(
     name as StandingLeadTicketToolName,
     DESCRIPTIONS[name as LeadToolName],
@@ -160,8 +182,8 @@ export function dynamicToolsFor(spec: ToolSpec): DynamicToolSpec[] {
     name,
     description: descriptionOf(spec, name),
     inputSchema: toolInputSchema(
-      name as LeadToolName | StandingLeadToolName,
-      spec.standingLeadTools !== undefined,
+      name as LeadToolName | StandingLeadToolName | LeadChatToolName,
+      toolSetOf(spec) === 'chat' ? 'chat' : toolSetOf(spec) === 'standing',
     ),
   }));
 }
@@ -195,14 +217,18 @@ export async function callLeadTool(
   params: unknown,
 ): Promise<DynamicToolCallResult> {
   const call = CallSchema.safeParse(params);
-  const handler = spec.standingLeadTools ?? spec.leadTools;
+  const handler =
+    spec.standingLeadTools ??
+    (toolSetOf(spec) === 'chat' ? spec.leadChatTools : undefined) ??
+    spec.leadTools;
   if (!call.success || handler === undefined || call.data.namespace !== null) {
     return answer(NOT_OFFERED, false);
   }
   const name = offeredToolNames(spec).find((offered) => offered === call.data.tool);
   if (name === undefined) return answer(NOT_OFFERED, false);
   try {
-    // The handler of a standing turn takes its own names; the lead's takes `LeadToolName`s. The
+    // The handler of a standing turn or a chat takes its own names; the lead's takes
+    // `LeadToolName`s. The
     // set offered above is the one the handler was made for.
     const reply = await (handler as (n: string, input: unknown) => Promise<string>)(
       name,

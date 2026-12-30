@@ -12,7 +12,9 @@ import {
 } from '../workspace/project-lead.js';
 import { LeadToolInputs, REROUTE_FIX_SHAPE, refineRerouteFix } from './orchestration.js';
 import type { LeadToolName } from './orchestration.js';
+import { DecisionReasonSchema } from '../workspace/lead-autonomy.js';
 import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
+import type { ManagedAgentSpec } from '../adapters/managed.js';
 
 /**
  * ADR-0044 §5, §8 step 5: the tools of a standing lead's turn. A standing lead serves one project
@@ -58,8 +60,18 @@ export const STANDING_LEAD_TOOL_NAMES = [
   ...STANDING_LEAD_TICKET_TOOL_NAMES,
   'ask_owner',
   'yield_lead',
+  // ADR-0048 §3: admits a queued start request (or, by `ticketId`, a READY ticket). Project-scoped,
+  // so it takes no `runId`. Offered only when the spec says so (`standingLeadToolsOf`).
+  'start_ticket',
 ] as const;
 export type StandingLeadToolName = (typeof STANDING_LEAD_TOOL_NAMES)[number];
+
+/** The standing lead's tools that are not a run's lead tool: they take no lead handler's input. */
+export type StandingLeadOwnToolName = 'ask_owner' | 'yield_lead' | 'start_ticket';
+
+export function isStandingLeadOwnTool(name: string): name is StandingLeadOwnToolName {
+  return name === 'ask_owner' || name === 'yield_lead' || name === 'start_ticket';
+}
 
 /**
  * ADR-0046 §6, §16: the standing lead's tools in a project of this autonomy mode. Strict offers
@@ -70,8 +82,22 @@ export type StandingLeadToolName = (typeof STANDING_LEAD_TOOL_NAMES)[number];
 export function standingLeadToolsFor(
   autonomy: LeadAutonomy | undefined,
 ): readonly StandingLeadToolName[] {
-  if (autonomy === 'guided' || autonomy === 'open') return STANDING_LEAD_TOOL_NAMES;
-  return STANDING_LEAD_TOOL_NAMES.filter((name) => !isAutonomyToolName(name));
+  const set = STANDING_LEAD_TOOL_NAMES.filter((name) => name !== 'start_ticket');
+  if (autonomy === 'guided' || autonomy === 'open') return set;
+  return set.filter((name) => !isAutonomyToolName(name));
+}
+
+/**
+ * The standing lead's tools for one turn's spec: `standingLeadToolsFor` of its autonomy mode, plus
+ * `start_ticket` when the server set `standingLeadStartTickets` (ADR-0048 §3). Both adapters call
+ * this, so a later flag needs no adapter change. Without the flag a turn's tools are exactly those
+ * of before ADR-0048.
+ */
+export function standingLeadToolsOf(
+  spec: Pick<ManagedAgentSpec, 'leadAutonomy' | 'standingLeadStartTickets'>,
+): readonly StandingLeadToolName[] {
+  const base = standingLeadToolsFor(spec.leadAutonomy);
+  return spec.standingLeadStartTickets === true ? [...base, 'start_ticket'] : base;
 }
 
 const AUTONOMY_NAMES: readonly string[] = [
@@ -106,6 +132,33 @@ export const StandingAskOwnerInputSchema = z.strictObject({
   question: ProjectLeadQuestionTextSchema,
 });
 
+/** The fields of `start_ticket` (ADR-0048 §3). `reason` is shown to the owner. */
+const START_TICKET_SHAPE = {
+  /** A queued start request of the lead's project (the owner's consent). */
+  requestId: z.string().min(1).max(128).optional(),
+  /**
+   * A READY ticket of the lead's project with no start request: only where the owner chose Full
+   * auto (ADR-0048 §3, owner decision 2026-12-30). The engine refuses it everywhere else.
+   */
+  ticketId: z.string().min(1).max(128).optional(),
+  reason: DecisionReasonSchema,
+};
+
+/**
+ * `start_ticket`: exactly one of `requestId` and `ticketId`, and a reason. The engine checks the
+ * slots, the pressure hold, the request's state and the project before it admits anything.
+ */
+export const StartTicketInputSchema = z.strictObject(START_TICKET_SHAPE).superRefine((v, issue) => {
+  if ((v.requestId === undefined) === (v.ticketId === undefined)) {
+    issue.addIssue({
+      code: 'custom',
+      path: ['requestId'],
+      message: 'give either requestId or ticketId',
+    });
+  }
+});
+export type StartTicketInput = z.infer<typeof StartTicketInputSchema>;
+
 /**
  * The input schema of each standing tool: the lead's own schema plus `runId` for a ticket tool.
  * The model sees these; the engine's handler still validates its own part again.
@@ -133,6 +186,7 @@ export const StandingLeadToolInputs = {
   classify_ticket: LeadToolInputs.classify_ticket.extend({ runId: RunIdSchema }),
   ask_owner: StandingAskOwnerInputSchema,
   yield_lead: YieldLeadInputSchema,
+  start_ticket: StartTicketInputSchema,
 } as const satisfies Record<StandingLeadToolName, z.ZodType>;
 
 /** Added to each ticket tool's own description in a standing turn. */
@@ -158,8 +212,10 @@ export function standingTicketToolDescription(
 
 /** What the model is told about the two tools only a standing lead has. */
 export const STANDING_LEAD_OWN_TOOL_DESCRIPTIONS: Readonly<
-  Record<'ask_owner' | 'yield_lead', string>
+  Record<StandingLeadOwnToolName, string>
 > = {
+  start_ticket:
+    'Start one ticket of this project, with a short reason the owner can read: pass requestId, a start request from the queue in your brief. Only where the owner chose Full auto may you pass ticketId instead, for a ticket in Ready. The control plane refuses a start when no slot is free, when new starts are on hold, or when the request or ticket is no longer waiting. You may leave slots empty. No runId.',
   ask_owner: `Ask the owner one question that stays until they answer (runId, and a question of at most ${PROJECT_LEAD_QUESTION_MAX_CHARS} characters). The owner's answer wakes you in a later turn. At most ${PROJECT_LEAD_MAX_OPEN_QUESTIONS} questions are open at once; ask only what you cannot decide yourself. Keep working on what you can.`,
   yield_lead: `End this turn. Pass runId, handledEventIds (the ids of the events in your brief that you dealt with, at most ${PROJECT_LEAD_MAX_BATCH_EVENTS}), and noteUpdates (at most ${PROJECT_LEAD_MAX_NOTE_UPDATES} changes to your notes: {op:"add",text,sources?}, {op:"replace",noteId,text} or {op:"remove",noteId}). Events you do not name go back to the queue. If any part is refused, nothing changes and you can call it again. No other field is accepted.`,
 };

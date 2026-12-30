@@ -5,6 +5,7 @@ import { DockerImageRefSchema } from '../execution/execution.js';
 import { ManagedProviderIdSchema } from '../domain/provider.js';
 import { WorkflowNodeIdSchema } from './node-id.js';
 import { LeadAutonomySchema } from './lead-autonomy.js';
+import { ConcurrentTicketsSettingSchema } from './capacity.js';
 import { TICKET_TYPE_REASON_MAX, TicketTypeSchema, TicketTypeSourceSchema } from './ticket-type.js';
 import { BranchStrategySchema, TicketBranchPrefsSchema } from './branching.js';
 import { GitCommitSchema } from '../orchestration/orchestration.js';
@@ -540,6 +541,11 @@ export const ProjectAgentSetupSchema = z.object({
    * or `open` (also adds blocks). Absent: `strict`. Only the owner's own routes write it.
    */
   leadAutonomy: LeadAutonomySchema.optional(),
+  /**
+   * ADR-0048 §2: the owner's cap on tickets running at once under the standing lead, `auto` or 1
+   * to 8. Absent: `auto`. Only the owner's own routes write it; no lead tool changes it.
+   */
+  concurrentTickets: ConcurrentTicketsSettingSchema.optional(),
   updatedAt: IsoTimestampSchema,
 });
 export type ProjectAgentSetup = z.infer<typeof ProjectAgentSetupSchema>;

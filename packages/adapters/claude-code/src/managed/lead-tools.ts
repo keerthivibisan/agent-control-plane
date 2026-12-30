@@ -1,5 +1,10 @@
 import {
+  isStandingLeadOwnTool,
+  LEAD_CHAT_OWN_TOOL_DESCRIPTIONS,
+  LEAD_CHAT_TOOL_NAMES,
   LEAD_TOOL_NAMES,
+  isLeadChatOwnTool,
+  LeadChatToolInputs,
   LeadToolInputs,
   STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
   STANDING_LEAD_TOOL_NAMES,
@@ -8,6 +13,8 @@ import {
   StandingLeadToolInputs,
 } from '@acp/core';
 import type {
+  LeadChatToolHandler,
+  LeadChatToolName,
   LeadToolHandler,
   LeadToolName,
   StandingLeadToolHandler,
@@ -334,10 +341,9 @@ export function standingLeadToolDefinitions(
     }
   };
   return STANDING_LEAD_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => {
-    const description =
-      name === 'ask_owner' || name === 'yield_lead'
-        ? STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name]
-        : standingTicketToolDescription(name, DESCRIPTIONS[name]);
+    const description = isStandingLeadOwnTool(name)
+      ? STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name]
+      : standingTicketToolDescription(name, DESCRIPTIONS[name]);
     return tool(name, description, StandingLeadToolInputs[name].shape, run(name));
   });
 }
@@ -351,6 +357,43 @@ export function createStandingLeadToolServer(
     name: LEAD_MCP_SERVER_NAME,
     version: '1.0.0',
     tools: standingLeadToolDefinitions(handler, names),
+    alwaysLoad: true,
+  });
+}
+
+/**
+ * ADR-0047: the project lead's chat tools. The assistant's tools keep their descriptions and
+ * schemas; the chat's own tools take theirs from core, so both adapters say the same.
+ */
+export function leadChatToolDefinitions(
+  handler: LeadChatToolHandler,
+  names: readonly LeadChatToolName[] = LEAD_CHAT_TOOL_NAMES,
+): LeadToolDefinitions {
+  const run = (name: LeadChatToolName) => async (args: unknown) => {
+    try {
+      return text(await handler(name, args));
+    } catch (error) {
+      const detail = error instanceof Error ? cleanFreeText(error.message, 300) : null;
+      return text(detail === null ? `${REFUSED}.` : `${REFUSED}: ${detail}`, true);
+    }
+  };
+  return LEAD_CHAT_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => {
+    const description = isLeadChatOwnTool(name)
+      ? LEAD_CHAT_OWN_TOOL_DESCRIPTIONS[name]
+      : DESCRIPTIONS[name];
+    return tool(name, description, LeadChatToolInputs[name].shape, run(name));
+  });
+}
+
+/** The in-process MCP server (`mcpServers.acp`) of the project lead's chat. */
+export function createLeadChatToolServer(
+  handler: LeadChatToolHandler,
+  names: readonly LeadChatToolName[] = LEAD_CHAT_TOOL_NAMES,
+): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({
+    name: LEAD_MCP_SERVER_NAME,
+    version: '1.0.0',
+    tools: leadChatToolDefinitions(handler, names),
     alwaysLoad: true,
   });
 }

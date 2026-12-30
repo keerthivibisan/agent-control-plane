@@ -198,7 +198,10 @@ describe('lead autonomy tools (ADR-0046 §6, §16)', () => {
     for (const tool of AUTONOMY) expect(strict.map((t) => t.name)).not.toContain(tool);
     for (const mode of ['guided', 'open'] as const) {
       const tools = standingLeadToolDefinitions(handler, standingLeadToolsFor(mode));
-      expect(tools.map((t) => t.name)).toEqual([...STANDING_LEAD_TOOL_NAMES]);
+      // ADR-0048 §3: `start_ticket` is offered only with `standingLeadStartTickets`.
+      expect(tools.map((t) => t.name)).toEqual(
+        STANDING_LEAD_TOOL_NAMES.filter((name) => name !== 'start_ticket'),
+      );
       for (const name of AUTONOMY) {
         const keys = Object.keys((tools.find((t) => t.name === name)?.inputSchema ?? {}) as object);
         expect(keys).toContain('runId');

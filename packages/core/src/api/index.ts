@@ -8,4 +8,7 @@ export * from './activity.js';
 export * from './conflict-resolution.js';
 export * from './code-map.js';
 export * from './assistant.js';
+export * from './lead-chat.js';
+export * from './capacity.js';
+export * from './issues.js';
 export * from './project-lead.js';

@@ -5,6 +5,7 @@ import type {
   ToolUseCategory,
 } from '../orchestration/orchestration.js';
 import type { StandingLeadToolHandler } from '../orchestration/standing-lead-tools.js';
+import type { LeadChatToolHandler } from '../orchestration/lead-chat-tools.js';
 import type { ManagedProviderId } from '../domain/provider.js';
 import type { ApprovalMode } from '../workspace/workspace.js';
 import type { LeadAutonomy } from '../workspace/lead-autonomy.js';
@@ -57,6 +58,18 @@ export interface ManagedAgentSpec {
    * `yield_lead`), answered by this handler. Never set together with `leadTools`.
    */
   standingLeadTools?: StandingLeadToolHandler;
+  /**
+   * ADR-0048 §3: a standing turn is also offered `start_ticket` (`standingLeadToolsOf`). Only with
+   * `standingLeadTools`; absent or false, the turn's tools are those of before ADR-0048.
+   */
+  standingLeadStartTickets?: boolean;
+  /**
+   * ADR-0047 §2, §4: the project lead's chat. Set only on an `assistant` agent, in place of
+   * `leadTools`: the agent gets the chat's tools (`LEAD_CHAT_TOOL_NAMES`: the assistant's tools,
+   * the board tools, `update_notes` and `propose_workflow_change`), answered by this handler.
+   * Absent: the assistant keeps exactly its ADR-0035 tools.
+   */
+  leadChatTools?: LeadChatToolHandler;
   /**
    * Project context (ADR-0012 amendment): the chosen context files' text, read by the server from
    * the repository, appended to the system prompt. At most `MAX_CONTEXT_BYTES`.

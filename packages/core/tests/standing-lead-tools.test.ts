@@ -23,11 +23,13 @@ import { PostProjectLeadAnswerRequestSchema } from '../src/api/project-lead.js';
  */
 
 describe('the standing lead tool set', () => {
-  it('is the run-scoped ticket tools plus ask_owner and yield_lead, all with a schema', () => {
+  it('is the run-scoped ticket tools plus ask_owner, yield_lead and start_ticket, all with a schema', () => {
     expect([...STANDING_LEAD_TOOL_NAMES]).toEqual([
       ...STANDING_LEAD_TICKET_TOOL_NAMES,
       'ask_owner',
       'yield_lead',
+      // ADR-0048 §3: offered only when the spec asks for it (`standingLeadToolsOf`).
+      'start_ticket',
     ]);
     for (const name of STANDING_LEAD_TOOL_NAMES) {
       expect(StandingLeadToolInputs[name]).toBeDefined();
