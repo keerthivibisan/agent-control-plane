@@ -223,28 +223,74 @@
 
       <section class="alt" id="demo" aria-labelledby="demo-title">
         <div class="wrap">
-          <div class="demo-grid">
+          <div class="head demo-head">
+            <p class="eyebrow">Demo</p>
             <h2 id="demo-title">See it in action</h2>
-            <figure class="demo-video">
-              <div class="frame">
-                <video
-                  controls
-                  preload="metadata"
-                  playsinline
-                  width="1280"
-                  height="720"
-                  poster="assets/video/acp-demo-poster.jpg"
-                >
-                  <source src="assets/video/acp-demo.mp4" type="video/mp4" />
-                  Your browser cannot play this video.
-                  <a href="assets/video/acp-demo.mp4">Download the demo video (MP4, 4.8 MB)</a>.
-                </video>
-              </div>
-              <figcaption>
-                97-second walkthrough: three tickets, three agent teams, you review and merge.
-              </figcaption>
-            </figure>
+            <p class="lede">
+              Ninety-seven seconds, start to finish: three tickets go in, three agent teams work
+              them, and you step in only to review and merge.
+            </p>
           </div>
+          <figure class="demo-video">
+            <div class="frame">
+              <video
+                controls
+                preload="metadata"
+                playsinline
+                width="1280"
+                height="720"
+                poster="assets/video/acp-demo-poster.jpg"
+              >
+                <source src="assets/video/acp-demo.mp4" type="video/mp4" />
+                Your browser cannot play this video.
+                <a href="assets/video/acp-demo.mp4">Download the demo video (MP4, 4.8 MB)</a>.
+              </video>
+            </div>
+            <nav aria-label="Chapters of the demo video">
+              <ol class="chaps">
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="0"
+                    aria-label="Play from 0:00: The board"
+                  >
+                    <span class="t">0:00</span><span class="l">The board</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="14"
+                    aria-label="Play from 0:14: Agents, workflow, checks"
+                  >
+                    <span class="t">0:14</span><span class="l">Agents, workflow, checks</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="39"
+                    aria-label="Play from 0:39: One ticket, start to merge"
+                  >
+                    <span class="t">0:39</span><span class="l">One ticket, start to merge</span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    class="chap"
+                    type="button"
+                    data-t="69"
+                    aria-label="Play from 1:09: You stay in control"
+                  >
+                    <span class="t">1:09</span><span class="l">You stay in control</span>
+                  </button>
+                </li>
+              </ol>
+            </nav>
+          </figure>
         </div>
       </section>
 
