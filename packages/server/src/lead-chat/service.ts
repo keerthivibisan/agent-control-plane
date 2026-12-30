@@ -28,6 +28,7 @@ import {
   type LeadChatProposalKind,
   type LeadChatSessionDto,
   type LeadChatSessionStatus,
+  type LeadChatStartCardDto,
   type LeadChatStreamEvent,
 } from '@acp/core/api';
 import { agentBudgetUsage, EMPTY_LEDGER, isOverBudget, recordUsage } from '@acp/orchestrator';
@@ -57,6 +58,13 @@ import {
   type CheckedProposal,
   type ProposalWriters,
 } from './proposals.js';
+import {
+  createBoardTools,
+  newBoardChatState,
+  type BoardChatState,
+  type BoardToolContext,
+  type BoardToolDeps,
+} from './board-tools.js';
 import { leadChatFirstPrompt, noteLine, type LeadChatBriefInput } from './brief.js';
 import {
   capAnswer,
@@ -106,7 +114,19 @@ export interface LeadChatVm {
   dropCheckout(project: ProjectRef): Promise<void>;
 }
 
-export interface LeadChatServiceDeps extends Omit<LeadChatToolSources, 'skills' | 'agents'> {
+/**
+ * ADR-0047 §4, §5: what the chat's board tools need beyond the lead's notes. `board` and `lead`
+ * come from `LeadChatServiceDeps`; the rest is wired in the composition root.
+ */
+export type LeadChatBoardDeps = Pick<
+  BoardToolDeps,
+  'playbooksOf' | 'leadActive' | 'queueStart' | 'capacityWords'
+>;
+
+export interface LeadChatServiceDeps
+  extends Omit<LeadChatToolSources, 'skills' | 'agents' | 'board'>, LeadChatBoardDeps {
+  /** The board's own functions: the tools call them, so every board rule applies. */
+  board: LeadChatToolSources['board'] & BoardToolDeps['board'];
   /** The ADR-0018 writers, also listed by `project_info`. */
   skills: ProposalWriters['skills'];
   agents: ProposalWriters['agents'];
@@ -114,7 +134,7 @@ export interface LeadChatServiceDeps extends Omit<LeadChatToolSources, 'skills' 
    * ADR-0047 §3: the lead's stored notes. The brief of a chat reads them and `update_notes` writes
    * them, through the repository and its caps (the same as `yield_lead`'s).
    */
-  lead: Pick<ProjectLeadRepositories, 'leads' | 'notes'>;
+  lead: Pick<ProjectLeadRepositories, 'leads' | 'notes' | 'questions'>;
   adapters: ReadonlyMap<ManagedProviderId, ManagedExecutionAdapter>;
   /** The provider's availability (the control service's cached check, CX-4). */
   checkProvider: (provider: ManagedProviderId) => Promise<ProviderAvailability>;
@@ -154,6 +174,13 @@ export interface LeadChatService {
   end(projectId: string): void;
   apply(projectId: string, proposalId: string): Promise<LeadChatProposalDto>;
   discard(projectId: string, proposalId: string): LeadChatProposalDto;
+  /**
+   * ADR-0047 §5: the owner's Approve of a Start card (the same as the Start click, or a start
+   * request when the standing lead is on) and the Discard. A refused start leaves the card
+   * `failed` with its sentence, not an error.
+   */
+  approveCard(projectId: string, cardId: string): Promise<LeadChatStartCardDto>;
+  discardCard(projectId: string, cardId: string): LeadChatStartCardDto;
   /**
    * The stream: the snapshot (status and pending proposals) or, with `lastEventId` inside the
    * current session's buffer, the events after it; then live events until `unsubscribe`.
@@ -254,6 +281,8 @@ interface Session {
   used: number;
   lastActivity: number;
   proposals: Map<string, Proposal>;
+  /** ADR-0047 §4: what the board tools keep for this chat: counts and Start cards. */
+  board: BoardChatState;
   /** The repository map's commit, for `code_map` (the latest ready map when the chat started). */
   mapCommit: string | null;
   providerSessionId: string | null;
@@ -281,6 +310,17 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
   const newId = deps.newId ?? (() => randomUUID());
   const idleMs = deps.idleMs ?? LEAD_CHAT_IDLE_MS;
   const budgetLimit = deps.budgetTokens ?? LEAD_CHAT_BUDGET_TOKENS;
+  const boardTools = createBoardTools({
+    board: deps.board,
+    lead: deps.lead,
+    playbooksOf: deps.playbooksOf,
+    leadActive: deps.leadActive,
+    queueStart: deps.queueStart,
+    ...(deps.capacityWords !== undefined && { capacityWords: deps.capacityWords }),
+    now: deps.now,
+    newId,
+    logger,
+  });
   const sessions = new Map<string, Session>();
   /**
    * ADR-0043: the VM steps of a project's chats (checkout, stop, drop) run one after another, so a
@@ -395,6 +435,7 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
       c.sessionId = null;
     }
     s.proposals.clear();
+    s.board.cards.clear();
     logger.log('info', 'lead chat session ended', {
       projectId: s.project.id,
       sessionId: s.id,
@@ -716,6 +757,17 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
     );
   }
 
+  /** The chat's side of the board tools: what to show the owner when one of them acts. */
+  function boardContext(s: Session): BoardToolContext {
+    return {
+      projectId: s.project.id,
+      sessionId: s.id,
+      state: s.board,
+      action: (action) => emit(s.project.id, { type: 'board', action }),
+      card: (card) => emit(s.project.id, { type: 'start-card', card }),
+    };
+  }
+
   async function tool(s: Session, name: LeadChatToolName, raw: unknown): Promise<string> {
     if (!isLeadChatTool(name)) throw new Error("The project lead's chat cannot use this tool.");
     if (s.ending) throw new Error('This chat has ended.');
@@ -740,9 +792,16 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
         return proposeTool(s, 'agent', parseTool(name, raw));
       case 'update_notes':
         return updateNotes(s, parseTool(name, raw));
+      case 'create_ticket':
+      case 'update_ticket':
+      case 'move_ticket':
+      case 'comment_ticket':
+      case 'ask_owner':
+      case 'queue_ticket':
+        return boardTools.run(boardContext(s), name, parseTool(name, raw));
       default:
-        // The board tools (ADR-0047 §4) and workflow proposals (§6) are offered by core's list but
-        // answered by later phases of 0.7.0; until then the chat says so, and nothing happens.
+        // `view_playbook` and `propose_workflow_change` (ADR-0047 §6) are offered by core's list but
+        // answered by a later phase of 0.7.0; until then the chat says so, and nothing happens.
         logger.log('info', 'lead chat tool not available', {
           projectId: s.project.id,
           sessionId: s.id,
@@ -1018,6 +1077,7 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
         used: 0,
         lastActivity: deps.now().getTime(),
         proposals: new Map(),
+        board: newBoardChatState(),
         mapCommit: null,
         providerSessionId: null,
       };
@@ -1132,6 +1192,29 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
       return { ...proposal.dto };
     },
 
+    async approveCard(projectId, cardId) {
+      const s = sessionOrThrow(projectId);
+      touch(s);
+      const card = await boardTools.approve(boardContext(s), cardId);
+      void tell(
+        s,
+        card.state === 'failed'
+          ? `The owner approved the start of ${card.ticketKey}, but it was refused: ${card.problem ?? 'unknown problem'}`
+          : card.state === 'queued'
+            ? `The owner approved the start of ${card.ticketKey}. It waits in the project's queue for the standing lead.`
+            : `The owner approved the start of ${card.ticketKey}. The run began.`,
+      );
+      return card;
+    },
+
+    discardCard(projectId, cardId) {
+      const s = sessionOrThrow(projectId);
+      touch(s);
+      const card = boardTools.discard(boardContext(s), cardId);
+      void tell(s, `The owner discarded the Start card for ${card.ticketKey}.`);
+      return card;
+    },
+
     subscribe(projectId, listener, lastEventId) {
       const c = channel(projectId);
       const s = sessions.get(projectId);
@@ -1151,6 +1234,11 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
         for (const p of s?.proposals.values() ?? []) {
           if (p.dto.state === 'pending') {
             replay.push({ event: { type: 'proposal', proposal: { ...p.dto } }, id: seq });
+          }
+        }
+        for (const c of s?.board.cards.values() ?? []) {
+          if (c.dto.state === 'pending') {
+            replay.push({ event: { type: 'start-card', card: { ...c.dto } }, id: seq });
           }
         }
       }

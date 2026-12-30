@@ -1,4 +1,5 @@
 import express, { type Express } from 'express';
+import { createRedesignRepositories } from '@acp/db';
 import request from 'supertest';
 import { CSRF_HEADER, type LeadChatStreamEvent } from '@acp/core/api';
 import { createLeadChatService, type LeadChatServiceDeps } from '../../src/lead-chat/index.js';
@@ -50,8 +51,17 @@ export async function setupLeadChat(
     [s.fake.adapter.provider, s.fake.adapter],
     ...(s.codex !== undefined ? ([[s.codex.adapter.provider, s.codex.adapter]] as const) : []),
   ]);
+  const playbooks = createRedesignRepositories(s.db, { now: () => s.clock.now }).playbooks;
   const assistant = createLeadChatService({
     lead: s.lead,
+    // The board tools (ADR-0047 §4, §5): the real board and lead repositories; the standing lead
+    // counts as working when its row is on (dispatch is not under test here).
+    playbooksOf: (projectId) => playbooks.list(projectId),
+    leadActive: (projectId) => s.lead.leads.get(projectId)?.enabled === true,
+    queueStart: (projectId, ticketId) => {
+      const lead = s.lead.leads.ensure(projectId);
+      return { requestId: s.lead.startRequests.enqueue(lead.id, ticketId).id };
+    },
     adapters,
     checkProvider: (provider) => s.control.checkProvider(provider),
     projectOf: (projectId) => s.repos.projects.getById(projectId),
@@ -103,6 +113,7 @@ export async function setupLeadChat(
   return {
     ...s,
     assistant,
+    playbooks,
     skills,
     agents,
     app,

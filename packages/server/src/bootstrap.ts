@@ -674,6 +674,15 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const assistant = createLeadChatService({
     sessions,
     lead: projectLeadRepos,
+    // ADR-0047 §4, §5: the chat's board tools. An Approve is a plain Start while the standing lead
+    // is off, and a start request (origin and capacity: P5) while it works.
+    playbooksOf: (projectId) => redesignRepos.playbooks.list(projectId),
+    leadActive: (projectId) =>
+      leadDispatch && projectLeadRepos.leads.get(projectId)?.enabled === true,
+    queueStart: (projectId, ticketId) => {
+      const lead = projectLeadRepos.leads.ensure(projectId);
+      return { requestId: projectLeadRepos.startRequests.enqueue(lead.id, ticketId).id };
+    },
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),

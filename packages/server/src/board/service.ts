@@ -195,7 +195,17 @@ export interface BoardService {
   contextCandidates(projectId: string): Promise<ContextCandidateDto[]>;
   board(projectId: string): Promise<BoardDto>;
   listTickets(projectId: string): TicketCardDto[];
-  createTicket(projectId: string, body: unknown): Promise<TicketDto>;
+  /**
+   * `author` `lead` (ADR-0047 §4): the project lead's chat made it. The ticket is the same, in
+   * `BACKLOG`; a type the chat gives is only a proposal (source `lead`, the floor ignores it until
+   * the owner keeps it), and a note by author `lead` records who made it.
+   */
+  createTicket(projectId: string, body: unknown, author?: 'owner' | 'lead'): Promise<TicketDto>;
+  /**
+   * ADR-0047 §4: how many tickets the chat made in this project since `sinceIso`, for its daily
+   * cap. Counted from the notes `createTicket` wrote, so a restart does not reset it.
+   */
+  leadTicketsCreatedSince(projectId: string, sinceIso: string): number;
   ticket(ticketId: string): TicketDetailDto;
   updateTicket(ticketId: string, body: unknown): TicketDetailDto;
   /**
@@ -213,6 +223,8 @@ export interface BoardService {
    */
   standingTicketOf(projectId: string): string | null;
   addComment(ticketId: string, body: unknown): TicketCommentDto;
+  /** ADR-0047 §4: a comment by author `lead` (the chat's `comment_ticket`); the chat checks the caps. */
+  addLeadComment(ticketId: string, text: string): TicketCommentDto;
   /** ADR-0026 §1: the Conversation tab's timeline, built from records. */
   activity(ticketId: string): TicketActivityDto;
   /**
@@ -291,6 +303,9 @@ export interface BoardServiceDeps {
    */
   standingLead?: Pick<StandingLead, 'serves' | 'isStanding'>;
 }
+
+/** The note the chat's `create_ticket` leaves (author `lead`); `leadTicketsCreatedSince` counts it. */
+const LEAD_CREATED_NOTE = 'Created by the project lead in its chat.';
 
 /** Run states in which the ticket's run still works or waits for the owner (not terminal). */
 const TERMINAL_RUN: ReadonlySet<RunStatus> = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
@@ -1023,22 +1038,45 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       return ticketsOf(projectId).map(toCard);
     },
 
-    async createTicket(projectId, body) {
+    async createTicket(projectId, body, author = 'owner') {
       project(projectId);
       const input = CreateTicketRequestSchema.parse(body);
       await setupFor(projectId);
       // RL-H, ADR-0025: the ticket, its own run options and branch settings are stored together.
       // ADR-0046 §6.4: no type means the owner left it to the lead: `feature` is stored, with the
-      // source `default`, so only then may the lead propose another. A given type is the owner's.
+      // source `default`, so only then may the lead propose another. A given type is the owner's;
+      // one the chat gives is the lead's proposal (ADR-0047 §4), not the owner's.
       const { type, ...rest } = input;
-      const ticket = loop.ticketBranchPrefs.insert({
-        projectId,
-        ...rest,
-        ...(type !== undefined && { type }),
-        typeSource: type === undefined ? 'default' : 'owner',
+      const ticket = withTransaction(deps.db, () => {
+        const made = loop.ticketBranchPrefs.insert({
+          projectId,
+          ...rest,
+          ...(type !== undefined && { type }),
+          typeSource: type === undefined ? 'default' : author === 'lead' ? 'lead' : 'owner',
+        });
+        if (author === 'lead') {
+          ws.comments.insert({
+            ticketId: made.id,
+            author: 'lead',
+            body: LEAD_CREATED_NOTE,
+            kind: 'note',
+          });
+        }
+        return made;
       });
       notice('tickets-changed', { projectId, ticketId: ticket.id });
       return toTicketDto(ticket);
+    },
+
+    leadTicketsCreatedSince(projectId, sinceIso) {
+      project(projectId);
+      return ticketsOf(projectId).filter(
+        (t) =>
+          t.createdAt >= sinceIso &&
+          ws.comments
+            .listForTicket(t.id)
+            .some((c) => c.author === 'lead' && c.body === LEAD_CREATED_NOTE),
+      ).length;
     },
 
     ticket: detail,
@@ -1364,6 +1402,19 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       const { comment, attachments } = added;
       notice('tickets-changed', { projectId: ticket.projectId, ticketId });
       return toCommentDto(comment, attachments);
+    },
+
+    addLeadComment(ticketId, text) {
+      const ticket = ticketOrThrow(ticketId);
+      const input = TicketCommentRequestSchema.parse({ body: text });
+      const comment = ws.comments.insert({
+        ticketId,
+        author: 'lead',
+        body: input.body,
+        kind: 'comment',
+      });
+      notice('tickets-changed', { projectId: ticket.projectId, ticketId });
+      return toCommentDto(comment, []);
     },
 
     activity(ticketId) {

@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import {
   LeadChatProposalDtoSchema,
   LeadChatSessionDtoSchema,
+  LeadChatStartCardDtoSchema,
   type LeadChatStreamEvent,
 } from '@acp/core/api';
 import type { LeadChatService } from '../lead-chat/index.js';
@@ -62,6 +63,16 @@ export function createLeadChatRouter(deps: LeadChatRouterDeps): Router {
   router.post(paths('/proposals/:id/discard'), csrf, (req, res) => {
     const dto = deps.assistant.discard(pid(req), param(req.params['id']));
     res.json(out(LeadChatProposalDtoSchema, dto));
+  });
+
+  // ADR-0047 §5: the owner's decision on a Start card.
+  router.post(paths('/cards/:id/approve'), csrf, async (req, res) => {
+    const dto = await deps.assistant.approveCard(pid(req), param(req.params['id']));
+    res.json(out(LeadChatStartCardDtoSchema, dto));
+  });
+  router.post(paths('/cards/:id/discard'), csrf, (req, res) => {
+    const dto = deps.assistant.discardCard(pid(req), param(req.params['id']));
+    res.json(out(LeadChatStartCardDtoSchema, dto));
   });
 
   router.get(paths('/stream'), (req, res) => {
