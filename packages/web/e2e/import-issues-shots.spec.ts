@@ -125,6 +125,12 @@ async function shoot(page: Page, name: string, reveal?: () => Promise<void>): Pr
       await page.setViewportSize({ width: size.width, height: size.height });
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
       await page.waitForTimeout(400);
+      // Ticking a row scrolls the dialog's body; start every picture from its top.
+      await page.evaluate(() => {
+        document
+          .querySelector('[data-testid="import-issues"] .overflow-y-auto')
+          ?.scrollTo({ top: 0 });
+      });
       await reveal?.();
       await page.screenshot({
         path: resolve(DIR ?? '.', `issues-${name}-${size.name}-${scheme}.png`),

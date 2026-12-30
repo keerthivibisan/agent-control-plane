@@ -23,6 +23,8 @@ export function Dialog({
   testId,
   wide = false,
   closeLabel,
+  placement = 'top',
+  footer,
 }: {
   title: string;
   description?: ReactNode;
@@ -32,7 +34,16 @@ export function Dialog({
   wide?: boolean;
   /** Accessible name of a close (×) button in the corner; no button without it. */
   closeLabel?: string;
+  /**
+   * `top` (the default) sits near the top and grows with its content. `centered` is for a dialog
+   * with a long list: it is centred below the top bar and the demo banner, its body scrolls inside
+   * it, and on a phone it is a full-height sheet. Both keep `footer` in view.
+   */
+  placement?: 'top' | 'centered';
+  /** Buttons that stay in view under a scrolling body (`centered`), else just below the body. */
+  footer?: ReactNode;
 }) {
+  const sheet = placement === 'centered';
   const panelRef = useRef<HTMLDivElement>(null);
   // Whatever had focus before the dialog opened gets it back when the dialog goes away (Radix only
   // does this for its own Trigger). Radix runs the close autofocus just after unmount (next tick).
@@ -60,7 +71,11 @@ export function Dialog({
     >
       <RadixDialog.Portal>
         {/* The overlay is also the scroll container, so a tall dialog scrolls with the wheel. */}
-        <RadixDialog.Overlay className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[8vh] data-[state=open]:animate-fade-in">
+        <RadixDialog.Overlay
+          className={`fixed inset-0 z-50 flex justify-center overflow-y-auto bg-overlay data-[state=open]:animate-fade-in ${
+            sheet ? 'max-sm:items-stretch sm:px-4 sm:py-[7.5rem]' : 'items-start px-4 py-[8vh]'
+          }`}
+        >
           <RadixDialog.Content
             ref={panelRef}
             aria-modal="true"
@@ -90,16 +105,22 @@ export function Dialog({
               const opener = openerRef.current;
               if (lost && opener?.isConnected) opener.focus();
             }}
-            className={`relative w-full ${wide ? 'max-w-xl' : 'max-w-md'} rounded-overlay border border-line bg-panel-raised p-4 shadow-pop focus:outline-none data-[state=open]:animate-dialog-in`}
+            className={`relative w-full ${wide ? 'max-w-xl' : 'max-w-md'} border border-line bg-panel-raised shadow-pop focus:outline-none data-[state=open]:animate-dialog-in ${
+              sheet
+                ? 'flex flex-col max-sm:h-dvh max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:my-auto sm:max-h-[calc(100dvh-15rem)] sm:rounded-overlay'
+                : 'rounded-overlay p-4'
+            }`}
           >
-            <RadixDialog.Title className="pr-10 text-title font-semibold">
-              {title}
-            </RadixDialog.Title>
-            {description ? (
-              <RadixDialog.Description className="mt-1 text-dim">
-                {description}
-              </RadixDialog.Description>
-            ) : null}
+            <div className={sheet ? 'shrink-0 px-4 pt-4' : ''}>
+              <RadixDialog.Title className="pr-10 text-title font-semibold">
+                {title}
+              </RadixDialog.Title>
+              {description ? (
+                <RadixDialog.Description className="mt-1 text-dim">
+                  {description}
+                </RadixDialog.Description>
+              ) : null}
+            </div>
             {closeLabel ? (
               <RadixDialog.Close
                 aria-label={closeLabel}
@@ -108,7 +129,21 @@ export function Dialog({
                 <CloseIcon size={16} />
               </RadixDialog.Close>
             ) : null}
-            <div className="mt-4">{children}</div>
+            {sheet ? (
+              <>
+                <div className="mt-4 min-h-0 flex-1 overflow-y-auto px-4 pb-4">{children}</div>
+                {footer ? (
+                  <div className="shrink-0 rounded-b-overlay border-t border-line bg-sunken px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                    {footer}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <div className="mt-4">{children}</div>
+                {footer ? <div className="mt-4">{footer}</div> : null}
+              </>
+            )}
           </RadixDialog.Content>
         </RadixDialog.Overlay>
       </RadixDialog.Portal>

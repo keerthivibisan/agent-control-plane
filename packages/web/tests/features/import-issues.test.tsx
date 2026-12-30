@@ -58,9 +58,7 @@ describe('Import from GitHub', () => {
     expect(within(screen.getByTestId('issue-1')).getByText('+2 more')).toBeTruthy();
     expect(within(dialog()).getByText('2 open issues')).toBeTruthy();
     // Nothing is selected, so Import is off and says why.
-    expect(screen.getByRole('button', { name: 'Import 0 issues' }).hasAttribute('disabled')).toBe(
-      true,
-    );
+    expect(screen.getByRole('button', { name: 'Import' }).hasAttribute('disabled')).toBe(true);
   });
 
   it('asks again with the label the owner typed', async () => {
@@ -109,7 +107,7 @@ describe('Import from GitHub', () => {
     fireEvent.click(screen.getByLabelText(C.selectAll(2)));
     expect(screen.getByRole('button', { name: 'Import 2 issues' })).toBeTruthy();
     fireEvent.click(screen.getByLabelText(C.selectAll(2)));
-    expect(screen.getByRole('button', { name: 'Import 0 issues' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import' })).toBeTruthy();
   });
 
   it('says in plain words when gh is not ready, and checks again on request', async () => {
@@ -194,6 +192,42 @@ describe('Import from GitHub', () => {
     fireEvent.click(screen.getByRole('button', { name: C.cancel }));
     expect(onClose).toHaveBeenCalled();
     expect(s.calls.some((c) => c.method === 'POST' && c.path.includes('/import'))).toBe(false);
+  });
+});
+
+describe('Import from GitHub, the dialog chrome', () => {
+  it('has a Close button in the header that closes the dialog', async () => {
+    const { onClose } = open(server({ [LIST]: listOf([issue(1)]) }));
+    await screen.findByTestId('issue-1');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('says just "Import" with nothing picked, and counts once some are', async () => {
+    open(server({ [LIST]: listOf([issue(1), issue(2), issue(3)]) }));
+    await screen.findByTestId('issue-1');
+    const primary = screen.getByRole('button', { name: 'Import' });
+    expect(primary.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: /Import 0/ })).toBeNull();
+    fireEvent.click(screen.getByLabelText(C.selectAll(3)));
+    expect(screen.getByRole('button', { name: 'Import 3 issues' }).hasAttribute('disabled')).toBe(
+      false,
+    );
+  });
+
+  it('shows the repository as plain text, and nothing at all when gh is not ready', async () => {
+    const ready = server({ [LIST]: listOf([issue(1)]) });
+    const view = renderWithApi(
+      <ImportIssuesDialog projectId={PROJECT_ID} onClose={vi.fn()} onDone={vi.fn()} />,
+      ready,
+    );
+    expect((await screen.findByTestId('issues-repo')).textContent).toBe('acme/widgets');
+    expect(screen.getByTestId('issues-repo').closest('input')).toBeNull();
+    view.unmount();
+    open(server({ [LIST]: listOf([], { repo: null, problem: 'Log in to GitHub' }) }));
+    await screen.findByTestId('issues-problem');
+    expect(screen.queryByTestId('issues-repo')).toBeNull();
+    expect(dialog().textContent).not.toContain('—');
   });
 });
 

@@ -24,7 +24,7 @@ import { ISSUES_COPY } from '../../lib/copy';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { ActionError } from '../control/bits';
 import { useBoardAction } from './actions';
-import { AlertIcon, CheckCircleIcon } from './icons';
+import { AlertIcon, CheckCircleIcon, GitHubMark } from './icons';
 import { boardColumns } from './moves';
 
 const C = ISSUES_COPY;
@@ -328,7 +328,7 @@ export function ImportIssuesDialog({
   // The Import button is gone once the result shows: focus Done, so the keyboard is not lost and
   // a screen reader hears the result.
   useEffect(() => {
-    if (result !== null) rootRef.current?.querySelector<HTMLElement>('[data-done]')?.focus();
+    if (result !== null) document.querySelector<HTMLElement>('[data-done]')?.focus();
   }, [result]);
 
   const apply = (e: FormEvent) => {
@@ -356,6 +356,34 @@ export function ImportIssuesDialog({
   };
   const finish = () => onDone(result === null ? '' : importSummary(result));
 
+  const footer = (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-caption text-dim tabular-nums" aria-hidden="true">
+        {result === null ? C.selected(chosen.length) : ''}
+      </span>
+      <div className="flex gap-2">
+        {result === null ? (
+          <>
+            <Button onClick={close} disabled={busy}>
+              {C.cancel}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={chosen.length === 0 || busy}
+              onClick={() => void doImport()}
+            >
+              {busy ? C.importing : C.import(chosen.length)}
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" onClick={finish} data-autofocus data-done>
+            {C.done}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <Dialog
       title={C.title}
@@ -363,18 +391,24 @@ export function ImportIssuesDialog({
       onClose={result === null ? close : finish}
       testId="import-issues"
       wide
+      closeLabel={C.close}
+      placement="centered"
+      footer={footer}
     >
       <div ref={rootRef} className="flex flex-col gap-4">
-        <form className="flex flex-wrap items-end gap-3" onSubmit={apply}>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <span className={labelClass}>{C.repoLabel}</span>
-            <span
-              data-testid="issues-repo"
-              className="inline-flex min-h-8 min-w-[7.5rem] items-center rounded-control border border-line bg-sunken px-3 py-[5px] font-mono text-caption text-dim"
-            >
-              {data === undefined ? '…' : (data.repo ?? '—')}
+        {/* The repository, as plain text: room is kept while it loads, nothing when gh is not ready. */}
+        {data === undefined ? (
+          <p className="min-h-5" aria-hidden="true" />
+        ) : data.repo === null ? null : (
+          <p className="flex min-h-5 items-center gap-2 text-body">
+            <GitHubMark size={16} className="shrink-0 text-dim" />
+            <span className="sr-only">{C.repoLabel}: </span>
+            <span data-testid="issues-repo" className="min-w-0 font-medium break-all">
+              {data.repo}
             </span>
-          </div>
+          </p>
+        )}
+        <form className="flex flex-wrap items-end gap-3" onSubmit={apply}>
           <div className="flex min-w-48 flex-1 flex-col gap-1.5">
             <label htmlFor={labelId} className={labelClass}>
               {C.labelField}
@@ -470,7 +504,7 @@ export function ImportIssuesDialog({
             </div>
             <ul
               aria-label={C.listLabel}
-              className="max-h-[46vh] divide-y divide-line-muted overflow-y-auto rounded-card border border-line"
+              className="divide-y divide-line-muted rounded-card border border-line"
             >
               {(data?.issues ?? []).map((issue) => (
                 <Fragment key={issue.number}>
@@ -513,32 +547,6 @@ export function ImportIssuesDialog({
           </p>
         ) : null}
         {result === null ? <ActionError error={run.error} message={C.failed} /> : null}
-
-        <div className="-mx-5 -mb-5 flex items-center justify-between gap-2 rounded-b-card border-t border-line bg-sunken/60 px-5 py-3">
-          <span className="text-caption text-dim tabular-nums" aria-hidden="true">
-            {result === null ? C.selected(chosen.length) : ''}
-          </span>
-          <div className="flex gap-2">
-            {result === null ? (
-              <>
-                <Button onClick={close} disabled={busy}>
-                  {C.cancel}
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={chosen.length === 0 || busy}
-                  onClick={() => void doImport()}
-                >
-                  {busy ? C.importing : C.import(chosen.length)}
-                </Button>
-              </>
-            ) : (
-              <Button variant="primary" onClick={finish} data-autofocus data-done>
-                {C.done}
-              </Button>
-            )}
-          </div>
-        </div>
       </div>
     </Dialog>
   );

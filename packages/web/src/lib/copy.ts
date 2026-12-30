@@ -5796,6 +5796,7 @@ export const ISSUES_COPY = {
   description:
     'Pick open issues to add to the Backlog. Your own gh login reads them; nothing is written to GitHub.',
   repoLabel: 'Repository',
+  close: 'Close',
   labelField: 'Label',
   labelPlaceholder: 'Any label',
   labelHint: 'Only issues with this label. Leave it empty for every open issue.',
@@ -5820,7 +5821,9 @@ export const ISSUES_COPY = {
     offline: 'The app could not reach its server. Check that it is running, then try again.',
     retry: 'Try again',
   },
-  import: (n: number) => `Import ${formatCount(n)} ${n === 1 ? 'issue' : 'issues'}`,
+  // Nothing picked: just "Import" (disabled). Never "Import 0 issues".
+  import: (n: number) =>
+    n === 0 ? 'Import' : `Import ${formatCount(n)} ${n === 1 ? 'issue' : 'issues'}`,
   importing: 'Importing…',
   cancel: 'Cancel',
   done: 'Done',
