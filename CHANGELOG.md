@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The project lead's chat in the UI (0.7.0 P7, ADR-0047, proposed).** The floating chat on project
+  pages and a new Chat tab on the Lead page are one conversation with the project lead (the
+  assistant's panel became the lead's chat). It shows the lead's state, its slots and its queue; the
+  lead's board actions as one line each with a link to the ticket; a Start card per ticket
+  (playbook, capacity, "Nothing starts until you press Start"); a question for you as a callout that
+  links to the Lead page; the skill and agent file cards as before; and a workflow change as a card
+  with a list of what changes, the flow in words before and after, and Approve or Discard. A change
+  that weakens the safety floor is marked and asks for a second confirmation. Auto never applies to
+  workflow changes, and the card says so. The chat keeps its stream while it exists, so the button
+  shows a badge for a decision that waits; a dropped stream reconnects with a banner, and a failed
+  message can be sent again. The workflow card needs the 0.7.0 workflow proposals (P4) and the
+  slots and queue strip needs the start queue (P5) on the server; until then the card never appears
+  and the strip hides the part it cannot read. Chat attachments are not part of this change (the
+  chat message contract is text only).
 - **GitHub Issues as a ticket source (0.7.0 P9, ADR-0048 §5, proposed).** The Board has an "Import
   from GitHub" button: it lists the project origin's open issues (optionally one label), imports
   the ones you pick as Backlog tickets and links an existing ticket to an issue. Importing an issue

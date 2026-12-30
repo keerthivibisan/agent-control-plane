@@ -1,12 +1,15 @@
 import {
   Activity,
   ArrowLeftRight,
+  ArrowDown,
   ArrowRight,
+  Bot,
   Bug,
   ChartColumn,
   Check,
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   Compass,
   Copy,
   Folder,
@@ -16,15 +19,21 @@ import {
   LayoutDashboard,
   LayoutGrid,
   List,
+  MessageSquare,
   Monitor,
   Moon,
   Network,
+  NotebookPen,
+  Pencil,
+  Play,
   Plus,
   ScrollText,
   Search,
   SendHorizontal,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkle,
   Sparkles,
   SquareKanban,
@@ -33,6 +42,7 @@ import {
   Ticket,
   TriangleAlert,
   Workflow,
+  WifiOff,
   Wrench,
   X,
   type LucideIcon,
@@ -111,11 +121,22 @@ export const CloseIcon = icon(X, 'CloseIcon');
 export const RunSummaryIcon = icon(ScrollText, 'RunSummaryIcon');
 export const MergeIcon = icon(GitMerge, 'MergeIcon');
 
-// The project assistant (ADR-0035, AS-2): its floating button and the send button.
+// The project lead's chat (ADR-0047; the assistant of ADR-0035): its floating button, the send
+// button, and the marks of what the lead did on the board.
 export const SendIcon = icon(SendHorizontal, 'SendIcon');
+export const PlayIcon = icon(Play, 'PlayIcon');
+export const PencilIcon = icon(Pencil, 'PencilIcon');
+export const BotIcon = icon(Bot, 'BotIcon');
+export const CommentIcon = icon(MessageSquare, 'CommentIcon');
+export const QuestionIcon = icon(CircleHelp, 'QuestionIcon');
+export const NotesIcon = icon(NotebookPen, 'NotesIcon');
+export const ArrowDownIcon = icon(ArrowDown, 'ArrowDownIcon');
+export const OfflineIcon = icon(WifiOff, 'OfflineIcon');
+export const ShieldAlertIcon = icon(ShieldAlert, 'ShieldAlertIcon');
+export const OptionsIcon = icon(SlidersHorizontal, 'OptionsIcon');
 
 /**
- * The project assistant (ADR-0035): a filled four-point star with a small companion, the common
+ * The lead's chat mark (ADR-0035, ADR-0047): a filled four-point star with a small companion, the common
  * mark for an AI assistant. Drawn here rather than lucide's `Sparkles`, which is the Skills icon.
  */
 export function AssistantIcon({ size = 18, ...rest }: IconProps) {
