@@ -16,7 +16,13 @@ import { silentLogger, type Logger } from '../logger.js';
 import { GitCommandError, SAFE_GIT_CONFIG, type GitRunner } from '../workspace/index.js';
 import { createProjectBranches } from './branches.js';
 import { CodeHostError, MESSAGES } from './errors.js';
-import { createGitHubCli, type CodeHostCli, type PullRequestInfo } from './github.js';
+import {
+  createGitHubCli,
+  type CodeHostCli,
+  type IssueInfo,
+  type PullRequestInfo,
+} from './github.js';
+import { breakClosingKeywords } from './closing-keywords.js';
 import { originPushUrl, PUSH_CONFIG } from './push-target.js';
 import { parseRemoteUrl, providerOf, repoSlug, type RemoteRepo } from './remote.js';
 import { createCliRunner, type CliRunner } from './runner.js';
@@ -61,6 +67,13 @@ export interface OpenPullRequestInput {
   title: string;
   body: string;
   draft: boolean;
+  /**
+   * The issue the ticket came from (ADR-0048 §5): the body ends with "Closes #<number>" when the
+   * issue is in the repository the pull request opens in, and says nothing about it otherwise.
+   * That line is the only thing ACP ever writes towards an issue, and it is the owner's pull
+   * request that carries it.
+   */
+  closes?: { repo: string; number: number };
 }
 
 export interface CodeHostService {
@@ -71,6 +84,18 @@ export interface CodeHostService {
     input: OpenPullRequestInput,
   ): Promise<{ pullRequest: PullRequestInfo; created: boolean }>;
   view(projectRoot: string, number: number): Promise<PullRequestInfo>;
+  /**
+   * `owner/name` of the project's GitHub `origin`, after checking that `gh` is installed and the
+   * owner is logged in (ADR-0048 §5). Throws a `CodeHostError` with a plain sentence otherwise.
+   */
+  issueRepository(projectRoot: string): Promise<string>;
+  /** The origin's open issues, optionally with one label; a read only. */
+  listIssues(
+    projectRoot: string,
+    options: { label: string | null; limit: number },
+  ): Promise<{ repo: string; issues: IssueInfo[] }>;
+  /** One issue of the origin with its body; a read only. */
+  readIssue(projectRoot: string, number: number): Promise<IssueInfo>;
   /** Creates the repository on GitHub and sets it as `origin`; answers the fresh status. */
   createRepository(projectRoot: string, input: CreateRepositoryRequest): Promise<CodeHostStatusDto>;
   /** Sets an existing GitHub repository (as the owner typed it) as `origin`; nothing is pushed. */
@@ -129,6 +154,26 @@ export interface CodeHostServiceDeps {
 /** GitHub's own limit is 65,536 characters; the body is cut well before it. */
 export const MAX_BODY_CHARS = 60_000;
 
+/**
+ * The body, cut so that "Closes #<n>" always fits after it (ADR-0048 §5). Only an issue of the
+ * repository the pull request opens in is closed with the short form; another repository's issue
+ * (an `origin` that changed since the import) is left out rather than closing a different one.
+ */
+function withClosesLine(
+  body: string,
+  closes: { repo: string; number: number } | undefined,
+  remote: RemoteRepo,
+): string {
+  // The text is never trusted to close an issue: only the line built below, from the stored
+  // number and repository, can.
+  const text = breakClosingKeywords(body);
+  if (closes === undefined || closes.repo.toLowerCase() !== repoSlug(remote).toLowerCase()) {
+    return text;
+  }
+  const line = `Closes #${closes.number}`;
+  return `${text.slice(0, MAX_BODY_CHARS - line.length - 2)}\n\n${line}`;
+}
+
 export function createCodeHostService(deps: CodeHostServiceDeps): CodeHostService {
   const logger = deps.logger ?? silentLogger;
   const github: CodeHostCli = createGitHubCli(deps.cli ?? createCliRunner(), deps.ghCommand);
@@ -162,6 +207,21 @@ export function createCodeHostService(deps: CodeHostServiceDeps): CodeHostServic
     if (!(await github.loggedIn(projectRoot))) {
       throw new CodeHostError('gh-not-logged-in', MESSAGES.notLoggedIn);
     }
+  }
+
+  /** The origin, with `gh` installed and logged in, in the words an issue read needs. */
+  async function requireIssueAccess(projectRoot: string): Promise<RemoteRepo> {
+    const remote = await remoteOf(projectRoot);
+    if (remote === null || providerOf(remote) !== 'github') {
+      throw new CodeHostError('no-github-remote', MESSAGES.noIssuesRemote);
+    }
+    if (!(await github.installed(projectRoot))) {
+      throw new CodeHostError('gh-not-installed', MESSAGES.issuesNotInstalled);
+    }
+    if (!(await github.loggedIn(projectRoot))) {
+      throw new CodeHostError('gh-not-logged-in', MESSAGES.notLoggedIn);
+    }
+    return remote;
   }
 
   function branch(name: string, what: string): string {
@@ -492,7 +552,8 @@ export function createCodeHostService(deps: CodeHostServiceDeps): CodeHostServic
       if (same !== undefined) {
         return { pullRequest: await github.view(projectRoot, remote, same.number), created: false };
       }
-      const number = await withBodyFile(input.body, (bodyFile) =>
+      const body = withClosesLine(input.body, input.closes, remote);
+      const number = await withBodyFile(body, (bodyFile) =>
         github.create(projectRoot, remote, {
           base,
           head,
@@ -508,6 +569,23 @@ export function createCodeHostService(deps: CodeHostServiceDeps): CodeHostServic
       const remote = await requireGitHub(projectRoot);
       await requireCli(projectRoot);
       return github.view(projectRoot, remote, number);
+    },
+
+    async issueRepository(projectRoot) {
+      return repoSlug(await requireIssueAccess(projectRoot));
+    },
+
+    async listIssues(projectRoot, options) {
+      const remote = await requireIssueAccess(projectRoot);
+      const issues = await github.listIssues(projectRoot, remote, options);
+      return { repo: repoSlug(remote), issues };
+    },
+
+    async readIssue(projectRoot, number) {
+      // The caller checked access with `issueRepository`; the origin is read again so a changed
+      // remote is never trusted from an earlier call.
+      const remote = await requireGitHub(projectRoot);
+      return github.viewIssue(projectRoot, remote, number);
     },
   };
 }

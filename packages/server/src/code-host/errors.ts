@@ -109,6 +109,8 @@ export function codeHostHttpError(error: CodeHostError): HttpError {
 export const MESSAGES = {
   noRemote: 'The project has no GitHub remote named origin, so it cannot open pull requests',
   notInstalled: 'Install the GitHub CLI (gh) to push and open pull requests from the app',
+  issuesNotInstalled: 'Install the GitHub CLI (gh) to read issues from GitHub',
+  noIssuesRemote: 'The project has no GitHub remote named origin, so there are no issues to read',
   notLoggedIn: 'Log in to GitHub in a terminal with gh auth login, then try again',
   originExists:
     'This project already has a remote named origin. The app never changes or removes a remote.',

@@ -42,7 +42,8 @@ describe('start and plan decisions', () => {
     });
     expect(parsed.runs).toHaveLength(1);
     const lead = s.fake.lead();
-    expect(lead.spec.prompt).toContain('Ticket WEBAPP-1 (feature, medium priority): Add dark mode');
+    expect(lead.spec.prompt).toContain('Ticket WEBAPP-1 (feature, medium priority).');
+    expect(lead.spec.prompt).toContain('Title: Add dark mode');
     expect(lead.spec.prompt).toContain('submit_plan');
     expectError(await s.post(`/api/tickets/${ticket.id}/start`), 409, 'run_in_progress');
 

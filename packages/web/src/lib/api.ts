@@ -67,6 +67,13 @@ import {
 } from '@acp/core/api';
 // Project Tokens page (redesign R-F).
 import { ProjectTokensDtoSchema } from '@acp/core/api';
+import {
+  GitHubIssueListDtoSchema,
+  ImportIssuesRequestSchema,
+  ImportIssuesResultDtoSchema,
+  LinkTicketSourceRequestSchema,
+  TicketSourceDtoSchema,
+} from '@acp/core/api';
 // Workflow page (redesign R-B).
 import { AgentDefinitionSummaryDtoSchema, ProjectWorkflowDtoSchema } from '@acp/core/api';
 // Skills page (redesign, R-D).
@@ -2075,4 +2082,45 @@ export function applyLeadTemplate(client: ApiClient, projectId: string) {
 /** The owner's Continue after a restart, or for events that were blocked after three tries. */
 export function continueProjectLead(client: ApiClient, projectId: string) {
   return controlPost(client, projectLeadPaths.continue(projectId), {}, projectLeadSchemas.lead);
+}
+
+// --- GitHub issues as a ticket source (ADR-0048 §5, 0.7.0 P9) -----------------------------------
+//
+// The list runs the owner's `gh` on the server (a read); the POSTs are the owner's clicks, with the
+// CSRF header. Nothing here writes to GitHub, and no response or request carries a token.
+
+export const issuesPaths = {
+  list: (projectId: string, label: string) =>
+    withQuery(`${API_BASE}/projects/${enc(projectId)}/issues`, { label: label.trim() }),
+  import: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/issues/import`,
+  link: (ticketId: string) => `${API_BASE}/tickets/${enc(ticketId)}/source`,
+} as const;
+
+export const issuesSchemas = { list: GitHubIssueListDtoSchema } as const;
+
+/** True for every cached issue list, so the list is read again after an import or a link. */
+export function isIssuesPath(key: string): boolean {
+  return new RegExp(`^${API_BASE}/projects/[^/?]+/issues(\\?|$)`).test(key);
+}
+
+/** POST /api/projects/:id/issues/import: the picked issues become Backlog tickets. */
+export function importIssues(client: ApiClient, projectId: string, numbers: number[]) {
+  const path = issuesPaths.import(projectId);
+  return controlPost(
+    client,
+    path,
+    checked(ImportIssuesRequestSchema, { numbers }, path),
+    ImportIssuesResultDtoSchema,
+  );
+}
+
+/** POST /api/tickets/:id/source: links an existing ticket to one issue of the origin. */
+export function linkTicketSource(client: ApiClient, ticketId: string, number: number) {
+  const path = issuesPaths.link(ticketId);
+  return controlPost(
+    client,
+    path,
+    checked(LinkTicketSourceRequestSchema, { number }, path),
+    TicketSourceDtoSchema,
+  );
 }

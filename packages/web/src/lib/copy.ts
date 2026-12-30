@@ -5788,3 +5788,69 @@ export const SETUP_WIZARD_COPY = {
     skipNote: 'Skipping leaves the lead off.',
   },
 } as const;
+
+/** Import from GitHub (ADR-0048 §5): the owner's own `gh` login reads issues; nothing is written. */
+export const ISSUES_COPY = {
+  button: 'Import from GitHub',
+  title: 'Import from GitHub',
+  description:
+    'Pick open issues to add to the Backlog. Your own gh login reads them; nothing is written to GitHub.',
+  repoLabel: 'Repository',
+  close: 'Close',
+  labelField: 'Label',
+  labelPlaceholder: 'Any label',
+  labelHint: 'Only issues with this label. Leave it empty for every open issue.',
+  show: 'Show issues',
+  refresh: 'Check again',
+  loading: 'Reading the issues from GitHub…',
+  listLabel: 'Open issues',
+  selectAll: (n: number) => `Select all (${formatCount(n)})`,
+  selected: (n: number) => (n === 0 ? 'None selected' : `${formatCount(n)} selected`),
+  count: (n: number) => `${formatCount(n)} open ${n === 1 ? 'issue' : 'issues'}`,
+  alreadyOn: (key: string) => `On the board as ${key}`,
+  moreLabels: (n: number) => `+${formatCount(n)} more`,
+  empty: {
+    title: 'No open issues here',
+    withLabel: (label: string) =>
+      `No open issue carries the label “${label}”. Try another label, or clear it.`,
+    noLabel: 'This repository has no open issues.',
+  },
+  problem: { title: 'GitHub is not ready' },
+  error: {
+    title: 'The issues could not be read',
+    offline: 'The app could not reach its server. Check that it is running, then try again.',
+    retry: 'Try again',
+  },
+  // Nothing picked: just "Import" (disabled). Never "Import 0 issues".
+  import: (n: number) =>
+    n === 0 ? 'Import' : `Import ${formatCount(n)} ${n === 1 ? 'issue' : 'issues'}`,
+  importing: 'Importing…',
+  cancel: 'Cancel',
+  done: 'Done',
+  failed: 'The issues could not be imported.',
+  link: {
+    open: 'Link a ticket',
+    openLabel: (n: number) => `Link a ticket to issue #${n}`,
+    pick: 'Ticket',
+    placeholder: 'Choose a ticket…',
+    confirm: 'Link',
+    linking: 'Linking…',
+    cancel: 'Cancel',
+    failed: 'The ticket could not be linked.',
+    linked: (key: string, n: number) => `${key} is linked to issue #${n}.`,
+    none: 'The board has no ticket to link yet.',
+  },
+  result: {
+    title: 'Import finished',
+    created: (n: number) =>
+      `${formatCount(n)} new ${n === 1 ? 'ticket' : 'tickets'} in the Backlog`,
+    existing: (n: number) =>
+      `${formatCount(n)} already ${n === 1 ? 'had a ticket' : 'had tickets'}, so nothing new was made`,
+    refused: (n: number) => `${formatCount(n)} could not be imported`,
+    issue: (n: number) => `Issue #${n}`,
+    summary: (keys: readonly string[]) =>
+      keys.length === 0
+        ? 'Nothing new was imported.'
+        : `Imported ${keys.length === 1 ? 'one issue' : `${formatCount(keys.length)} issues`}: ${keys.join(', ')}.`,
+  },
+} as const;

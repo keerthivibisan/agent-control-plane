@@ -57,7 +57,7 @@ import {
   createMainChecks,
   type CheckRunner,
 } from './harness/index.js';
-import { createCodeHostService, type CliRunner } from './code-host/index.js';
+import { createCodeHostService, createProjectIssues, type CliRunner } from './code-host/index.js';
 import {
   createGitRunner,
   createWorkspaceManager,
@@ -200,7 +200,10 @@ export function resolveManagedAdapters(
       ...(vmSpawner !== undefined && { vmSpawner }),
     }),
   );
-  registry.set('codex', createManagedCodex({ env: process.env, bin: config.codexBin }));
+  registry.set(
+    'codex',
+    createManagedCodex({ env: managedAgentEnv(process.env), bin: config.codexBin }),
+  );
   return registry;
 }
 
@@ -501,9 +504,14 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
         },
         ticketOf: (ticketId) => {
           const ticket = workspaceRepos.tickets.getById(ticketId);
-          return ticket === undefined
-            ? undefined
-            : { key: ticket.key, title: ticket.title, description: ticket.description };
+          if (ticket === undefined) return undefined;
+          const source = workspaceRepos.ticketSources.getByTicket(ticketId);
+          return {
+            key: ticket.key,
+            title: ticket.title,
+            description: ticket.description,
+            ...(source !== undefined && { source: { repo: source.repo, number: source.number } }),
+          };
         },
         logger,
       })
@@ -693,6 +701,18 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     wakeLead.current = () => Promise.all([wakeTurns(), startQueue.poke()]).then(() => undefined);
     void startQueue.poke();
   }
+
+  // ADR-0048 §5: GitHub issues as a ticket source (reads through the owner's `gh`; no timer here).
+  const issues = createProjectIssues({
+    codeHost,
+    projectRootOf: (projectId) => repos.projects.getById(projectId)?.rootPath,
+    tickets: {
+      create: (projectId, body) => board.createTicket(projectId, body),
+      find: (ticketId) => workspaceRepos.tickets.getById(ticketId),
+    },
+    sources: workspaceRepos.ticketSources,
+    logger,
+  });
   const workflow = createWorkflowService({
     db,
     repos,
@@ -887,6 +907,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     },
     control: controlService,
     board,
+    issues,
     workflow,
     tokens: createTokensService({ db }),
     codeMap,

@@ -55,6 +55,17 @@ export interface MergeReadiness {
 /** Which merge methods the repository allows (G-G); null when the host did not say. */
 export type MergeMethodsAllowed = Record<PullRequestMergeMethod, boolean | null>;
 
+/** An issue as `gh` reports it (ADR-0048 §5). Its text is the issue author's: untrusted data. */
+export interface IssueInfo {
+  number: number;
+  title: string;
+  /** Empty for a list (`gh issue list` is asked for no bodies); the issue's text for a view. */
+  body: string;
+  labels: string[];
+  url: string;
+  state: 'open' | 'closed';
+}
+
 export interface CodeHostCli {
   readonly provider: CodeHostProvider;
   /** E.g. `gh`. */
@@ -93,6 +104,17 @@ export interface CodeHostCli {
   mergeReadiness(cwd: string, remote: RemoteRepo, number: number): Promise<MergeReadiness | null>;
   /** The repository's allowed merge methods (`gh repo view --json`); null when unreadable. */
   mergeMethods(cwd: string, remote: RemoteRepo): Promise<MergeMethodsAllowed | null>;
+  /**
+   * The repository's open issues, newest first (ADR-0048 §5): a read, never a write. `label` null
+   * lists every open issue. Bodies are not asked for.
+   */
+  listIssues(
+    cwd: string,
+    remote: RemoteRepo,
+    options: { label: string | null; limit: number },
+  ): Promise<IssueInfo[]>;
+  /** One issue with its body (`gh issue view --json`); throws `gh-failed` when it cannot be read. */
+  viewIssue(cwd: string, remote: RemoteRepo, number: number): Promise<IssueInfo>;
 }
 
 /** Time limits per command (ms): short checks, longer for calls that write on the host. */
@@ -106,7 +128,12 @@ export const GH_TIMEOUTS = {
   view: 30_000,
   /** `gh pr merge` writes on GitHub (and may delete the head branch there). */
   merge: 60_000,
+  /** `gh issue list` and `gh issue view`: reads only. */
+  issues: 30_000,
 } as const;
+
+/** Most bytes one issue read may give: 50 issues with titles and labels, or one 65k body. */
+const ISSUE_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 const Commit = z.string().regex(/^[0-9a-f]{7,64}$/);
 const PullUrl = z.string().url().max(500).startsWith('https://');
@@ -158,6 +185,34 @@ const MethodsSchema = z.object({
   squashMergeAllowed: z.boolean().nullable().optional(),
   rebaseMergeAllowed: z.boolean().nullable().optional(),
 });
+
+const IssueLabels = z.array(z.object({ name: z.string() })).max(200);
+const IssueListSchema = z
+  .array(
+    z.object({
+      number: z.number().int().positive(),
+      title: z.string(),
+      labels: IssueLabels,
+      url: z.string().max(500),
+    }),
+  )
+  .max(1000);
+const IssueViewSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  body: z.string().nullable().optional(),
+  labels: IssueLabels,
+  url: z.string().max(500),
+  state: z
+    .string()
+    .transform((v) => v.toLowerCase())
+    .pipe(z.enum(['open', 'closed'])),
+});
+
+/** The one URL an issue of this repository has; anything else from the CLI is dropped. */
+function issueUrlOk(url: string, slug: string, number: number): boolean {
+  return url.toLowerCase() === `https://github.com/${slug}/issues/${number}`.toLowerCase();
+}
 
 function failed(result: CliResult, what: string): CodeHostError {
   if (result.notFound) return new CodeHostError('gh-not-installed', MESSAGES.notInstalled);
@@ -381,6 +436,62 @@ export function createGitHubCli(run: CliRunner, command = 'gh'): CodeHostCli {
       } catch {
         return null;
       }
+    },
+
+    async listIssues(cwd, remote, options) {
+      const r = await run(
+        command,
+        [
+          'issue',
+          'list',
+          repoArg(remote),
+          '--state=open',
+          ...(options.label === null ? [] : [`--label=${options.label}`]),
+          `--limit=${options.limit}`,
+          '--json=number,title,labels,url',
+        ],
+        { cwd, timeoutMs: GH_TIMEOUTS.issues, maxOutputBytes: ISSUE_OUTPUT_BYTES },
+      );
+      if (r.exitCode !== 0) throw failed(r, 'list issues');
+      const slug = repoSlug(remote);
+      return parseJson(IssueListSchema, r.stdout, 'issue list')
+        .filter((i) => issueUrlOk(i.url, slug, i.number))
+        .map((i) => ({
+          number: i.number,
+          title: i.title,
+          body: '',
+          labels: i.labels.map((l) => l.name),
+          url: i.url,
+          state: 'open' as const,
+        }));
+    },
+
+    async viewIssue(cwd, remote, number) {
+      const r = await run(
+        command,
+        [
+          'issue',
+          'view',
+          String(number),
+          repoArg(remote),
+          '--json=number,title,body,labels,url,state',
+        ],
+        { cwd, timeoutMs: GH_TIMEOUTS.issues, maxOutputBytes: ISSUE_OUTPUT_BYTES },
+      );
+      if (r.exitCode !== 0) throw failed(r, 'read the issue');
+      const issue = parseJson(IssueViewSchema, r.stdout, 'issue view');
+      if (issue.number !== number || !issueUrlOk(issue.url, repoSlug(remote), number)) {
+        // A pull request's number answers with a pull request URL, and a moved issue with another.
+        throw new CodeHostError('gh-failed', 'The GitHub CLI answered for another issue');
+      }
+      return {
+        number,
+        title: issue.title,
+        body: issue.body ?? '',
+        labels: issue.labels.map((l) => l.name),
+        url: issue.url,
+        state: issue.state,
+      };
     },
 
     async mergeMethods(cwd, remote) {

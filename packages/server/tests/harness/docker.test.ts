@@ -224,6 +224,22 @@ describe('createDockerClient', { timeout: 30_000 }, () => {
     expect(passed).not.toHaveProperty('GIT_DIR');
   });
 
+  it("keeps the owner's GitHub tokens out of the docker environment (P9 review)", async () => {
+    const { spawn, calls } = setup();
+    const env = {
+      PATH: process.env.PATH,
+      GH_TOKEN: 'x',
+      GITHUB_TOKEN: 'x',
+      GH_ENTERPRISE_TOKEN: 'x',
+      GITHUB_ENTERPRISE_TOKEN: 'x',
+      HOME: '/h',
+    };
+    await createDockerClient({ spawn, env }).available();
+    const passed = calls[0]?.options.env ?? {};
+    expect(passed.HOME).toBe('/h');
+    expect(Object.keys(passed).filter((k) => /token/i.test(k))).toEqual([]);
+  });
+
   describe('imageExists', () => {
     it('is present when the image is on this computer', async () => {
       const { spawn } = setup({ images: ['node:22'] });

@@ -15,17 +15,18 @@ import {
   startTicket,
   type StartTicketRequest,
 } from '../../lib/api';
-import { BOARD_COPY, STAGE_COPY } from '../../lib/copy';
+import { BOARD_COPY, ISSUES_COPY, STAGE_COPY } from '../../lib/copy';
 import { useApiQuery } from '../../lib/query';
 import { href } from '../../lib/router';
 import { ActionError } from '../control/bits';
 import { useBoardAction } from './actions';
 import { BoardColumns } from './BoardColumns';
-import { BoardIcon, CheckCircleIcon, PlusIcon } from './icons';
+import { BoardIcon, CheckCircleIcon, ImportIcon, PlusIcon } from './icons';
 import { StartDialog } from '../review-loop/StartDialog';
 import { MissingTargetFix } from '../branching/Branches';
 import { useBranchDefaults } from '../branching/TicketBranchFields';
 import { boardColumns, moveRequest, ticketCount, type BoardPick, type MoveTarget } from './moves';
+import { ImportIssuesDialog } from './ImportIssues';
 import { NewTicketDialog } from './NewTicketDialog';
 
 const C = BOARD_COPY;
@@ -103,6 +104,7 @@ function Board({ projectId }: { projectId: string }) {
   const move = useBoardAction(moveTicket);
   const start = useBoardAction(startTicket);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState<TicketCardDto | null>(null);
   /** The ticket whose Start dialog is open (ADR-0021: this run's own settings). */
   const [startWith, setStartWith] = useState<TicketCardDto | null>(null);
@@ -205,6 +207,10 @@ function Board({ projectId }: { projectId: string }) {
               {C.links.harness}
             </ButtonLink>
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
+            <Button onClick={() => setImporting(true)} disabled={!loaded}>
+              <ImportIcon size={15} />
+              {ISSUES_COPY.button}
+            </Button>
             <Button variant="primary" onClick={() => setCreating(true)} disabled={!loaded}>
               <PlusIcon size={15} />
               {C.newTicket}
@@ -277,6 +283,18 @@ function Board({ projectId }: { projectId: string }) {
             setCreating(false);
             setFailed(null);
             setFeedback({ tone: 'ok', text: C.dialog.created(t.key) });
+          }}
+        />
+      ) : null}
+
+      {importing ? (
+        <ImportIssuesDialog
+          projectId={projectId}
+          onClose={() => setImporting(false)}
+          onDone={(summary) => {
+            setImporting(false);
+            setFailed(null);
+            if (summary !== '') setFeedback({ tone: 'ok', text: summary });
           }}
         />
       ) : null}

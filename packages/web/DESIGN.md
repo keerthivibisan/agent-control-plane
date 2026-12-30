@@ -217,7 +217,7 @@ series 3:1.
 | `sidebar`                                                  | `#f6f8fa`                               | `#010409`                               | the side navigation                                                    |
 | `ink` / `dim`                                              | `#1f2328` / `#59636e`                   | `#f0f6fc` / `#9198a1`                   | text (fg default); secondary text (fg muted)                           |
 | `line` / `line-muted` _new_ / `line-strong`                | `#d1d9e0` / `#d1d9e0b3` / `#afb8c1`     | `#3d444d` / `#3d444db3` / `#59636e`     | box borders and dividers; quiet row dividers; fields and hover borders |
-| `overlay`                                                  | `#c8d1da66`                             | `#01040999`                             | modal backdrop                                                         |
+| `overlay`                                                  | `#59636e99`                             | `#01040999`                             | modal backdrop                                                         |
 | `accent` / `accent-soft`                                   | `#0969da` / `#ddf4ff`                   | `#4493f8` / `#121d2f`                   | links, focus ring, selected text and borders; quiet selected fills     |
 | `accent-fill` / `accent-fill-ink`                          | `#0969da` / `#ffffff`                   | `#1f6feb` / `#ffffff`                   | the accent as a fill: markers, the working edge, the logo's centre     |
 | `accent-fill-edge`                                         | `#0969da`                               | `#4493f8`                               | the border of a selected or working shape                              |
@@ -340,7 +340,10 @@ after:inset-0`), with `line-strong` and `shadow-raised` on hover. `StatCard`: on
   `[data-autofocus]` or the first control, Tab trapped, focus back to the opener just after it
   closes, but only while focus is still in the dialog or nowhere. A dialog opened in the same
   render that closed another (the palette's New ticket) keeps focus and takes over the closed
-  one's opener.
+  one's opener. `placement="centered"` (a long list, the GitHub import) centres the panel below the
+  top bar and the demo banner (7.5rem of room above and below), scrolls its body inside it and keeps
+  the `footer` in view; under `sm` it is a full-height sheet with the footer at the foot. The backdrop
+  is the `overlay` token in both schemes.
 - **Menu** (`Menu`, `MenuItem`, `MenuLabel`, `MenuSeparator`; Radix DropdownMenu), Primer's
   ActionMenu: a 12px-radius overlay with 8px padding, 6px-radius items, semibold muted group
   labels, full-width separators. A menu button; ArrowDown/Enter/Space open it on the first item,

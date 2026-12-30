@@ -437,7 +437,10 @@ describe('a version 1 project (ADR-0023 §9)', () => {
       { fullAuto: false },
     );
     expect(planner.spec.kind).toBe('planner');
-    expect(planner.spec.prompt).toBe(prompts.plannerPrompt);
+    // The fence of the ticket's data block is random per brief: compare with it masked.
+    const masked = (text: string | undefined) =>
+      (text ?? '').replace(/TICKET DATA [0-9a-f]{16}/g, 'TICKET DATA FENCE');
+    expect(masked(planner.spec.prompt)).toBe(masked(prompts.plannerPrompt));
     expect(planner.spec.model).toBe('claude-plan-model');
     await planner.callLead('submit_plan', {
       summary: 'Add a theme toggle',
@@ -454,7 +457,7 @@ describe('a version 1 project (ADR-0023 §9)', () => {
     const lead = s.fake.lead();
     lead.started();
     await s.settle();
-    expect(lead.spec.prompt.startsWith(prompts.leadPrompt)).toBe(true);
+    expect(masked(lead.spec.prompt).startsWith(masked(prompts.leadPrompt))).toBe(true);
     const worker = await helperDone(s, lead, runId, DONE_FILES);
     expect(worker.spec.model).toBe('claude-helper-model');
     expect(worker.spec.fullAuto).toBeUndefined();

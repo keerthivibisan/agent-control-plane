@@ -402,7 +402,7 @@ export function simulate(
       },
       limits,
       config.workflow,
-      { fullAuto: config.approvals?.mode === 'full-auto' },
+      { fullAuto: config.approvals?.mode === 'full-auto', newFence: () => '0123456789abcdef' },
     );
     return { ticket: { ticketId: SIM_TICKET, ...prompts } };
   })();

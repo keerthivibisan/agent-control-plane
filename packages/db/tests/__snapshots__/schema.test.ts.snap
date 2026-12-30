@@ -426,6 +426,27 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
   },
   {
     "columns": [
+      "project_id TEXT NOT NULL PK1",
+      "enabled INTEGER NOT NULL",
+      "source TEXT NOT NULL",
+      "label TEXT NOT NULL",
+      "interval_minutes INTEGER NOT NULL",
+      "auto_queue INTEGER NOT NULL",
+      "updated_at TEXT NOT NULL",
+      "last_read_at TEXT NULL",
+      "failures INTEGER NOT NULL DEFAULT 0",
+      "last_problem TEXT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (project_id)",
+    ],
+    "table": "project_intake",
+  },
+  {
+    "columns": [
       "id TEXT NOT NULL PK1",
       "lead_id TEXT NOT NULL",
       "sequence INTEGER NOT NULL",
@@ -1002,6 +1023,27 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "ticket_plans_ticket (ticket_id, created_at)",
     ],
     "table": "ticket_plans",
+  },
+  {
+    "columns": [
+      "ticket_id TEXT NOT NULL PK1",
+      "project_id TEXT NOT NULL",
+      "provider TEXT NOT NULL",
+      "repo TEXT NOT NULL",
+      "number INTEGER NOT NULL",
+      "url TEXT NOT NULL",
+      "via TEXT NOT NULL",
+      "created_at TEXT NOT NULL",
+    ],
+    "foreignKeys": [
+      "project_id -> projects(id) ON DELETE CASCADE",
+      "ticket_id -> tickets(id) ON DELETE CASCADE",
+    ],
+    "indexes": [
+      "UNIQUE (pk) (ticket_id)",
+      "UNIQUE (u) (project_id, provider, repo, number)",
+    ],
+    "table": "ticket_sources",
   },
   {
     "columns": [

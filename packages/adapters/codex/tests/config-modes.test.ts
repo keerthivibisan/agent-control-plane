@@ -56,6 +56,22 @@ describe('codexEnv', () => {
   });
 });
 
+describe('codexEnv and the owner’s GitHub tokens', () => {
+  it('drops GH_TOKEN, GITHUB_TOKEN and the enterprise pair, in any case', () => {
+    expect(
+      codexEnv({
+        HOME: '/home/synthetic',
+        GH_TOKEN: 'a',
+        GITHUB_TOKEN: 'b',
+        GH_ENTERPRISE_TOKEN: 'c',
+        GITHUB_ENTERPRISE_TOKEN: 'd',
+        github_token: 'e',
+        OPENAI_API_KEY: 'kept',
+      }),
+    ).toEqual({ HOME: '/home/synthetic', OPENAI_API_KEY: 'kept' });
+  });
+});
+
 describe('tomlString', () => {
   it('quotes plain paths, spaces, single quotes and unicode as they are', () => {
     expect(tomlString('/a b/c')).toBe('"/a b/c"');

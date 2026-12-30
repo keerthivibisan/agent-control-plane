@@ -41,7 +41,15 @@ export const GITHUB_ISSUE_TITLE_MAX_CHARS = 256;
  * list. A ticket's own labels are shorter (`TicketLabelSchema`, 30): the import cuts a longer one
  * to that cap, so the list can show every real label.
  */
-export const GitHubLabelSchema = z.string().trim().min(1).max(GITHUB_LABEL_MAX_CHARS);
+export const GitHubLabelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(GITHUB_LABEL_MAX_CHARS)
+  // A control character (a NUL above all) cannot be in a label, and a process cannot be started
+  // with one in an argument: refuse it here, as a 400, rather than fail later.
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
+  .regex(/^[^\u0000-\u001f\u007f]*$/, 'A label cannot hold a control character');
 
 export const IssueNumberSchema = z.number().int().min(1).max(9_999_999_999);
 
