@@ -60,6 +60,8 @@ import {
   type TicketDto,
   type TicketRunOptionsPatch,
   type TicketTotalsDto,
+  type StartQueuedDto,
+  type StartTicketRequest,
 } from '@acp/core/api';
 import {
   MAX_PAGE_SIZE,
@@ -92,6 +94,7 @@ import { createRunStore, withPlanDeciders, type RunStore } from '../control/stor
 import { countsAsHelper } from '../control/roles.js';
 import type { ControlService, ControlWorkspaceHooks } from '../control/service.js';
 import type { StandingLead } from '../lead/standing-lead.js';
+import type { AdmissionGuard, StartQueue } from '../lead/start-queue.js';
 import { HttpError, notFound } from '../errors.js';
 import { HarnessError, listContextCandidates } from '../harness/index.js';
 import { errorFields, type Logger } from '../logger.js';
@@ -204,12 +207,23 @@ export interface BoardService {
    */
   confirmTicketType(ticketId: string): TicketDetailDto;
   moveTicket(ticketId: string, body: unknown): TicketDto;
-  /** `body`: `StartTicketRequest` (ADR-0021 per-run overrides); empty uses the project's. */
-  startTicket(ticketId: string, body?: unknown): Promise<TicketDetailDto>;
   /**
-   * ADR-0044 §8 step 6: the ticket of this project whose open run the standing lead serves, or
-   * null. The standing lead works one ticket per project at a time; a second Start is refused
-   * with `409 lead_busy` while this is set (and the project's lead is on).
+   * `body`: `StartTicketRequest` (ADR-0021 per-run overrides); empty uses the project's. With the
+   * standing lead serving the project the ticket is queued instead (ADR-0048 §1): the answer is
+   * the queued request (`StartQueuedDto`, `202`), and nothing starts until it is admitted.
+   */
+  startTicket(ticketId: string, body?: unknown): Promise<TicketDetailDto | StartQueuedDto>;
+  /**
+   * ADR-0048 §1: makes the run of an admitted start request, exactly as a Start does, with the
+   * guard called in the run's transaction (the capacity's last check, then the request's record).
+   */
+  admitRun(
+    input: { ticketId: string; options: TicketRunOptions },
+    guard: AdmissionGuard,
+  ): Promise<{ runId: string }>;
+  /**
+   * The ticket of one open run of this project that the standing lead serves, or null (the Lead
+   * page's "working on"). Since ADR-0048 a project may have several; this names the oldest.
    */
   standingTicketOf(projectId: string): string | null;
   addComment(ticketId: string, body: unknown): TicketCommentDto;
@@ -290,6 +304,11 @@ export interface BoardServiceDeps {
    * (dispatch off), every ticket starts as before and `standingTicketOf` is always null.
    */
   standingLead?: Pick<StandingLead, 'serves' | 'isStanding'>;
+  /**
+   * ADR-0048: the start queue, made after the board (it starts runs through `admitRun`). Absent,
+   * or answering undefined, a Start makes the run at once as before.
+   */
+  startQueue?: () => Pick<StartQueue, 'enqueue' | 'ownerGuard'> | undefined;
 }
 
 /** Run states in which the ticket's run still works or waits for the owner (not terminal). */
@@ -623,22 +642,220 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
   }
 
   /**
-   * Refuses a Start while the standing lead works another run of the project (409 `lead_busy`).
-   * Called early, for a fast refusal, and again in the same synchronous step as run creation, so
-   * two Starts that both passed the early check cannot both make a standing run.
+   * Makes a ticket's run (ADR-0021, ADR-0023, ADR-0046): the shared body of a Start and of an
+   * admitted start request (ADR-0048 §1). `guard`, when given, runs in the run's transaction.
    */
-  function refuseWhileLeadBusy(ticket: Ticket): void {
-    if (deps.standingLead?.serves(ticket.projectId) !== true) return;
-    const busy = standingRun(ticket.projectId);
-    if (busy === undefined) return;
-    const working = busy.ticketId === null ? undefined : ws.tickets.getById(busy.ticketId);
-    throw new HttpError(
-      409,
-      'lead_busy',
-      working === undefined
-        ? 'The project lead is working on another ticket. Start this ticket when that run is over.'
-        : `The project lead is working on ${working.key}. Start this ticket when that run is over.`,
+  async function startNow(
+    ticket: Ticket,
+    options: StartTicketRequest,
+    guard: AdmissionGuard | undefined,
+  ): Promise<RunDetailDto> {
+    const ticketId = ticket.id;
+    const setup = await setupFor(ticket.projectId);
+    if (deps.legacyTicketRuns !== true) await checkBranchPlan(ticket, setup);
+    const { limits, budget } = runSettingsFromSetup(setup);
+    // Snapshotted with the run: later project changes never reach it (ADR-0021 §1).
+    const projectApprovals = approvalsOf(setup);
+    // ADR-0023, ADR-0046 §2: the playbook this run follows (the owner's pick, else the one its
+    // ticket's type maps to, else the default; with no playbook saved yet, the workflow
+    // computed from the project's mode as before), snapshotted with the run.
+    // ADR-0046 §6.4: a type the owner did not set (left open, or only proposed by the lead and
+    // not yet kept) does not count: the floor is the default playbook and every block runs,
+    // exactly as for an untyped ticket. Keep or Change makes it the owner's, and from then on it
+    // counts at the next Start.
+    const floorType = ticket.typeSource === 'owner' ? ticket.type : undefined;
+    const { workflow, playbook } = resolveRunWorkflow(redesign, {
+      projectId: ticket.projectId,
+      ticketType: floorType,
+      projectMode: projectApprovals.mode,
+      requestedId: options.playbookId,
+    });
+    const legacy = deps.legacyTicketRuns === true;
+    const runOptions = compactRunOptions(options);
+    // RL-H: the one-run override wins over the ticket's own options, which win over the
+    // project's settings, for the reviewer and the rounds. The command allowlist is always the
+    // project's.
+    const effective = resolveRunOptions(
+      projectRunDefaults(workflow, projectApprovals.mode),
+      ticket.runOptions,
+      runOptions,
     );
+    const reviewLoop = {
+      ticketKey: ticket.key,
+      reviewer: effective.options.reviewer,
+      maxReworkRounds: effective.options.maxReworkRounds,
+    };
+    let run: RunDetailDto;
+    let skippedBlocks: string[] = [];
+    const v1 = workflow.v1;
+    if (legacy && v1 !== undefined) {
+      // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
+      const prompts = ticketRunPrompts(ticket, limits, v1, { fullAuto: false });
+      checkUnchanged(ticket);
+      // The checks above awaited: the capacity is checked again with the run's creation.
+      run = guardedRun(guard, () =>
+        deps.control.createTicketRun({
+          ...runBase(ticket, prompts, limits, budget),
+          workflow: v1,
+          playbook,
+        }),
+      );
+    } else {
+      // ADR-0023 §5, refinements 5 and 7: the ticket's and the run's modes are ceilings (each
+      // only when set) that can only tighten a node; the reviewer and rounds overrides apply
+      // only when the ticket or the run sets them.
+      const approvalCeilings = [ticket.runOptions?.approvalMode, runOptions.approvalMode].filter(
+        (m) => m !== undefined,
+      );
+      const graphContext: CompileContext = {
+        projectMode: projectApprovals.mode,
+        approvalCeilings,
+        maxConcurrentHelpers: limits.maxConcurrentHelpers,
+        // ADR-0031: agent nodes without a provider take the project's default.
+        ...(setup.provider !== undefined && { projectProvider: setup.provider }),
+        ...(effective.source.reviewer !== 'project' && { reviewer: effective.options.reviewer }),
+        ...(effective.source.maxReworkRounds !== 'project' && {
+          maxReworkRounds: effective.options.maxReworkRounds,
+        }),
+      };
+      // The run's own mode: the project's, tightened. The engine falls back to it for an agent
+      // it cannot map to a node, so that fallback is never looser than the ceilings.
+      const approvals = {
+        mode: tightenMode(null, projectApprovals.mode, ...approvalCeilings).mode,
+        commands: projectApprovals.commands,
+      };
+      /**
+       * One playbook's graph made ready for this ticket: ADR-0039, the run follows the graph its
+       * ticket's type runs (blocks set to other ticket types are left out before validation, so
+       * the engine and the live graph never see them), then the compile and the briefs.
+       * `compose` is the lead's Open-mode additions (ADR-0046 §8), applied after that.
+       */
+      const prepareGraph = (
+        stored: WorkflowGraphV3,
+        compose: (g: WorkflowGraphV3) => WorkflowGraphV3 = (g) => g,
+      ) => {
+        const specialised = specialiseForTicket(stored, floorType);
+        const graph = compose(specialised.graph);
+        const program = runnableProgram(stored, graph, graphContext, setup);
+        const prompts = {
+          ...ticketRunPrompts(
+            ticket,
+            limits,
+            { plannerMode: program.planner === null ? 'lead' : 'separate' },
+            // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
+            { fullAuto: program.planAutoApprove },
+          ),
+          // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
+          ...(program.researchers.length > 0 && {
+            researcherPrompt: ticketResearcherPrompt(ticket),
+          }),
+        };
+        return { forTicket: { ...specialised, graph }, prompts };
+      };
+      const base = prepareGraph(workflow.graph);
+      const forTicket = base.forTicket;
+      skippedBlocks = forTicket.skipped.map((n) => n.id);
+      const prompts = base.prompts;
+      // ADR-0046 §3: the project's lead autonomy, snapshotted with the run. Strict (the default
+      // of every project) stores nothing and changes nothing.
+      const autonomy = setup.leadAutonomy ?? 'strict';
+      // ADR-0046 §7: what lets the standing lead choose the playbook while the run waits.
+      const holdPlanner =
+        autonomy === 'strict' || options.playbookId !== undefined
+          ? undefined
+          : createHoldPlanner({
+              playbooks: () => redesign.playbooks.list(ticket.projectId),
+              autonomy,
+              projectMode: projectApprovals.mode,
+              originalId: playbook.id,
+              prepare: (chosen, chosenGraph, compose) => {
+                const made = (() => {
+                  try {
+                    return prepareGraph(chosenGraph, compose);
+                  } catch (error) {
+                    if (error instanceof HttpError && error.code === 'workflow_invalid') {
+                      throw new HoldRefusal(error.message);
+                    }
+                    throw error;
+                  }
+                })();
+                return {
+                  playbook: chosen,
+                  graph: made.forTicket.graph,
+                  graphContext,
+                  ticket: {
+                    ticketId: ticket.id,
+                    leadPrompt: made.prompts.leadPrompt,
+                    ...(made.prompts.plannerPrompt !== undefined && {
+                      plannerPrompt: made.prompts.plannerPrompt,
+                    }),
+                    ...(made.prompts.researcherPrompt !== undefined && {
+                      researcherPrompt: made.prompts.researcherPrompt,
+                    }),
+                  },
+                };
+              },
+            });
+      checkUnchanged(ticket);
+      // The checks above awaited: the capacity is checked again with the run's creation.
+      run = guardedRun(guard, () =>
+        deps.control.createTicketRun({
+          ...runBase(ticket, prompts, limits, budget),
+          // A version 1 project's runs keep its workflow too, for the version 1 live view.
+          ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
+          graph: forTicket.graph,
+          graphContext,
+          playbook,
+          ...(!legacy && { reviewLoop, approvals }),
+          ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
+          ...(holdPlanner !== undefined && { holdPlanner }),
+        }),
+      );
+    }
+    notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: run.id });
+    logger.log('info', 'ticket started', {
+      ticketId,
+      runId: run.id,
+      approvalMode: legacy ? null : (run.approvalMode ?? null),
+      reviewer: legacy ? null : reviewLoop.reviewer,
+      // Where each came from (run, ticket or project, RL-H): enum words only, no free text.
+      approvalModeFrom: legacy ? null : effective.source.approvalMode,
+      reviewerFrom: legacy ? null : effective.source.reviewer,
+      maxReworkRoundsFrom: legacy ? null : effective.source.maxReworkRounds,
+      // ADR-0039: the ids of the blocks this ticket's type skips (ids, never labels).
+      skippedBlocks: skippedBlocks.join(' '),
+      workflow: workflow.stored,
+      // ADR-0046: which playbook and who picked it (an id and an enum word, never the name).
+      playbookId: playbook.id,
+      playbookSource: playbook.source,
+    });
+    return run;
+  }
+
+  /** A ticket as the start queue sees it. */
+  function queueTicketOf(ticket: Ticket) {
+    return {
+      id: ticket.id,
+      projectId: ticket.projectId,
+      key: ticket.key,
+      title: ticket.title,
+      status: ticket.status,
+    };
+  }
+
+  /**
+   * Makes the run: the guard's `before` (the capacity's last check, ADR-0048 §1), the run, and the
+   * guard's `after`, in one database transaction with nothing awaited in between. Two admissions
+   * that both passed their early checks are serialised here, so they cannot pass the ceiling.
+   */
+  function guardedRun(guard: AdmissionGuard | undefined, make: () => RunDetailDto): RunDetailDto {
+    if (guard === undefined) return make();
+    return withTransaction(deps.db, () => {
+      guard.before();
+      const made = make();
+      guard.after(made.id);
+      return made;
+    });
   }
 
   // ------------------------------------------------------------------ run start (ADR-0023)
@@ -873,15 +1090,6 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     putSetup(projectId, body) {
       project(projectId);
       const input = UpdateProjectSetupRequestSchema.parse(body);
-      // ADR-0048 §2: the contract has the owner's cap, but nothing stores or applies it before P5
-      // of 0.7.0 (the start queue). Refused rather than dropped, so no client believes it saved.
-      if (input.concurrentTickets !== undefined) {
-        throw new HttpError(
-          400,
-          'not_supported_yet',
-          'The number of tickets at once cannot be set in this version yet.',
-        );
-      }
       // ADR-0021: a request without `approvals` keeps the stored ones (an older client, or the
       // settings form that does not edit them); a setup that never had any keeps none.
       const stored = ws.projectSetup.get(projectId);
@@ -901,8 +1109,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         automation: automationInput,
         provider: providerInput,
         leadAutonomy: autonomyInput,
-        // ADR-0048 §2: refused above until P5 stores it.
-        concurrentTickets: _concurrentTickets,
+        concurrentTickets: capInput,
         ...rest
       } = input;
       const branching =
@@ -919,6 +1126,10 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       // owner route writes it: a creation path, the assistant and the lead never do.
       const leadAutonomy =
         autonomyInput === undefined ? stored?.leadAutonomy : (autonomyInput ?? undefined);
+      // ADR-0048 §2: the owner's cap on tickets at once. Absent keeps the stored one; `null` and
+      // `auto` mean auto (stored as nothing). Only this owner route writes it; no lead tool does.
+      const capValue = capInput === undefined ? stored?.concurrentTickets : (capInput ?? undefined);
+      const concurrentTickets = capValue === 'auto' ? undefined : capValue;
       try {
         const saved = ws.projectSetup.upsert({
           projectId,
@@ -931,6 +1142,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           ...(automation !== undefined && { automation }),
           ...(provider !== undefined && { provider }),
           ...(leadAutonomy !== undefined && { leadAutonomy }),
+          ...(concurrentTickets !== undefined && { concurrentTickets }),
         });
         notice('projects-changed', { projectId });
         return saved;
@@ -1157,185 +1369,32 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       if (ticket.status === 'ACTIVE' && isRunOpen(ticket)) {
         throw new HttpError(409, 'run_in_progress', 'The ticket already has a run in progress');
       }
-      // ADR-0044 §8 step 6: the standing lead works one ticket per project at a time. A second
-      // Start is refused, not queued: the owner starts it when the first run is over.
-      refuseWhileLeadBusy(ticket);
-      const setup = await setupFor(ticket.projectId);
-      if (deps.legacyTicketRuns !== true) await checkBranchPlan(ticket, setup);
-      const { limits, budget } = runSettingsFromSetup(setup);
-      // Snapshotted with the run: later project changes never reach it (ADR-0021 §1).
-      const projectApprovals = approvalsOf(setup);
-      // ADR-0023, ADR-0046 §2: the playbook this run follows (the owner's pick, else the one its
-      // ticket's type maps to, else the default; with no playbook saved yet, the workflow
-      // computed from the project's mode as before), snapshotted with the run.
-      // ADR-0046 §6.4: a type the owner did not set (left open, or only proposed by the lead and
-      // not yet kept) does not count: the floor is the default playbook and every block runs,
-      // exactly as for an untyped ticket. Keep or Change makes it the owner's, and from then on it
-      // counts at the next Start.
-      const floorType = ticket.typeSource === 'owner' ? ticket.type : undefined;
-      const { workflow, playbook } = resolveRunWorkflow(redesign, {
-        projectId: ticket.projectId,
-        ticketType: floorType,
-        projectMode: projectApprovals.mode,
-        requestedId: options.playbookId,
-      });
-      const legacy = deps.legacyTicketRuns === true;
-      const runOptions = compactRunOptions(options);
-      // RL-H: the one-run override wins over the ticket's own options, which win over the
-      // project's settings, for the reviewer and the rounds. The command allowlist is always the
-      // project's.
-      const effective = resolveRunOptions(
-        projectRunDefaults(workflow, projectApprovals.mode),
-        ticket.runOptions,
-        runOptions,
-      );
-      const reviewLoop = {
-        ticketKey: ticket.key,
-        reviewer: effective.options.reviewer,
-        maxReworkRounds: effective.options.maxReworkRounds,
-      };
-      let run: RunDetailDto;
-      let skippedBlocks: string[] = [];
-      if (legacy && workflow.v1 !== undefined) {
-        // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
-        const prompts = ticketRunPrompts(ticket, limits, workflow.v1, { fullAuto: false });
-        checkUnchanged(ticket);
-        // The checks above awaited: look again, with nothing awaited before the run is made.
-        refuseWhileLeadBusy(ticket);
-        run = deps.control.createTicketRun({
-          ...runBase(ticket, prompts, limits, budget),
-          workflow: workflow.v1,
-          playbook,
-        });
-      } else {
-        // ADR-0023 §5, refinements 5 and 7: the ticket's and the run's modes are ceilings (each
-        // only when set) that can only tighten a node; the reviewer and rounds overrides apply
-        // only when the ticket or the run sets them.
-        const approvalCeilings = [ticket.runOptions?.approvalMode, runOptions.approvalMode].filter(
-          (m) => m !== undefined,
-        );
-        const graphContext: CompileContext = {
-          projectMode: projectApprovals.mode,
-          approvalCeilings,
-          maxConcurrentHelpers: limits.maxConcurrentHelpers,
-          // ADR-0031: agent nodes without a provider take the project's default.
-          ...(setup.provider !== undefined && { projectProvider: setup.provider }),
-          ...(effective.source.reviewer !== 'project' && { reviewer: effective.options.reviewer }),
-          ...(effective.source.maxReworkRounds !== 'project' && {
-            maxReworkRounds: effective.options.maxReworkRounds,
-          }),
-        };
-        // The run's own mode: the project's, tightened. The engine falls back to it for an agent
-        // it cannot map to a node, so that fallback is never looser than the ceilings.
-        const approvals = {
-          mode: tightenMode(null, projectApprovals.mode, ...approvalCeilings).mode,
-          commands: projectApprovals.commands,
-        };
-        /**
-         * One playbook's graph made ready for this ticket: ADR-0039, the run follows the graph its
-         * ticket's type runs (blocks set to other ticket types are left out before validation, so
-         * the engine and the live graph never see them), then the compile and the briefs.
-         * `compose` is the lead's Open-mode additions (ADR-0046 §8), applied after that.
-         */
-        const prepareGraph = (
-          stored: WorkflowGraphV3,
-          compose: (g: WorkflowGraphV3) => WorkflowGraphV3 = (g) => g,
-        ) => {
-          const specialised = specialiseForTicket(stored, floorType);
-          const graph = compose(specialised.graph);
-          const program = runnableProgram(stored, graph, graphContext, setup);
-          const prompts = {
-            ...ticketRunPrompts(
-              ticket,
-              limits,
-              { plannerMode: program.planner === null ? 'lead' : 'separate' },
-              // ADR-0022, ADR-0023 §6: the briefs say so when the plan gate approves at once.
-              { fullAuto: program.planAutoApprove },
-            ),
-            // ADR-0037 §3: the ticket part of every researcher's brief; the engine adds the rest.
-            ...(program.researchers.length > 0 && {
-              researcherPrompt: ticketResearcherPrompt(ticket),
-            }),
-          };
-          return { forTicket: { ...specialised, graph }, prompts };
-        };
-        const base = prepareGraph(workflow.graph);
-        const forTicket = base.forTicket;
-        skippedBlocks = forTicket.skipped.map((n) => n.id);
-        const prompts = base.prompts;
-        // ADR-0046 §3: the project's lead autonomy, snapshotted with the run. Strict (the default
-        // of every project) stores nothing and changes nothing.
-        const autonomy = setup.leadAutonomy ?? 'strict';
-        // ADR-0046 §7: what lets the standing lead choose the playbook while the run waits.
-        const holdPlanner =
-          autonomy === 'strict' || options.playbookId !== undefined
-            ? undefined
-            : createHoldPlanner({
-                playbooks: () => redesign.playbooks.list(ticket.projectId),
-                autonomy,
-                projectMode: projectApprovals.mode,
-                originalId: playbook.id,
-                prepare: (chosen, chosenGraph, compose) => {
-                  const made = (() => {
-                    try {
-                      return prepareGraph(chosenGraph, compose);
-                    } catch (error) {
-                      if (error instanceof HttpError && error.code === 'workflow_invalid') {
-                        throw new HoldRefusal(error.message);
-                      }
-                      throw error;
-                    }
-                  })();
-                  return {
-                    playbook: chosen,
-                    graph: made.forTicket.graph,
-                    graphContext,
-                    ticket: {
-                      ticketId: ticket.id,
-                      leadPrompt: made.prompts.leadPrompt,
-                      ...(made.prompts.plannerPrompt !== undefined && {
-                        plannerPrompt: made.prompts.plannerPrompt,
-                      }),
-                      ...(made.prompts.researcherPrompt !== undefined && {
-                        researcherPrompt: made.prompts.researcherPrompt,
-                      }),
-                    },
-                  };
-                },
-              });
-        checkUnchanged(ticket);
-        // The checks above awaited: look again, with nothing awaited before the run is made.
-        refuseWhileLeadBusy(ticket);
-        run = deps.control.createTicketRun({
-          ...runBase(ticket, prompts, limits, budget),
-          // A version 1 project's runs keep its workflow too, for the version 1 live view.
-          ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
-          graph: forTicket.graph,
-          graphContext,
-          playbook,
-          ...(!legacy && { reviewLoop, approvals }),
-          ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
-          ...(holdPlanner !== undefined && { holdPlanner }),
-        });
+      // ADR-0048 §1: with the standing lead serving the project, a Start queues the ticket; the
+      // lead (or the fallback) admits it within the capacity.
+      const queue = deps.startQueue?.();
+      if (queue !== undefined && deps.standingLead?.serves(ticket.projectId) === true) {
+        if (options.playbookId !== undefined) {
+          // A start request keeps the run options only (ProjectLeadStartRequestOptionsSchema).
+          throw new HttpError(
+            409,
+            'playbook_not_queued',
+            'With the project lead on, a ticket waits in the start queue, and the queue cannot keep a chosen playbook yet. Start it without choosing one, or switch the lead off to start it now.',
+          );
+        }
+        return queue.enqueue(queueTicketOf(ticket), compactRunOptions(options), 'board');
       }
-      notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: run.id });
-      logger.log('info', 'ticket started', {
-        ticketId,
-        runId: run.id,
-        approvalMode: legacy ? null : (run.approvalMode ?? null),
-        reviewer: legacy ? null : reviewLoop.reviewer,
-        // Where each came from (run, ticket or project, RL-H): enum words only, no free text.
-        approvalModeFrom: legacy ? null : effective.source.approvalMode,
-        reviewerFrom: legacy ? null : effective.source.reviewer,
-        maxReworkRoundsFrom: legacy ? null : effective.source.maxReworkRounds,
-        // ADR-0039: the ids of the blocks this ticket's type skips (ids, never labels).
-        skippedBlocks: skippedBlocks.join(' '),
-        workflow: workflow.stored,
-        // ADR-0046: which playbook and who picked it (an id and an enum word, never the name).
-        playbookId: playbook.id,
-        playbookSource: playbook.source,
-      });
+      await startNow(ticket, options, queue?.ownerGuard(queueTicketOf(ticket)));
       return detail(ticketId);
+    },
+
+    async admitRun(input, guard) {
+      const ticket = ticketOrThrow(input.ticketId);
+      if (!deps.control.enabled) throw managedDisabled();
+      if (ticket.status === 'ACTIVE' && isRunOpen(ticket)) {
+        throw new HttpError(409, 'run_in_progress', 'The ticket already has a run in progress');
+      }
+      const run = await startNow(ticket, input.options, guard);
+      return { runId: run.id };
     },
 
     addComment(ticketId, body) {

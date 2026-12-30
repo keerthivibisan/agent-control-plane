@@ -16,6 +16,7 @@ import {
   TicketCardDtoSchema,
   TicketCommentDtoSchema,
   TicketDetailDtoSchema,
+  StartQueuedDtoSchema,
   TicketDtoSchema,
   TicketBranchDtoSchema,
   TicketActivityDtoSchema,
@@ -144,6 +145,11 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
   });
   router.post('/tickets/:id/start', csrf, json, async (req, res) => {
     const dto = await board.startTicket(param(req.params['id']), req.body);
+    // ADR-0048 §1: with the project lead on, the ticket was queued, not started.
+    if ('queued' in dto) {
+      res.status(202).json(out(StartQueuedDtoSchema, dto));
+      return;
+    }
     res.json(out(TicketDetailDtoSchema, dto));
   });
   router.post('/tickets/:id/comments', csrf, json, (req, res) => {

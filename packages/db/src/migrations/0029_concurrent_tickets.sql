@@ -10,9 +10,9 @@
 --     (ADR-0048 §1, §3, §6). Rows made before 0029 came from the board's Start (the DEFAULT).
 --   * `project_lead_start_requests.admitted_by`: lead | fallback | owner, set when the request is
 --     admitted, NULL before. Enum-like, so checked here as the newer columns are (0027, 0028).
---   * `project_lead_start_requests.queued_from`: the ticket's board column when it was queued, so
---     the engine can refuse an admission after the ticket moved (ADR-0048 §3). NULL for rows made
---     before 0029: those are checked against the columns a Start accepts.
+--   * `project_lead_start_requests.queued_from_column`: the ticket's column (a stored ticket
+--     status) when it was queued, so the engine can refuse an admission after the ticket moved
+--     (ADR-0048 §3). Rows made before 0029 were queued from Ready (the DEFAULT).
 --   * `project_setup.concurrent_tickets`: the owner's cap, `auto` (the DEFAULT, every project that
 --     exists) or a whole number from 1 to 8, stored as text. Only the owner's routes write it; no
 --     lead tool changes it (ADR-0047 §6).
@@ -27,8 +27,8 @@ ALTER TABLE project_lead_start_requests ADD COLUMN origin TEXT NOT NULL DEFAULT 
 ALTER TABLE project_lead_start_requests ADD COLUMN admitted_by TEXT
   CHECK (admitted_by IS NULL OR admitted_by IN ('lead', 'fallback', 'owner'));
 
-ALTER TABLE project_lead_start_requests ADD COLUMN queued_from TEXT
-  CHECK (queued_from IS NULL OR length(queued_from) BETWEEN 1 AND 40);
+ALTER TABLE project_lead_start_requests ADD COLUMN queued_from_column TEXT NOT NULL DEFAULT 'READY'
+  CHECK (queued_from_column IN ('BACKLOG', 'READY', 'ACTIVE', 'DONE', 'CANCELLED'));
 
 ALTER TABLE project_setup ADD COLUMN concurrent_tickets TEXT NOT NULL DEFAULT 'auto'
   CHECK (concurrent_tickets IN ('auto', '1', '2', '3', '4', '5', '6', '7', '8'));

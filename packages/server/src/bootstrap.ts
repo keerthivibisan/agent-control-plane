@@ -72,6 +72,13 @@ import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
 import { createStandingLead } from './lead/standing-lead.js';
 import { createLeadWakeLoop } from './lead/wake-loop.js';
+import { createHostProbe } from './lead/host-probe.js';
+import {
+  createStartQueue,
+  OPEN_RUN_STATUSES,
+  runHoldsSlot,
+  type StartQueue,
+} from './lead/start-queue.js';
 import { createSessionScheduler } from './control/session-scheduler.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -389,6 +396,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const orchestrationRepos = createOrchestrationRepositories(db);
   // The wake loop is made below (it needs the control service); events poke it through this.
   const wakeLead = { current: (): Promise<void> => Promise.resolve() };
+  // ADR-0048: the start queue is made after the board (it starts runs through it); the turns and
+  // the tool bridge, made before, reach it through this.
+  const startQueueRef: { current: StartQueue | undefined } = { current: undefined };
   // An accepted `yield_lead` tells the loop, which is made after the control service.
   const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
   const redesignRepos = createRedesignRepositories(db, { now });
@@ -435,6 +445,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       leadTurnTools: {
         repos: projectLeadRepos,
         onYielded: (turnId: string, generation: number) => leadYielded.current(turnId, generation),
+        startTicket: (projectId: string, input: unknown) =>
+          startQueueRef.current?.startTicketTool(projectId, input) ??
+          Promise.reject(new Error('The start queue is not available.')),
       },
     }),
     repos,
@@ -482,6 +495,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
             : workflowWords(state);
         },
         autonomyOf: (runId) => controlService.autonomyBrief(runId),
+        startQueue: {
+          brief: (projectId) => startQueueRef.current?.brief(projectId),
+          startTicketModeOf: (projectId) => startQueueRef.current?.startTicketModeOf(projectId),
+        },
         ticketOf: (ticketId) => {
           const ticket = workspaceRepos.tickets.getById(ticketId);
           return ticket === undefined
@@ -616,8 +633,66 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger,
     ...(options.board?.legacyTicketRuns === true && { legacyTicketRuns: true }),
     ...(standingLead !== undefined && { standingLead }),
+    startQueue: () => startQueueRef.current,
   });
   Object.assign(workspaceHooks, board.controlHooks());
+  // ADR-0048 §1 to §3: the start queue, admitted within the machine's capacity. Only behind the
+  // standing lead's dispatch switch; without it a Start makes the run at once as before.
+  const startQueue =
+    standingLead === undefined
+      ? undefined
+      : createStartQueue({
+          repos: projectLeadRepos,
+          probe: createHostProbe({ dataDir: config.dataDir, now }),
+          backendOf: (projectId) => {
+            const vm = workspaceRepos.projectVm.get(projectId);
+            if (vm !== undefined) {
+              return { backend: 'vm', vmMemoryBytes: vm.memoryMiB * 1024 * 1024 };
+            }
+            const docker = executionOf(projectId).backend === 'docker';
+            return { backend: docker ? 'docker' : 'host', vmMemoryBytes: null };
+          },
+          setupOf: (projectId) => workspaceRepos.projectSetup.get(projectId),
+          openStandingRuns: () =>
+            orchestrationRepos.runs
+              .listByStatus(OPEN_RUN_STATUSES)
+              .filter((run) => orchestrationRepos.runs.getLeadMode(run.id) === 'standing')
+              .map((run) => {
+                const state = controlService.peek(run.id);
+                return {
+                  runId: run.id,
+                  projectId: run.projectId,
+                  ticketId: run.ticketId ?? null,
+                  holdsSlot: runHoldsSlot(
+                    state === undefined
+                      ? { status: run.status }
+                      : { status: state.run.status, hold: state.hold, agents: state.agents },
+                  ),
+                };
+              }),
+          runStatus: (runId) => orchestrationRepos.runs.getById(runId)?.status,
+          ticketOf: (ticketId) => workspaceRepos.tickets.getById(ticketId),
+          startRun: (input, guard) => board.admitRun(input, guard),
+          serves: (projectId) => standingLead.serves(projectId),
+          onRecorded: () => void wakeLead.current(),
+          onChanged: (projectId) =>
+            notifier.publish({
+              kind: 'tickets-changed',
+              lastEventId: repos.events.maxId() ?? 0,
+              sessionIds: [],
+              projectIds: [projectId],
+            }),
+          now,
+          logger,
+        });
+  startQueueRef.current = startQueue;
+  if (startQueue !== undefined) {
+    // ADR-0044 §6: after a restart a queue admits nothing until the owner continues.
+    startQueue.recover();
+    const wakeTurns = wakeLead.current;
+    wakeLead.current = () => Promise.all([wakeTurns(), startQueue.poke()]).then(() => undefined);
+    void startQueue.poke();
+  }
   const workflow = createWorkflowService({
     db,
     repos,
@@ -804,6 +879,12 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
     ...(projectLead !== undefined && { projectLead }),
+    ...(startQueue !== undefined && {
+      startQueue: {
+        queue: startQueue,
+        projectExists: (projectId: string) => repos.projects.getById(projectId) !== undefined,
+      },
+    }),
     projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
@@ -869,6 +950,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       await checks.close();
       // ADR-0044: lead sessions stop without a database write; a restart recovers their turns.
       await leadWake?.close();
+      startQueue?.close();
       await controlService.close();
       db.close();
     },

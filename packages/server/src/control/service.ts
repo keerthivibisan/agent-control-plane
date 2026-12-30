@@ -506,6 +506,8 @@ export interface ControlServiceDeps {
   leadTurnTools?: {
     repos: Pick<ProjectLeadRepositories, 'leads' | 'turns' | 'questions'>;
     onYielded(turnId: string, generation: number): void;
+    /** ADR-0048 §3: the start queue's `start_ticket`; absent, the tool is refused. */
+    startTicket?: (projectId: string, input: unknown) => Promise<string>;
   };
   /** The run-scoped skills plugins (ADR-0019 §4); defaults to `<dataDir>/runs/<runId>/…`. */
   skillsPlugins?: SkillsPlugins;
@@ -2753,6 +2755,8 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       };
       // ADR-0046 §6: the project's mode decides whether the turn is offered the autonomy tools.
       if (live.state.leadAutonomy !== undefined) spec.leadAutonomy = live.state.leadAutonomy;
+      // ADR-0048 §3: the turn is offered `start_ticket`, in the form its project allows.
+      if (input.startTickets !== undefined) spec.standingLeadStartTickets = input.startTickets;
       if (setup.context.trim() !== '') spec.context = setup.context;
       const repoMap = repoMapFor(live);
       if (repoMap !== undefined) spec.repoMap = repoMap;
@@ -4333,6 +4337,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
         if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
         return leadTool(live, leadAgentRunId, name, input);
       },
+      ...(tools.startTicket !== undefined && { startTicket: tools.startTicket }),
       onYielded: (turnId, generation) => {
         // ADR-0046 §12: the notices this turn's brief carried were handled.
         const told = leadTurnNotices.get(turnId);

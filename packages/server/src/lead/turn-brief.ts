@@ -52,6 +52,11 @@ export interface LeadTurnBriefInput {
    * waits for it and the decisions so far (`autonomyBrief`). Omitted in a strict project.
    */
   autonomy?: string;
+  /**
+   * ADR-0048 §3: the project's start queue, slots and open runs in words (`startQueueBrief`), so
+   * the lead can choose what starts. Omitted when the project has no queue to show.
+   */
+  queue?: string;
 }
 
 /** Said once under the events, so a key reads as a fact (ADR-0046 §12.2). */
@@ -67,7 +72,7 @@ const KIND_LINE: Record<ProjectLeadEventRecord['kind'], string> = {
   review_failed: 'a review sent a change back',
   owner_reply: 'the owner replied',
   handover_milestone: 'the run reached a milestone',
-  // ADR-0048 §3: nothing records this kind before the start queue (0.7.0 P5).
+  // ADR-0048 §3: the start queue section below says which.
   start_queued: 'a ticket is waiting to start, or a slot freed',
 };
 
@@ -110,6 +115,9 @@ export function leadTurnBrief(input: LeadTurnBriefInput): string {
   }
   if (input.autonomy !== undefined && input.autonomy.trim() !== '') {
     lines.push('', input.autonomy);
+  }
+  if (input.queue !== undefined && input.queue.trim() !== '') {
+    lines.push('', input.queue);
   }
   const answers = input.answers ?? [];
   if (answers.length > 0) {

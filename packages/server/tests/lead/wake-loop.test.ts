@@ -92,6 +92,7 @@ function loopOver(
     ticketOf?: (
       ticketId: string,
     ) => { key: string; title: string; description: string } | undefined;
+    startQueue?: Parameters<typeof createLeadWakeLoop>[0]['startQueue'];
   },
 ) {
   const log = collectingLogger();
@@ -106,6 +107,7 @@ function loopOver(
     ...(options.timers !== undefined && { timers: options.timers }),
     ...(options.workflowOf !== undefined && { workflowOf: options.workflowOf }),
     ...(options.ticketOf !== undefined && { ticketOf: options.ticketOf }),
+    ...(options.startQueue !== undefined && { startQueue: options.startQueue }),
   });
   return { loop, sessions, log };
 }
@@ -183,6 +185,51 @@ describe('the wake loop', () => {
     const turn = s.lead.turns.latest(s.record.id);
     expect(turn).toMatchObject({ state: 'running', runId: work.run.id, generation: 1 });
     expect(turn?.agentRunId).toBe(work.agent.id);
+    await endAndClose(session, loop);
+  });
+
+  it('puts the start queue in the brief and hands the start_ticket mode to the launcher (ADR-0048 §3)', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const asked: string[] = [];
+    const { loop } = loopOver(s, {
+      launcher: fake.launcher,
+      startQueue: {
+        brief: (projectId) => {
+          asked.push(projectId);
+          return 'The start queue of this project: QUEUE-BRIEF-MARKER';
+        },
+        startTicketModeOf: () => 'queued-or-ready',
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(asked).toEqual([s.project.id]);
+    expect(session.input.prompt).toContain('QUEUE-BRIEF-MARKER');
+    expect(session.input.startTickets).toBe('queued-or-ready');
+    await endAndClose(session, loop);
+  });
+
+  it('still starts the turn when the queue cannot be read, without its part', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const { loop, log } = loopOver(s, {
+      launcher: fake.launcher,
+      startQueue: {
+        brief: () => {
+          throw new Error('database busy');
+        },
+        startTicketModeOf: () => 'queued',
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.startTickets).toBeUndefined();
+    expect(JSON.stringify(log.lines)).toContain('lead turn queue unreadable');
     await endAndClose(session, loop);
   });
 

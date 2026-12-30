@@ -515,7 +515,7 @@ exports[`0001_observability schema (B3) > matches the schema snapshot (columns, 
       "updated_at TEXT NOT NULL",
       "origin TEXT NOT NULL DEFAULT 'board'",
       "admitted_by TEXT NULL",
-      "queued_from TEXT NULL",
+      "queued_from_column TEXT NOT NULL DEFAULT 'READY'",
     ],
     "foreignKeys": [
       "lead_id -> project_leads(id) ON DELETE CASCADE",

@@ -18,6 +18,13 @@ import { createApp } from '../../src/app.js';
 import { createCheckService, type CheckService } from '../../src/board/checks.js';
 import { createLeadFlowIssues } from '../../src/lead/flow-issues.js';
 import { createStandingLead } from '../../src/lead/standing-lead.js';
+import {
+  createStartQueue,
+  OPEN_RUN_STATUSES,
+  runHoldsSlot,
+  type StartQueue,
+} from '../../src/lead/start-queue.js';
+import type { HostFacts } from '@acp/core';
 import { createProjectHarness } from '../../src/board/harness.js';
 import { createBoardService } from '../../src/board/service.js';
 import { createWorkflowService } from '../../src/workflow/service.js';
@@ -127,7 +134,24 @@ export interface BoardSetupOptions {
    * the result as `lead`.
    */
   standingLead?: boolean;
+  /**
+   * ADR-0048: the start queue over fixed host facts (`facts`, changed through the result's
+   * `hostFacts`) and the board's clock. Only with `standingLead`. No timer fires by itself: the
+   * test calls `queue.poke()`.
+   */
+  startQueue?: { facts?: Omit<HostFacts, 'measuredAt'> };
 }
+
+const GIB = 1024 ** 3;
+/** A 16 GiB, 8-core machine with plenty of disk, idle: synthetic facts, never measured. */
+export const FACTS_16_GIB: Omit<HostFacts, 'measuredAt'> = {
+  totalMemoryBytes: 16 * GIB,
+  availableMemoryBytes: 12 * GIB,
+  cpuCount: 8,
+  cpuSpeedMhz: 3200,
+  load1: 0.5,
+  freeDiskBytes: 200 * GIB,
+};
 
 export async function setupBoard(options: BoardSetupOptions = {}) {
   const logger = options.logger ?? { log() {} };
@@ -262,7 +286,9 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     ...(vm !== undefined && { usesVm: (id: string) => vm.projectRootOf(id) !== undefined }),
   });
   open.push({ control, checks });
+  const queueRef: { current: StartQueue | undefined } = { current: undefined };
   const board = createBoardService({
+    startQueue: () => queueRef.current,
     db,
     repos,
     queries,
@@ -281,6 +307,48 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
   });
   Object.assign(hooks, board.controlHooks());
   options.patchHooks?.(hooks);
+  const hostFacts = { current: options.startQueue?.facts ?? FACTS_16_GIB };
+  const orchRepos = createOrchestrationRepositories(db);
+  // As bootstrap wires it (src/bootstrap.ts), over fake facts and no timer.
+  const queue =
+    options.startQueue === undefined || standingLead === undefined
+      ? undefined
+      : createStartQueue({
+          repos: leadRepos,
+          probe: () => Promise.resolve({ ...hostFacts.current, measuredAt: now().toISOString() }),
+          backendOf: (projectId) => {
+            const vmRow = workspace.projectVm.get(projectId);
+            return vmRow === undefined
+              ? { backend: 'host', vmMemoryBytes: null }
+              : { backend: 'vm', vmMemoryBytes: vmRow.memoryMiB * 1024 * 1024 };
+          },
+          setupOf: (projectId) => workspace.projectSetup.get(projectId),
+          openStandingRuns: () =>
+            orchRepos.runs
+              .listByStatus(OPEN_RUN_STATUSES)
+              .filter((run) => orchRepos.runs.getLeadMode(run.id) === 'standing')
+              .map((run) => {
+                const state = control.peek(run.id);
+                return {
+                  runId: run.id,
+                  projectId: run.projectId,
+                  ticketId: run.ticketId ?? null,
+                  holdsSlot: runHoldsSlot(
+                    state === undefined
+                      ? { status: run.status }
+                      : { status: state.run.status, hold: state.hold, agents: state.agents },
+                  ),
+                };
+              }),
+          runStatus: (runId) => orchRepos.runs.getById(runId)?.status,
+          ticketOf: (ticketId) => workspace.tickets.getById(ticketId),
+          startRun: (input, guard) => board.admitRun(input, guard),
+          serves: (projectId) => standingLead.serves(projectId),
+          now,
+          logger,
+          timers: { set: () => undefined, clear: () => undefined },
+        });
+  queueRef.current = queue;
   const workflow = createWorkflowService({
     db,
     repos,
@@ -318,6 +386,12 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     board,
     workflow,
     projectRemoval,
+    ...(queue !== undefined && {
+      startQueue: {
+        queue,
+        projectExists: (projectId: string) => repos.projects.getById(projectId) !== undefined,
+      },
+    }),
   });
   const token = control.csrfToken;
   const send = (method: 'post' | 'put' | 'patch' | 'delete', path: string, body?: unknown) => {
@@ -383,6 +457,9 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     workflow,
     /** The standing project lead's repositories (any setup; the lead is on only if a test says so). */
     lead: leadRepos,
+    /** ADR-0048: the start queue (with `startQueue`), and the host facts it measures. */
+    queue,
+    hostFacts,
     homeDir,
     checks,
     fake,
