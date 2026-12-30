@@ -206,6 +206,17 @@ export interface LeadChatService {
 /** The deny message for every permission request: the role only reads (ADR-0035 §6). */
 export const LEAD_CHAT_READ_ONLY_MESSAGE =
   "The project lead's chat cannot change files or run commands.";
+/** What the owner's Approve of a Start card tells the agent (the key and the app's own words). */
+function approvedLine(card: LeadChatStartCardDto): string {
+  if (card.state === 'failed') {
+    return `The owner approved the start of ${card.ticketKey}, but it was refused: ${card.problem ?? 'unknown problem'}`;
+  }
+  if (card.state === 'queued') {
+    return `The owner approved the start of ${card.ticketKey}. It waits in the project's queue for the standing lead.`;
+  }
+  return `The owner approved the start of ${card.ticketKey}. The run began.`;
+}
+
 /** The session title (ADR-0024): app text only. */
 export const LEAD_CHAT_SESSION_TITLE = 'Project lead';
 /** Events kept per project for a reconnect within the session. */
@@ -1196,14 +1207,7 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
       const s = sessionOrThrow(projectId);
       touch(s);
       const card = await boardTools.approve(boardContext(s), cardId);
-      void tell(
-        s,
-        card.state === 'failed'
-          ? `The owner approved the start of ${card.ticketKey}, but it was refused: ${card.problem ?? 'unknown problem'}`
-          : card.state === 'queued'
-            ? `The owner approved the start of ${card.ticketKey}. It waits in the project's queue for the standing lead.`
-            : `The owner approved the start of ${card.ticketKey}. The run began.`,
-      );
+      void tell(s, approvedLine(card));
       return card;
     },
 

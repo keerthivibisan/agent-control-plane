@@ -22,7 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The project lead's chat can work the board (0.7.0, ADR-0047 §4 and §5, proposed).** New chat
   tools: `create_ticket` (Backlog, at most 20 per chat and 50 per project per UTC day, recorded as
   made by the lead), `update_ticket` and `move_ticket` (only Backlog and Ready, no run, never a
-  type, a priority or another column), `comment_ticket` (author `lead`, 10 per ticket per chat),
+  type, a priority or another column; the title and description of a ticket the owner wrote are
+  never rewritten, and every change leaves a "Changed by the lead" note on the ticket), `comment_ticket` (author `lead`, 10 per ticket per chat),
   `ask_owner` (a durable question with no run) and `queue_ticket`, which shows a Start card and
   starts nothing. The owner's Approve of a card (`POST …/lead/chat/cards/:id/approve`, also
   `…/assistant/cards/…`) is the same as the Start click when the standing lead is off, and makes

@@ -26,6 +26,8 @@ import {
   type TicketBranchPrefsPatch,
   type TicketRunOptions,
   type TicketStage,
+  type TicketStatus,
+  type TicketType,
   type TokenCounts,
   type WorkflowGraphV3,
   type WorkflowProgram,
@@ -202,10 +204,39 @@ export interface BoardService {
    */
   createTicket(projectId: string, body: unknown, author?: 'owner' | 'lead'): Promise<TicketDto>;
   /**
-   * ADR-0047 §4: how many tickets the chat made in this project since `sinceIso`, for its daily
-   * cap. Counted from the notes `createTicket` wrote, so a restart does not reset it.
+   * ADR-0047 §4: the tickets the chat made in this project since `sinceIso`, for its daily cap and
+   * its duplicate check. Found by the marker note `createTicket` wrote (author `lead`, kind `note`,
+   * no run), not by its words, so a restart does not reset it. Titles stay inside the server.
    */
-  leadTicketsCreatedSince(projectId: string, sinceIso: string): number;
+  leadCreatedSince(
+    projectId: string,
+    sinceIso: string,
+  ): { id: string; key: string; title: string; status: TicketStatus }[];
+  /** Whether the chat made the ticket (it carries the marker note); false for the owner's own. */
+  isLeadCreated(ticketId: string): boolean;
+  /**
+   * ADR-0047 §4: the card of one ticket of this project, by key or id, without building the whole
+   * board; undefined when there is none (a ticket of another project is none).
+   */
+  ticketCardOf(projectId: string, ref: { key: string } | { id: string }): TicketCardDto | undefined;
+  /**
+   * ADR-0047 §4: a change the chat makes to a Backlog or Ready ticket, with a one-line system note
+   * (author `lead`, "Changed by the lead: ...", no ticket text) written in the same transaction, so
+   * the ticket always shows it. An edit of the title or description is refused (409
+   * `owner_ticket`) unless the chat made the ticket; the owner's own text is never rewritten.
+   */
+  leadChangeTicket(
+    ticketId: string,
+    change:
+      | { edit: { title?: string; description?: string; labels?: string[] } }
+      | { move: 'BACKLOG' | 'READY' },
+  ): void;
+  /**
+   * The checks of a Start that do not make a run (managed runs on, the ticket Ready with no run
+   * open, its branch plan), for an Approve that queues a start request instead. Throws what
+   * `startTicket` would; changes nothing.
+   */
+  checkStartable(ticketId: string): Promise<void>;
   ticket(ticketId: string): TicketDetailDto;
   updateTicket(ticketId: string, body: unknown): TicketDetailDto;
   /**
@@ -304,8 +335,25 @@ export interface BoardServiceDeps {
   standingLead?: Pick<StandingLead, 'serves' | 'isStanding'>;
 }
 
-/** The note the chat's `create_ticket` leaves (author `lead`); `leadTicketsCreatedSince` counts it. */
+/**
+ * The note the chat's `create_ticket` leaves. The count and the owner-ticket rule go by its
+ * structure (author `lead`, kind `note`, no run), never by this text, so rewording it is safe.
+ */
 const LEAD_CREATED_NOTE = 'Created by the project lead in its chat.';
+
+/** Whether this comment is the chat's creation marker (structure only; see `LEAD_CREATED_NOTE`). */
+function isLeadCreatedMarker(c: { author: string; kind: string | null; runId: string | null }) {
+  return c.author === 'lead' && c.kind === 'note' && c.runId === null;
+}
+
+/** Who set the ticket's type (ADR-0046 §6.4, ADR-0047 §4). */
+function typeSourceFor(
+  type: TicketType | undefined,
+  author: 'owner' | 'lead',
+): 'default' | 'lead' | 'owner' {
+  if (type === undefined) return 'default';
+  return author === 'lead' ? 'lead' : 'owner';
+}
 
 /** Run states in which the ticket's run still works or waits for the owner (not terminal). */
 const TERMINAL_RUN: ReadonlySet<RunStatus> = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
@@ -865,7 +913,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
 
   // ------------------------------------------------------------------ service
 
-  return {
+  const service: BoardService = {
     async createRepoProject(body) {
       const input = CreateRepoProjectRequestSchema.parse(body);
       const rootPath = await createRepository(
@@ -1052,7 +1100,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
           projectId,
           ...rest,
           ...(type !== undefined && { type }),
-          typeSource: type === undefined ? 'default' : author === 'lead' ? 'lead' : 'owner',
+          typeSource: typeSourceFor(type, author),
         });
         if (author === 'lead') {
           ws.comments.insert({
@@ -1068,15 +1116,77 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       return toTicketDto(ticket);
     },
 
-    leadTicketsCreatedSince(projectId, sinceIso) {
+    leadCreatedSince(projectId, sinceIso) {
       project(projectId);
-      return ticketsOf(projectId).filter(
-        (t) =>
-          t.createdAt >= sinceIso &&
-          ws.comments
-            .listForTicket(t.id)
-            .some((c) => c.author === 'lead' && c.body === LEAD_CREATED_NOTE),
-      ).length;
+      return ticketsOf(projectId)
+        .filter(
+          (t) =>
+            t.createdAt >= sinceIso && ws.comments.listForTicket(t.id).some(isLeadCreatedMarker),
+        )
+        .map((t) => ({ id: t.id, key: t.key, title: t.title, status: t.status }));
+    },
+
+    isLeadCreated(ticketId) {
+      ticketOrThrow(ticketId);
+      return ws.comments.listForTicket(ticketId).some(isLeadCreatedMarker);
+    },
+
+    ticketCardOf(projectId, ref) {
+      project(projectId);
+      const found = ticketsOf(projectId).find((t) =>
+        'key' in ref ? t.key === ref.key : t.id === ref.id,
+      );
+      return found === undefined ? undefined : toCard(found);
+    },
+
+    leadChangeTicket(ticketId, change) {
+      const ticket = ticketOrThrow(ticketId);
+      if (
+        'edit' in change &&
+        (change.edit.title !== undefined || change.edit.description !== undefined) &&
+        !ws.comments.listForTicket(ticketId).some(isLeadCreatedMarker)
+      ) {
+        throw new HttpError(
+          409,
+          'owner_ticket',
+          `${ticket.key} was not made by the chat, so the chat cannot rewrite its title or description. Add a comment instead.`,
+        );
+      }
+      withTransaction(deps.db, () => {
+        let line: string;
+        if ('edit' in change) {
+          const { title, description, labels } = change.edit;
+          service.updateTicket(ticketId, {
+            ...(title !== undefined && { title }),
+            ...(description !== undefined && { description }),
+            ...(labels !== undefined && { labels }),
+          });
+          const fields = [
+            title !== undefined && 'title',
+            description !== undefined && 'description',
+            labels !== undefined && 'labels',
+          ].filter((f): f is string => f !== false);
+          line = `Changed by the lead: ${fields.join(', ')}.`;
+        } else {
+          service.moveTicket(ticketId, { status: change.move });
+          line = `Changed by the lead: moved to ${change.move === 'READY' ? 'Ready' : 'Backlog'}.`;
+        }
+        ws.comments.insert({ ticketId, author: 'lead', body: line, kind: 'system' });
+      });
+      notice('tickets-changed', { projectId: ticket.projectId, ticketId });
+    },
+
+    async checkStartable(ticketId) {
+      const ticket = ticketOrThrow(ticketId);
+      if (!deps.control.enabled) throw managedDisabled();
+      if (ticket.status === 'BACKLOG') {
+        throw new HttpError(409, 'ticket_not_ready', 'Move the ticket to Ready before starting it');
+      }
+      if (ticket.status === 'ACTIVE' && isRunOpen(ticket)) {
+        throw new HttpError(409, 'run_in_progress', 'The ticket already has a run in progress');
+      }
+      if (deps.legacyTicketRuns !== true)
+        await checkBranchPlan(ticket, await setupFor(ticket.projectId));
     },
 
     ticket: detail,
@@ -1686,4 +1796,5 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
 
     controlHooks: () => hooks,
   };
+  return service;
 }

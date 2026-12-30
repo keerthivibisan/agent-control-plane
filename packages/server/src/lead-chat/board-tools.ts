@@ -34,24 +34,28 @@ import { errorFields, type Logger } from '../logger.js';
 
 /** Most Start cards waiting for the owner in one chat. */
 export const LEAD_CHAT_MAX_PENDING_CARDS = 10;
+/** Most Start cards one chat may make in all, whatever their state (the Map never grows past it). */
+export const LEAD_CHAT_MAX_CARDS_PER_SESSION = 50;
 
 export interface BoardToolDeps {
   board: Pick<
     BoardService,
     | 'listTickets'
     | 'createTicket'
-    | 'updateTicket'
-    | 'moveTicket'
     | 'addLeadComment'
-    | 'leadTicketsCreatedSince'
+    | 'leadCreatedSince'
+    | 'leadChangeTicket'
+    | 'ticketCardOf'
+    | 'checkStartable'
     | 'startTicket'
   >;
   lead: Pick<ProjectLeadRepositories, 'leads' | 'questions'>;
   /** The project's playbooks, for `queue_ticket`'s optional `playbook` (a name or an id). */
   playbooksOf: (projectId: string) => readonly { id: string; name: string }[];
   /**
-   * Whether the project's standing lead is working (switched on, and dispatch on): an Approve then
-   * makes a start request for the lead to admit; otherwise it is a plain Start.
+   * Whether the project's standing lead serves it (the board's own test: on, dispatch on, a VM, no
+   * flow issues): an Approve then makes a start request for the lead to admit; otherwise it is a
+   * plain Start. Read again at Approve, so a change since the offer counts.
    */
   leadActive: (projectId: string) => boolean;
   /**
@@ -137,6 +141,28 @@ function utcDayStart(now: Date): string {
   ).toISOString();
 }
 
+/** A title as compared for duplicates: trimmed, spaces collapsed, lower case. */
+function normalized(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** The sentence a failed Approve shows the owner; the app's own words, never a database's. */
+function problemOf(error: unknown, ticketKey: string): string {
+  if (error instanceof Refusal || error instanceof HttpError) return error.message;
+  if (error instanceof DbError && error.code === 'conflict') {
+    return `${ticketKey} already waits to start.`;
+  }
+  return 'The ticket could not be started.';
+}
+
+/** The code logged for a failed Approve. */
+function codeOf(error: unknown): string {
+  if (error instanceof Refusal || error instanceof HttpError || error instanceof DbError) {
+    return error.code;
+  }
+  return 'unexpected';
+}
+
 /** What core's `LeadChatToolInputs[name]` parses to (the service has already parsed it). */
 export type BoardToolInput<N extends BoardToolName> = z.output<(typeof LeadChatToolInputs)[N]>;
 
@@ -158,7 +184,7 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
 
   /** The project's ticket by key. A key of another project is not found, as an unknown one. */
   function ticketOf(projectId: string, key: string): TicketCardDto {
-    const found = board.listTickets(projectId).find((t) => t.key === key);
+    const found = board.ticketCardOf(projectId, { key });
     if (found === undefined)
       throw new Refusal('unknown-ticket', `There is no ticket ${key} in this project.`);
     return found;
@@ -196,50 +222,88 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
     });
   }
 
-  async function createTicket(
+  /**
+   * `create_ticket` runs one at a time per project (also across chats), so a cap or a duplicate
+   * title is judged after the previous create finished. Two parallel calls at 19 of 20 cannot both
+   * pass, and the same title sent twice makes one ticket.
+   */
+  const createQueues = new Map<string, Promise<unknown>>();
+  function oneAtATime<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+    const result = (createQueues.get(projectId) ?? Promise.resolve()).then(work, work);
+    const tail = result.catch(() => undefined);
+    createQueues.set(projectId, tail);
+    void tail.then(() => {
+      if (createQueues.get(projectId) === tail) createQueues.delete(projectId);
+    });
+    return result;
+  }
+
+  function createTicket(
     ctx: BoardToolContext,
     input: BoardToolInput<'create_ticket'>,
   ): Promise<string> {
-    if (ctx.state.created >= LEAD_CHAT_MAX_TICKETS_PER_SESSION) {
-      throw new Refusal(
-        'session-cap',
-        `This chat has already created ${LEAD_CHAT_MAX_TICKETS_PER_SESSION} tickets, the most it may. Ask the owner to create more.`,
-      );
-    }
-    const since = utcDayStart(deps.now());
-    if (board.leadTicketsCreatedSince(ctx.projectId, since) >= LEAD_CHAT_MAX_TICKETS_PER_DAY) {
-      throw new Refusal(
-        'day-cap',
-        `The project lead has created ${LEAD_CHAT_MAX_TICKETS_PER_DAY} tickets in this project today, the most it may. Try again tomorrow, or ask the owner.`,
-      );
-    }
-    const ticket: TicketDto = await board.createTicket(
-      ctx.projectId,
-      {
-        title: input.title,
-        ...(input.type !== undefined && { type: input.type }),
-        ...(input.description !== undefined && { description: input.description }),
-        ...(input.labels !== undefined && { labels: input.labels }),
-        ...(input.priority !== undefined && { priority: input.priority }),
-      },
-      'lead',
-    );
-    ctx.state.created += 1;
-    done(ctx, 'create_ticket', {
-      kind: 'created',
-      ticketKey: ticket.key,
-      summary: `Created ${ticket.key}`,
+    return oneAtATime(ctx.projectId, async () => {
+      if (ctx.state.created >= LEAD_CHAT_MAX_TICKETS_PER_SESSION) {
+        throw new Refusal(
+          'session-cap',
+          `This chat has already created ${LEAD_CHAT_MAX_TICKETS_PER_SESSION} tickets, the most it may. Ask the owner to create more.`,
+        );
+      }
+      const today = board.leadCreatedSince(ctx.projectId, utcDayStart(deps.now()));
+      if (today.length >= LEAD_CHAT_MAX_TICKETS_PER_DAY) {
+        throw new Refusal(
+          'day-cap',
+          `The project lead has created ${LEAD_CHAT_MAX_TICKETS_PER_DAY} tickets in this project today, the most it may. Try again tomorrow, or ask the owner.`,
+        );
+      }
+      // A retried call (a lost reply, the same line sent twice) must not make a second ticket.
+      const title = normalized(input.title);
+      const same = today.find((t) => t.status === 'BACKLOG' && normalized(t.title) === title);
+      if (same !== undefined) {
+        throw new Refusal(
+          'duplicate-title',
+          `${same.key} already has this title. Use update_ticket or comment_ticket on it instead.`,
+        );
+      }
+      // Reserved before the await, given back if the board refuses.
+      ctx.state.created += 1;
+      let ticket: TicketDto;
+      try {
+        ticket = await board.createTicket(
+          ctx.projectId,
+          {
+            title: input.title,
+            ...(input.type !== undefined && { type: input.type }),
+            ...(input.description !== undefined && { description: input.description }),
+            ...(input.labels !== undefined && { labels: input.labels }),
+            ...(input.priority !== undefined && { priority: input.priority }),
+          },
+          'lead',
+        );
+      } catch (error) {
+        ctx.state.created -= 1;
+        throw error;
+      }
+      done(ctx, 'create_ticket', {
+        kind: 'created',
+        ticketKey: ticket.key,
+        summary: `Created ${ticket.key}`,
+      });
+      return `Created ${ticket.key} in the Backlog. It starts nothing.`;
     });
-    return `Created ${ticket.key} in the Backlog. It starts nothing.`;
   }
 
   function updateTicket(ctx: BoardToolContext, input: BoardToolInput<'update_ticket'>): string {
     const ticket = ticketOf(ctx.projectId, input.ticketKey);
     mustBeEditable(ticket);
-    board.updateTicket(ticket.id, {
-      ...(input.title !== undefined && { title: input.title }),
-      ...(input.description !== undefined && { description: input.description }),
-      ...(input.labels !== undefined && { labels: input.labels }),
+    // The board refuses a rewrite of an owner's title or description (409 `owner_ticket`), and
+    // writes the "Changed by the lead" note in the same transaction as the change.
+    board.leadChangeTicket(ticket.id, {
+      edit: {
+        ...(input.title !== undefined && { title: input.title }),
+        ...(input.description !== undefined && { description: input.description }),
+        ...(input.labels !== undefined && { labels: input.labels }),
+      },
     });
     done(ctx, 'update_ticket', {
       kind: 'updated',
@@ -253,7 +317,7 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
     const ticket = ticketOf(ctx.projectId, input.ticketKey);
     mustBeEditable(ticket);
     if (ticket.status === input.to) return `${ticket.key} is already in ${COLUMN_WORDS[input.to]}.`;
-    board.moveTicket(ticket.id, { status: input.to });
+    board.leadChangeTicket(ticket.id, { move: input.to });
     done(ctx, 'move_ticket', {
       kind: 'moved',
       ticketKey: ticket.key,
@@ -285,9 +349,15 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
     const ticket =
       input.ticketKey === undefined ? undefined : ticketOf(ctx.projectId, input.ticketKey);
     const lead = deps.lead.leads.ensure(ctx.projectId);
-    if (
-      deps.lead.questions.list(lead.id, { state: 'open' }).length >= PROJECT_LEAD_MAX_OPEN_QUESTIONS
-    ) {
+    const open = deps.lead.questions.list(lead.id, { state: 'open' });
+    const wanted = normalized(input.question);
+    if (open.some((q) => normalized(q.question) === wanted)) {
+      throw new Refusal(
+        'question-open',
+        'This question is already open for the owner. Wait for the answer.',
+      );
+    }
+    if (open.length >= PROJECT_LEAD_MAX_OPEN_QUESTIONS) {
       throw new Refusal(
         'questions-full',
         `${PROJECT_LEAD_MAX_OPEN_QUESTIONS} questions are already open. Ask in the chat itself, or wait for the owner to answer.`,
@@ -356,12 +426,26 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
       );
     }
     for (const card of ctx.state.cards.values()) {
-      if (card.ticketId === ticket.id && card.dto.state === 'pending') {
+      if (card.ticketId !== ticket.id) continue;
+      if (card.dto.state === 'discarded') {
         throw new Refusal(
-          'already-offered',
-          `A Start card for ${ticket.key} already waits for the owner.`,
+          'declined',
+          `The owner declined to start ${ticket.key}. Ask them in the chat before offering it again.`,
         );
       }
+      // Pending, being approved (`started` until the board answers) or waiting in the queue.
+      if (card.dto.state !== 'failed') {
+        throw new Refusal(
+          'already-offered',
+          `A Start card for ${ticket.key} already exists in this chat.`,
+        );
+      }
+    }
+    if (ctx.state.cards.size >= LEAD_CHAT_MAX_CARDS_PER_SESSION) {
+      throw new Refusal(
+        'cards-total',
+        `This chat has already made ${LEAD_CHAT_MAX_CARDS_PER_SESSION} Start cards, the most it may. Ask the owner to start tickets.`,
+      );
     }
     const pending = [...ctx.state.cards.values()].filter((c) => c.dto.state === 'pending').length;
     if (pending >= LEAD_CHAT_MAX_PENDING_CARDS) {
@@ -442,7 +526,7 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
       // Decided before the first await: a second click finds it decided.
       card.dto.state = 'started';
       try {
-        const ticket = board.listTickets(ctx.projectId).find((t) => t.id === card.ticketId);
+        const ticket = board.ticketCardOf(ctx.projectId, { id: card.ticketId });
         if (ticket === undefined || ticket.stage !== 'READY') {
           throw new Refusal(
             'not-ready',
@@ -450,6 +534,15 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
           );
         }
         if (deps.leadActive(ctx.projectId)) {
+          // The standing lead took the project over since the offer: it chooses the playbook.
+          if (card.dto.playbookId !== null) {
+            throw new Refusal(
+              'playbook-with-lead',
+              'The standing lead serves this project now, so it chooses the playbook. Ask the chat to offer the start again without one.',
+            );
+          }
+          // The start checks of the board's own Start that do not make a run; the same refusals.
+          await board.checkStartable(card.ticketId);
           const { requestId } = deps.queueStart(ctx.projectId, card.ticketId);
           card.dto.state = 'queued';
           card.dto.requestId = requestId;
@@ -468,24 +561,12 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
         });
       } catch (error) {
         card.dto.state = 'failed';
-        card.dto.runId = null;
-        const known =
-          error instanceof Refusal || error instanceof HttpError
-            ? error.message
-            : error instanceof DbError && error.code === 'conflict'
-              ? `${card.dto.ticketKey} already waits to start.`
-              : 'The ticket could not be started.';
-        card.dto.problem = known.slice(0, 500);
+        card.dto.problem = problemOf(error, card.dto.ticketKey).slice(0, 500);
         logger.log('warn', 'lead chat start card failed', {
           projectId: ctx.projectId,
           sessionId: ctx.sessionId,
           cardId,
-          code:
-            error instanceof Refusal || error instanceof HttpError
-              ? error.code
-              : error instanceof DbError
-                ? error.code
-                : 'unexpected',
+          code: codeOf(error),
         });
       }
       ctx.card({ ...card.dto });

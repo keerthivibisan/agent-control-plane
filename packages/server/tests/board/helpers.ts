@@ -383,6 +383,8 @@ export async function setupBoard(options: BoardSetupOptions = {}) {
     workflow,
     /** The standing project lead's repositories (any setup; the lead is on only if a test says so). */
     lead: leadRepos,
+    /** The real standing lead when `standingLead: true` (its `serves` is the board's own test). */
+    standingLead,
     homeDir,
     checks,
     fake,

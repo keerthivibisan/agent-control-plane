@@ -33,10 +33,18 @@ export interface Reply {
  * or codex). Every log line is captured, so tests can check that no chat text reaches the logs.
  */
 export async function setupLeadChat(
-  options: BoardSetupOptions & { assistant?: Partial<LeadChatServiceDeps> } = {},
+  options: BoardSetupOptions & {
+    assistant?: Partial<LeadChatServiceDeps>;
+    /**
+     * The chat decides "the lead is working" as the app does (`standingLead.serves`: on, a VM, no
+     * flow issues), not by the lead's row alone. Needs `standingLead: true`.
+     */
+    servesLikeApp?: boolean;
+  } = {},
 ) {
   const { logger, lines } = captureLogger();
-  const s = await setupBoard({ ...options, logger });
+  const { servesLikeApp, ...boardOptions } = options;
+  const s = await setupBoard({ ...boardOptions, logger });
   const git = createGitRunner({ env: GIT_TEST_ENV });
   const workflowOf = (projectId: string) => s.workflow.effective(projectId);
   const skills = createSkillsService({
@@ -57,7 +65,10 @@ export async function setupLeadChat(
     // The board tools (ADR-0047 §4, §5): the real board and lead repositories; the standing lead
     // counts as working when its row is on (dispatch is not under test here).
     playbooksOf: (projectId) => playbooks.list(projectId),
-    leadActive: (projectId) => s.lead.leads.get(projectId)?.enabled === true,
+    leadActive: (projectId) =>
+      servesLikeApp === true
+        ? s.standingLead?.serves(projectId) === true
+        : s.lead.leads.get(projectId)?.enabled === true,
     queueStart: (projectId, ticketId) => {
       const lead = s.lead.leads.ensure(projectId);
       return { requestId: s.lead.startRequests.enqueue(lead.id, ticketId).id };
