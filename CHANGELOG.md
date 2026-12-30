@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "Planned, not built"). The knowledge-transfer guide moved to `/docs/` and shares the page's
   header, type and light and dark themes; old links such as `/#engine` forward to `/docs/#engine`.
   The pages use the app's own palette and system font stack, with the blue ACP logo.
+  The landing page has a "See it in action" section with a 97-second product demo video (no autoplay).
   Source: `docs/site/`; `docs/site/assemble.sh` builds the folder that the workflow deploys.
 
 ### Changed

@@ -291,6 +291,34 @@ figcaption {
   margin: 72px 0 40px;
 }
 
+/* The demo video: the same frame as the screenshots, in the same 8-of-12 column, 16:9 from the start. */
+.demo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+  gap: 56px;
+  align-items: start;
+}
+.demo-grid h2 {
+  grid-column: 2;
+  grid-row: 1;
+  max-width: 14ch;
+}
+.demo-video {
+  grid-column: 1;
+  grid-row: 1;
+}
+.demo-video video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: #010409;
+  color: #f0f6fc;
+}
+.demo-video video a {
+  color: #79c0ff;
+}
+
 /* The lead's three modes */
 .modes {
   display: grid;
@@ -975,9 +1003,15 @@ figcaption {
 @media (max-width: 1100px) {
   .hero-grid,
   .run-grid,
+  .demo-grid,
   .prov {
     grid-template-columns: minmax(0, 1fr);
     gap: 48px;
+  }
+  .demo-grid h2,
+  .demo-video {
+    grid-column: 1;
+    grid-row: auto;
   }
   .hero h1 {
     max-width: 18ch;
