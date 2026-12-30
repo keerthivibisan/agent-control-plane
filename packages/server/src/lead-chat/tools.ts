@@ -26,13 +26,17 @@ export const ANSWER_CUT_NOTE =
   '[Answer cut at 8 KiB. Ask about one ticket (ticketKey) or a narrower question for the rest.]';
 
 /** `text` at most `maxBytes` UTF-8 bytes, never cut inside a character, with a note when cut. */
-export function capAnswer(text: string, maxBytes = LEAD_CHAT_TOOL_ANSWER_BYTES): string {
+export function capAnswer(
+  text: string,
+  maxBytes = LEAD_CHAT_TOOL_ANSWER_BYTES,
+  cutNote = ANSWER_CUT_NOTE,
+): string {
   const bytes = Buffer.from(text, 'utf8');
   if (bytes.length <= maxBytes) return text;
-  const room = maxBytes - Buffer.byteLength(`\n${ANSWER_CUT_NOTE}`, 'utf8');
+  const room = maxBytes - Buffer.byteLength(`\n${cutNote}`, 'utf8');
   let end = Math.max(0, room);
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-  return `${bytes.subarray(0, end).toString('utf8')}\n${ANSWER_CUT_NOTE}`;
+  return `${bytes.subarray(0, end).toString('utf8')}\n${cutNote}`;
 }
 
 export interface LeadChatToolSources {

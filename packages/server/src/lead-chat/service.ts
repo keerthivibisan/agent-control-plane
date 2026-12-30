@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import {
   PROJECT_LEAD_MAX_NOTES,
   PROJECT_LEAD_MAX_NOTES_BYTES,
+  PROJECT_LEAD_NOTE_MAX_CHARS,
   isLeadChatTool,
   LeadChatToolInputs,
   type AgentVmSpec,
@@ -32,6 +33,7 @@ import {
 import { agentBudgetUsage, EMPTY_LEDGER, isOverBudget, recordUsage } from '@acp/orchestrator';
 import type { UsageLedger } from '@acp/orchestrator';
 import { DbError, type ProjectLeadRepositories } from '@acp/db';
+import type { z } from 'zod';
 import { vmProviderLine } from '../control/capabilities.js';
 import { codeMapToolReply, repoMapText, type RunCodeMapSource } from '../control/code-map.js';
 import {
@@ -55,8 +57,13 @@ import {
   type CheckedProposal,
   type ProposalWriters,
 } from './proposals.js';
-import { leadChatFirstPrompt, type LeadChatBriefInput } from './brief.js';
-import { projectInfoAnswer, ticketStatusAnswer, type LeadChatToolSources } from './tools.js';
+import { leadChatFirstPrompt, noteLine, type LeadChatBriefInput } from './brief.js';
+import {
+  capAnswer,
+  projectInfoAnswer,
+  ticketStatusAnswer,
+  type LeadChatToolSources,
+} from './tools.js';
 
 /**
  * The project lead's chat (ADR-0047, which folds in the project assistant of ADR-0035): one managed
@@ -177,6 +184,12 @@ export const LEAD_CHAT_SESSION_TITLE = 'Project lead';
 /** Events kept per project for a reconnect within the session. */
 const REPLAY_LIMIT = 500;
 const DEFAULT_SWEEP_MS = 60_000;
+/**
+ * The most an `update_notes` reply may be: 40 notes of at most 8 KiB, with their ids and quoting,
+ * fit; a cut is a safeguard, said in its own words.
+ */
+const NOTES_ANSWER_BYTES = 16 * 1024;
+const NOTES_CUT_NOTE = '[The notes were cut here. The Lead page shows all of them.]';
 
 const END_MESSAGES: Readonly<Record<LeadChatEndReason, string>> = {
   owner: 'The chat was ended.',
@@ -208,6 +221,15 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   'sandbox-unavailable': 'The provider sandbox could not start.',
   'auto-mode-unavailable': 'The provider could not start.',
 };
+
+/** What `LeadChatToolInputs[name]` parses to. */
+type LeadChatToolInput<N extends LeadChatToolName> = z.output<(typeof LeadChatToolInputs)[N]>;
+
+/**
+ * `LeadChatToolInputs` seen as one parser per name, each typed by its own output. Checked name by
+ * name here, so `parseTool` needs no cast for a generic name.
+ */
+const PARSERS: { [N in LeadChatToolName]: z.ZodType<LeadChatToolInput<N>> } = LeadChatToolInputs;
 
 interface Proposal {
   dto: LeadChatProposalDto;
@@ -636,43 +658,62 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
   /**
    * `update_notes` (ADR-0047 §3): the lead's own changes to its notes, all or none, through the
    * repository and its caps. Works with the standing lead off too: the notes are the lead's
-   * either way, and the owner can read, edit and delete them on the Lead page. The reply and the
-   * log carry counts only, never the notes' text.
+   * either way, and the owner can read, edit and delete them on the Lead page. The chat may not
+   * replace or remove a note the owner wrote (the repository would turn it into the lead's), so
+   * such a change is refused before anything is written; the check and the write run with no
+   * await between them. The reply lists the notes as they are now, so a chat that lasts while
+   * turns and the owner change the notes stays in step. Log lines carry counts and codes only.
    */
   function updateNotes(s: Session, input: { noteUpdates: readonly NoteUpdate[] }): string {
     const lead = deps.lead.leads.ensure(s.project.id);
+    const base = { projectId: s.project.id, sessionId: s.id, changes: input.noteUpdates.length };
+    for (const update of input.noteUpdates) {
+      if (update.op === 'add') continue;
+      if (deps.lead.notes.get(lead.id, update.noteId)?.author === 'owner') {
+        logger.log('info', 'lead chat notes refused', { ...base, code: 'owner-note' });
+        throw new Error(
+          `The note changes were refused: note ${update.noteId} was written by the owner, and only the owner changes it. Nothing changed. Add a new note instead, or ask the owner to edit it.`,
+        );
+      }
+    }
     let applied;
     try {
       applied = deps.lead.notes.apply(lead.id, input.noteUpdates);
     } catch (error) {
+      const code = error instanceof DbError ? error.code : 'unexpected';
+      logger.log('info', 'lead chat notes refused', { ...base, code });
       if (error instanceof DbError && error.code === 'invalid_input') {
-        logger.log('info', 'lead chat notes refused', {
-          projectId: s.project.id,
-          sessionId: s.id,
-          changes: input.noteUpdates.length,
-        });
         throw new Error(
-          `The note changes were refused: a note change breaks a limit (at most ${PROJECT_LEAD_MAX_NOTES} notes and ${PROJECT_LEAD_MAX_NOTES_BYTES / 1024} KiB together). Nothing changed; shorten or remove notes and call update_notes again.`,
+          `The note changes were refused: a change breaks a rule of the notes (at most ${PROJECT_LEAD_MAX_NOTES} notes, ${PROJECT_LEAD_MAX_NOTES_BYTES / 1024} KiB together, each note at most ${PROJECT_LEAD_NOTE_MAX_CHARS} characters). Nothing changed; shorten or remove notes and call update_notes again.`,
           { cause: error },
         );
       }
-      throw error;
+      // Never the database's own words to the model: a fixed sentence, the code in the log.
+      throw new Error('The notes could not be changed. Nothing changed.', { cause: error });
     }
     logger.log('info', 'lead chat notes updated', {
-      projectId: s.project.id,
-      sessionId: s.id,
-      changes: input.noteUpdates.length,
+      ...base,
       skipped: applied.skipped,
       notes: applied.notes.length,
     });
+    const done = input.noteUpdates.length - applied.skipped;
     const parts = [
-      `Notes updated: ${input.noteUpdates.length - applied.skipped} change${input.noteUpdates.length - applied.skipped === 1 ? '' : 's'} applied`,
+      `Notes updated: ${done} change${done === 1 ? '' : 's'} applied`,
       `${applied.notes.length} note${applied.notes.length === 1 ? '' : 's'} now`,
     ];
-    if (applied.skipped > 0) {
-      parts.push(`${applied.skipped} skipped because the owner had deleted that note`);
-    }
-    return `${parts.join(', ')}.`;
+    if (applied.skipped > 0)
+      parts.push(`${applied.skipped} skipped because that note no longer exists`);
+    const current =
+      applied.notes.length === 0 ? ['- nothing'] : applied.notes.map((note) => noteLine(note));
+    return capAnswer(
+      [
+        `${parts.join(', ')}.`,
+        'The notes now (noteId, then the text as a quoted string):',
+        ...current,
+      ].join('\n'),
+      NOTES_ANSWER_BYTES,
+      NOTES_CUT_NOTE,
+    );
   }
 
   async function tool(s: Session, name: LeadChatToolName, raw: unknown): Promise<string> {
@@ -680,27 +721,25 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
     if (s.ending) throw new Error('This chat has ended.');
     touch(s);
     // The adapters offer the schemas' shapes only; the refinements are checked here (core's
-    // `LeadChatToolHandler` contract).
-    const input = parseTool(name, raw);
+    // `LeadChatToolHandler` contract). Each case parses with its own schema, so its input is typed.
     switch (name) {
       case 'ticket_status':
-        return ticketStatusAnswer(deps, s.project.id, (input as { ticketKey?: string }).ticketKey);
+        return ticketStatusAnswer(deps, s.project.id, parseTool(name, raw).ticketKey);
       case 'project_info':
+        parseTool(name, raw);
         return projectInfoAnswer(deps, s.project);
       case 'code_map': {
+        parseTool(name, raw);
         const source = deps.codeMap;
         if (source === undefined) throw new Error('The code map is switched off.');
         return codeMapToolReply(source, s.project.id, s.mapCommit, raw);
       }
       case 'propose_skill':
+        return proposeTool(s, 'skill', parseTool(name, raw));
       case 'propose_agent':
-        return proposeTool(
-          s,
-          name === 'propose_skill' ? 'skill' : 'agent',
-          input as { slug: string; content: string; replace?: boolean },
-        );
+        return proposeTool(s, 'agent', parseTool(name, raw));
       case 'update_notes':
-        return updateNotes(s, input as { noteUpdates: readonly NoteUpdate[] });
+        return updateNotes(s, parseTool(name, raw));
       default:
         // The board tools (ADR-0047 §4) and workflow proposals (§6) are offered by core's list but
         // answered by later phases of 0.7.0; until then the chat says so, and nothing happens.
@@ -713,8 +752,9 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
     }
   }
 
-  function parseTool(name: LeadChatToolName, raw: unknown): unknown {
-    const parsed = LeadChatToolInputs[name].safeParse(raw);
+  function parseTool<N extends LeadChatToolName>(name: N, raw: unknown): LeadChatToolInput<N> {
+    const schema = PARSERS[name];
+    const parsed = schema.safeParse(raw);
     if (!parsed.success) {
       const issues = parsed.error.issues
         .slice(0, 3)

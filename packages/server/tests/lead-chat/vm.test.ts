@@ -95,6 +95,23 @@ describe('the assistant in a project VM (ADR-0043)', () => {
     expect(s.assistant.vmInUse(s.project.id)).toBe(true);
   });
 
+  it('carries the brief with the lead notes into the VM chat, and update_notes works there', async () => {
+    const s = await setup();
+    const lead = s.lead.leads.setEnabled(s.project.id, true);
+    s.lead.notes.add(lead.id, { text: 'VM fact', author: 'lead' });
+    expect((await chat(s)).status).toBe(200);
+    await s.flush();
+    const agent = s.agent();
+    expect(agent.spec.vm).toBeDefined();
+    expect(agent.spec.prompt).toContain('"VM fact"');
+    expect(agent.spec.prompt).toContain('The standing lead is on');
+    expect(agent.spec.prompt.endsWith("=== The owner's first message ===\nHello")).toBe(true);
+    const reply = await agent.callChat('update_notes', {
+      noteUpdates: [{ op: 'add', text: 'Learned in the VM' }],
+    });
+    expect(reply).toContain('2 notes now');
+  });
+
   it('stops the VM agent once and drops the checkout when the chat ends', async () => {
     const s = await setup();
     await chat(s);

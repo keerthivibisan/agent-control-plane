@@ -23,7 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The server module `assistant` became `lead-chat`; the chat routes are
   `/api/projects/:id/lead/chat/*` and the old `/assistant/*` paths stay as aliases. The chat is
   titled "Project lead", starts with a brief that carries the lead's stored notes, and has an
-  `update_notes` tool (the same caps as `yield_lead`: 10 changes per call, 40 notes, 8 KiB). A chat
+  `update_notes` tool (the same caps as `yield_lead`: 10 changes per call, 40 notes, 8 KiB; it
+  answers with the notes as they are now and refuses to change a note the owner wrote). A chat
   is still not a lead turn: it makes no `project_lead_turns` row and holds a normal session slot.
   The board and workflow tools of the chat are answered by later 0.7.0 phases; until then they say
   they are not available yet.
