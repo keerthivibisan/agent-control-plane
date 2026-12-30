@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
-import { TicketLabelSchema } from './workspace.js';
+import { InternalIdSchema } from './project-lead.js';
 
 /**
  * ADR-0048 §5, §6: where a ticket came from, and a project's intake of GitHub issues. Read only:
@@ -8,27 +8,46 @@ import { TicketLabelSchema } from './workspace.js';
  * of these shapes; ACP never stores one.
  */
 
+/**
+ * The name part of a repository: letters, digits, `.`, `_` and `-`, but never `.` or `..` alone,
+ * which GitHub forbids and which would be a path step in a `--repo` argument or a URL.
+ */
+const REPO_PART = '(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]{1,100}';
+const OWNER_PART = '[A-Za-z0-9][A-Za-z0-9-]{0,38}';
+
 /** `owner/name` of a GitHub repository, as the code host status gives it. */
 export const GitHubRepoNameSchema = z
   .string()
   .min(3)
   .max(200)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/, 'a repository as owner/name');
+  .regex(new RegExp(`^${OWNER_PART}/${REPO_PART}$`), 'a repository as owner/name');
 
 /** An issue's URL: only `https://github.com/<owner>/<name>/issues/<number>`. */
 export const GitHubIssueUrlSchema = z
   .string()
   .max(400)
   .regex(
-    /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,9}$/,
+    new RegExp(`^https://github\\.com/${OWNER_PART}/${REPO_PART}/issues/[1-9][0-9]{0,9}$`),
     'a GitHub issue URL',
   );
+
+/** GitHub's longest label name, in characters. */
+export const GITHUB_LABEL_MAX_CHARS = 50;
+/** GitHub's longest issue title, in characters. */
+export const GITHUB_ISSUE_TITLE_MAX_CHARS = 256;
+
+/**
+ * A GitHub label as GitHub allows it (up to 50 characters), for the intake filter and the issue
+ * list. A ticket's own labels are shorter (`TicketLabelSchema`, 30): the import cuts a longer one
+ * to that cap, so the list can show every real label.
+ */
+export const GitHubLabelSchema = z.string().trim().min(1).max(GITHUB_LABEL_MAX_CHARS);
 
 export const IssueNumberSchema = z.number().int().min(1).max(9_999_999_999);
 
 /** A ticket's link to one issue. Unique per project and issue, so importing twice makes one ticket. */
 export const TicketSourceSchema = z.strictObject({
-  ticketId: z.string().min(1),
+  ticketId: InternalIdSchema,
   provider: z.literal('github'),
   repo: GitHubRepoNameSchema,
   number: IssueNumberSchema,
@@ -54,7 +73,7 @@ export const INTAKE_MAX_ISSUES_PER_READ = 50;
 export const IntakeSettingsSchema = z.strictObject({
   enabled: z.boolean(),
   source: z.literal('github'),
-  label: TicketLabelSchema,
+  label: GitHubLabelSchema,
   intervalMinutes: z
     .number()
     .int()

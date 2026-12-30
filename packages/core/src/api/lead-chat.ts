@@ -4,6 +4,7 @@ import { IsoTimestampSchema } from '../domain/time.js';
 import { MAX_AGENT_BYTES, MAX_SKILL_BYTES, SkillNameSchema } from '../workspace/workflow.js';
 import { AgentEffortSchema } from '../workspace/workflow-graph.js';
 import { PlaybookIdSchema, PlaybookNameSchema } from '../workspace/playbook.js';
+import { InternalIdSchema } from '../workspace/project-lead.js';
 import { TicketKeySchema } from '../workspace/workspace.js';
 import { WORKFLOW_PROPOSAL_SUMMARY_MAX_CHARS } from '../orchestration/lead-chat-tools.js';
 
@@ -156,7 +157,7 @@ export const LeadChatBoardActionKindSchema = z.enum([
 ]);
 export type LeadChatBoardActionKind = z.infer<typeof LeadChatBoardActionKindSchema>;
 
-export const LeadChatBoardActionDtoSchema = z.object({
+export const LeadChatBoardActionDtoSchema = z.strictObject({
   kind: LeadChatBoardActionKindSchema,
   /** The ticket it touched; null for a question with no ticket and for notes. */
   ticketKey: TicketKeySchema.nullable(),
@@ -167,16 +168,23 @@ export type LeadChatBoardActionDto = z.infer<typeof LeadChatBoardActionDtoSchema
 
 /**
  * - `pending`: waiting for the owner's Approve or Discard;
- * - `queued`: approved, the start request was made (or, with the lead off, the run started);
+ * - `queued`: approved with the standing lead on: the start request was made (`requestId`);
+ * - `started`: approved with the lead off: a plain Start, and the run began (`runId`);
  * - `discarded`: the owner discarded it;
  * - `failed`: the start was refused (`problem`).
  */
-export const LeadChatStartCardStateSchema = z.enum(['pending', 'queued', 'discarded', 'failed']);
+export const LeadChatStartCardStateSchema = z.enum([
+  'pending',
+  'queued',
+  'started',
+  'discarded',
+  'failed',
+]);
 export type LeadChatStartCardState = z.infer<typeof LeadChatStartCardStateSchema>;
 
 /** `queue_ticket`'s card: starts nothing until the owner approves it (ADR-0047 §5). */
-export const LeadChatStartCardDtoSchema = z.object({
-  id: z.string().min(1),
+export const LeadChatStartCardDtoSchema = z.strictObject({
+  id: InternalIdSchema,
   ticketKey: TicketKeySchema,
   /** The playbook that would apply; null when the default applies. */
   playbookId: PlaybookIdSchema.nullable(),
@@ -184,6 +192,10 @@ export const LeadChatStartCardDtoSchema = z.object({
   /** The capacity in words when the card was made (`TicketCapacity.summary`). */
   capacity: z.string().min(1).max(300).nullable(),
   state: LeadChatStartCardStateSchema,
+  /** The start request Approve made (`queued`), for the queue's entry and its Cancel. */
+  requestId: InternalIdSchema.nullable(),
+  /** The run a lead-off Approve started (`started`). */
+  runId: InternalIdSchema.nullable(),
   problem: z.string().min(1).max(500).nullable(),
 });
 export type LeadChatStartCardDto = z.infer<typeof LeadChatStartCardDtoSchema>;
@@ -193,7 +205,7 @@ export type LeadChatStartCardDto = z.infer<typeof LeadChatStartCardDtoSchema>;
 const words = z.string().min(1).max(500);
 
 /** One field of a block that changed. Values are the app's words for them, never free text. */
-export const WorkflowDiffFieldSchema = z.object({
+export const WorkflowDiffFieldSchema = z.strictObject({
   /** e.g. `role`, `provider`, `model`, `effort`, `runsFor`, `required`, `label`. */
   field: z.string().min(1).max(40),
   before: z.string().max(300).nullable(),
@@ -201,7 +213,7 @@ export const WorkflowDiffFieldSchema = z.object({
 });
 export type WorkflowDiffField = z.infer<typeof WorkflowDiffFieldSchema>;
 
-export const WorkflowDiffBlockSchema = z.object({
+export const WorkflowDiffBlockSchema = z.strictObject({
   id: z.string().min(1).max(100),
   label: z.string().min(1).max(200),
 });
@@ -218,20 +230,25 @@ export const WorkflowFloorWeakeningKindSchema = z.enum([
 export type WorkflowFloorWeakeningKind = z.infer<typeof WorkflowFloorWeakeningKindSchema>;
 
 /** The before and after of one playbook's graph, as `diffWorkflowGraphs` computes it (P4). */
-export const WorkflowDiffSchema = z.object({
-  blocks: z.object({
+export const WorkflowDiffSchema = z.strictObject({
+  /**
+   * The playbook's own fields that changed: `name`, `description` and `ticketTypes` ("Runs for"),
+   * so a proposal that changes only them still shows what Approve would save.
+   */
+  playbook: z.array(WorkflowDiffFieldSchema),
+  blocks: z.strictObject({
     added: z.array(WorkflowDiffBlockSchema),
     removed: z.array(WorkflowDiffBlockSchema),
     changed: z.array(WorkflowDiffBlockSchema.extend({ fields: z.array(WorkflowDiffFieldSchema) })),
   }),
   /** Arrows as sentences (ADR-0040's words). */
-  arrows: z.object({ added: z.array(words), removed: z.array(words) }),
+  arrows: z.strictObject({ added: z.array(words), removed: z.array(words) }),
   /** Round caps and other limits that changed. */
   limits: z.array(WorkflowDiffFieldSchema),
   /** "Flow in words" (ADR-0040) before and after: empty before for a new playbook. */
   flowBefore: z.array(words),
   flowAfter: z.array(words),
-  weakensFloor: z.array(z.object({ kind: WorkflowFloorWeakeningKindSchema, words })),
+  weakensFloor: z.array(z.strictObject({ kind: WorkflowFloorWeakeningKindSchema, words })),
 });
 export type WorkflowDiff = z.infer<typeof WorkflowDiffSchema>;
 
@@ -251,8 +268,8 @@ export const WorkflowProposalStateSchema = z.enum([
 ]);
 export type WorkflowProposalState = z.infer<typeof WorkflowProposalStateSchema>;
 
-export const WorkflowProposalDtoSchema = z.object({
-  id: z.string().min(1),
+export const WorkflowProposalDtoSchema = z.strictObject({
+  id: InternalIdSchema,
   /** The playbook it changes; null for a new playbook. */
   playbookId: PlaybookIdSchema.nullable(),
   playbookName: PlaybookNameSchema,
@@ -291,9 +308,9 @@ export const LeadChatStreamEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), full: z.string().min(1) }),
   z.object({ type: z.literal('activity'), summary: z.string().min(1).max(300) }),
   z.object({ type: z.literal('proposal'), proposal: LeadChatProposalDtoSchema }),
-  z.object({ type: z.literal('board'), action: LeadChatBoardActionDtoSchema }),
-  z.object({ type: z.literal('start-card'), card: LeadChatStartCardDtoSchema }),
-  z.object({ type: z.literal('workflow-proposal'), proposal: WorkflowProposalDtoSchema }),
+  z.strictObject({ type: z.literal('board'), action: LeadChatBoardActionDtoSchema }),
+  z.strictObject({ type: z.literal('start-card'), card: LeadChatStartCardDtoSchema }),
+  z.strictObject({ type: z.literal('workflow-proposal'), proposal: WorkflowProposalDtoSchema }),
   z.object({ type: z.literal('error'), message: z.string().min(1).max(300) }),
   z.object({
     type: z.literal('ended'),

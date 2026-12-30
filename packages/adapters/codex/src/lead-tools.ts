@@ -5,10 +5,10 @@ import {
   leadChatToolsOf,
   LeadChatToolInputs,
   LeadToolInputs,
-  STANDING_LEAD_OWN_TOOL_DESCRIPTIONS,
+  standingLeadOwnToolDescriptionOf,
+  standingLeadToolInputOf,
   standingLeadToolsOf,
   standingTicketToolDescription,
-  StandingLeadToolInputs,
   managedToolNames,
 } from '@acp/core';
 import type {
@@ -17,6 +17,7 @@ import type {
   ManagedAgentSpec,
   StandingLeadTicketToolName,
   StandingLeadToolName,
+  StartTicketMode,
 } from '@acp/core';
 import { z } from 'zod';
 import { cleanFreeText } from './summary.js';
@@ -140,26 +141,31 @@ export function offeredToolNames(spec: ToolSpec): readonly string[] {
 }
 
 /** Which tool set a spec is offered: its schemas and descriptions differ by set. */
-function toolSetOf(spec: ToolSpec): 'standing' | 'chat' | 'lead' {
+export type ToolSet = 'standing' | 'chat' | 'lead';
+
+function toolSetOf(spec: ToolSpec): ToolSet {
   if (spec.standingLeadTools !== undefined) return 'standing';
   return leadChatToolsOf(spec).length > 0 ? 'chat' : 'lead';
 }
 
 /**
- * The JSON Schema of one tool's input, from the contract schema. Unknown properties are refused
- * (`additionalProperties: false`), and the `$schema` key is dropped: the model gets a plain schema.
+ * The JSON Schema of one tool's input, from the contract schema of its set. Unknown properties are
+ * refused (`additionalProperties: false`), and the `$schema` key is dropped: the model gets a plain
+ * schema. JSON Schema carries no refinement, so the handler parses the input again.
  */
 export function toolInputSchema(
   name: LeadToolName | StandingLeadToolName | LeadChatToolName,
-  standing: boolean | 'chat' = false,
+  set: ToolSet = 'lead',
+  startTickets?: StartTicketMode,
 ): Record<string, unknown> {
-  // A standing turn's tools carry `runId` (ADR-0044 §5); the lead's own tools of the same name do
-  // not. The chat's `ask_owner` is its own (ADR-0047 §4), not the review loop's.
+  // A standing turn's tools carry `runId` (ADR-0044 §5), and its `start_ticket` has the form of
+  // the turn's mode (ADR-0048 §3); the lead's own tools of the same name do not. The chat's
+  // `ask_owner` is its own (ADR-0047 §4), not the review loop's.
   const contract =
-    standing === 'chat'
+    set === 'chat'
       ? LeadChatToolInputs[name as LeadChatToolName]
-      : standing
-        ? StandingLeadToolInputs[name as StandingLeadToolName]
+      : set === 'standing'
+        ? standingLeadToolInputOf(name as StandingLeadToolName, startTickets)
         : LeadToolInputs[name as LeadToolName];
   const { $schema: _ignored, ...schema } = z.toJSONSchema(contract) as Record<string, unknown>;
   return { ...schema, additionalProperties: false };
@@ -169,7 +175,9 @@ function descriptionOf(spec: ToolSpec, name: string): string {
   const set = toolSetOf(spec);
   if (set === 'chat' && isLeadChatOwnTool(name)) return LEAD_CHAT_OWN_TOOL_DESCRIPTIONS[name];
   if (set !== 'standing') return DESCRIPTIONS[name as LeadToolName];
-  if (isStandingLeadOwnTool(name)) return STANDING_LEAD_OWN_TOOL_DESCRIPTIONS[name];
+  if (isStandingLeadOwnTool(name)) {
+    return standingLeadOwnToolDescriptionOf(name, spec.standingLeadStartTickets);
+  }
   return standingTicketToolDescription(
     name as StandingLeadTicketToolName,
     DESCRIPTIONS[name as LeadToolName],
@@ -183,7 +191,8 @@ export function dynamicToolsFor(spec: ToolSpec): DynamicToolSpec[] {
     description: descriptionOf(spec, name),
     inputSchema: toolInputSchema(
       name as LeadToolName | StandingLeadToolName | LeadChatToolName,
-      toolSetOf(spec) === 'chat' ? 'chat' : toolSetOf(spec) === 'standing',
+      toolSetOf(spec),
+      spec.standingLeadStartTickets,
     ),
   }));
 }
@@ -228,8 +237,7 @@ export async function callLeadTool(
   if (name === undefined) return answer(NOT_OFFERED, false);
   try {
     // The handler of a standing turn or a chat takes its own names; the lead's takes
-    // `LeadToolName`s. The
-    // set offered above is the one the handler was made for.
+    // `LeadToolName`s. The set offered above is the one the handler was made for.
     const reply = await (handler as (n: string, input: unknown) => Promise<string>)(
       name,
       call.data.arguments ?? {},

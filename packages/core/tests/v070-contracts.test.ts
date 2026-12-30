@@ -7,6 +7,8 @@ import {
   DISK_RESERVE_BYTES,
   HostFactsSchema,
   IntakeSettingsSchema,
+  LEAD_CHAT_ASSISTANT_TOOL_NAMES,
+  LEAD_CHAT_PLAYBOOK_ANSWER_BYTES,
   LEAD_CHAT_OWN_TOOL_DESCRIPTIONS,
   LEAD_CHAT_OWN_TOOL_NAMES,
   LEAD_CHAT_TOOL_NAMES,
@@ -18,14 +20,24 @@ import {
   ProjectLeadStartRequestSchema,
   RUN_MEMORY_BYTES,
   STANDING_LEAD_TOOL_NAMES,
+  START_TICKET_READY_DESCRIPTION,
   StandingLeadToolInputs,
+  StartTicketInputSchema,
+  StartTicketQueuedInputSchema,
   TicketSourceSchema,
+  GitHubRepoNameSchema,
+  NO_TICKETS_IN_USE,
   isLeadChatTool,
+  leadMayStartReadyTickets,
+  standingLeadOwnToolDescriptionOf,
+  standingLeadToolInputOf,
+  startTicketModeFor,
   leadChatToolsOf,
   standingLeadToolsFor,
   standingLeadToolsOf,
   ticketCapacity,
   workflowTemplateV3,
+  type CapacityInUse,
   type HostFacts,
 } from '../src/index.js';
 import {
@@ -34,7 +46,11 @@ import {
   AssistantStreamEventSchema,
   CapacityDtoSchema,
   GitHubIssueDtoSchema,
+  GitHubIssueListDtoSchema,
   ImportIssuesRequestSchema,
+  ImportIssuesResultDtoSchema,
+  LeadChatBoardActionDtoSchema,
+  LeadChatStartCardDtoSchema,
   LeadChatSessionDtoSchema,
   LeadChatStreamEventSchema,
   PutIntakeRequestSchema,
@@ -59,9 +75,13 @@ describe('the lead chat tools (ADR-0047 §4, §6)', () => {
       'comment_ticket',
       'ask_owner',
       'queue_ticket',
+      'view_playbook',
       'update_notes',
       'propose_workflow_change',
     ]);
+    // The assistant's part is listed literally in the chat contract (review of P1, finding 9): a
+    // new assistant tool fails here until it is added there with its schema.
+    expect([...LEAD_CHAT_ASSISTANT_TOOL_NAMES]).toEqual([...ASSISTANT_TOOL_NAMES]);
     for (const name of LEAD_CHAT_TOOL_NAMES) {
       expect(LeadChatToolInputs[name], name).toBeDefined();
       // A run's own lead is never offered a board tool (its set is unchanged by ADR-0047). The
@@ -141,6 +161,17 @@ describe('the lead chat tools (ADR-0047 §4, §6)', () => {
     expect(queue.safeParse({ ticketKey: 'ABC-1', approve: true }).success).toBe(false);
   });
 
+  it('read one playbook whole, by name or id, before proposing a change to it', () => {
+    const view = LeadChatToolInputs.view_playbook;
+    expect(view.safeParse({ playbook: 'Bug fix' }).success).toBe(true);
+    expect(view.safeParse({}).success).toBe(false);
+    expect(view.safeParse({ playbook: 'Bug fix', runId: 'r' }).success).toBe(false);
+    // Any graph the Workflow page accepts (a 256 KiB body) can be read whole.
+    expect(LEAD_CHAT_PLAYBOOK_ANSWER_BYTES).toBe(256 * 1024);
+    expect(LEAD_CHAT_OWN_TOOL_DESCRIPTIONS.view_playbook).toContain('never cut');
+    expect(LEAD_CHAT_OWN_TOOL_DESCRIPTIONS.propose_workflow_change).toContain('view_playbook');
+  });
+
   it('propose a whole graph with a summary, never the lead’s own authority', () => {
     const propose = LeadChatToolInputs.propose_workflow_change;
     const graph = workflowTemplateV3('reviewer-helper-loop');
@@ -157,26 +188,63 @@ describe('the lead chat tools (ADR-0047 §4, §6)', () => {
 });
 
 describe('start_ticket (ADR-0048 §3)', () => {
-  const start = StandingLeadToolInputs.start_ticket;
+  it('takes only a queued request in its default form: no ticketId at all', () => {
+    const start = StandingLeadToolInputs.start_ticket;
+    expect(start).toBe(StartTicketQueuedInputSchema);
+    expect(Object.keys(start.shape)).toEqual(['requestId', 'reason']);
+    expect(start.safeParse({ requestId: 'req-1', reason: 'Oldest first.' }).success).toBe(true);
+    expect(start.safeParse({ ticketId: 't-1', reason: 'x' }).success).toBe(false);
+    expect(start.safeParse({ requestId: 'r', ticketId: 't', reason: 'x' }).success).toBe(false);
+    expect(start.safeParse({ requestId: 'r' }).success).toBe(false);
+    expect(start.safeParse({ requestId: 'r', reason: 'x', runId: 'run-1' }).success).toBe(false);
+    for (const mode of [undefined, 'queued'] as const) {
+      expect(standingLeadToolInputOf('start_ticket', mode)).toBe(StartTicketQueuedInputSchema);
+      const words = standingLeadOwnToolDescriptionOf('start_ticket', mode);
+      expect(words).not.toContain('ticketId');
+    }
+  });
 
-  it('takes a queued request, or a READY ticket for Full auto, never both or neither', () => {
+  it('takes a queued request or a READY ticket in Full auto, never both or neither', () => {
+    const start = standingLeadToolInputOf('start_ticket', 'queued-or-ready');
+    expect(start).toBe(StartTicketInputSchema);
     expect(start.safeParse({ requestId: 'req-1', reason: 'Oldest first.' }).success).toBe(true);
     expect(start.safeParse({ ticketId: 't-1', reason: 'Full auto picks it.' }).success).toBe(true);
     expect(start.safeParse({ requestId: 'r', ticketId: 't', reason: 'x' }).success).toBe(false);
     expect(start.safeParse({ reason: 'x' }).success).toBe(false);
-    expect(start.safeParse({ requestId: 'r' }).success).toBe(false);
-    expect(start.safeParse({ requestId: 'r', reason: 'x', runId: 'run-1' }).success).toBe(false);
+    expect(standingLeadOwnToolDescriptionOf('start_ticket', 'queued-or-ready')).toBe(
+      START_TICKET_READY_DESCRIPTION,
+    );
+    expect(START_TICKET_READY_DESCRIPTION).toContain('ticketId');
   });
 
-  it('is offered only when the spec asks for it', () => {
+  it('is gated by the project’s approval mode full-auto, not by the lead’s autonomy', () => {
+    const legacy = { allowlist: { editInOwnWorktree: true, runHarnessChecks: true } };
+    const setup = (mode: 'manual' | 'auto-edits' | 'auto' | 'full-auto') => ({
+      ...legacy,
+      approvals: { mode, commands: [] },
+    });
+    expect(leadMayStartReadyTickets(setup('full-auto'))).toBe(true);
+    for (const mode of ['manual', 'auto-edits', 'auto'] as const) {
+      expect(leadMayStartReadyTickets(setup(mode)), mode).toBe(false);
+      expect(startTicketModeFor(setup(mode))).toBe('queued');
+    }
+    // A setup from before ADR-0021 is never Full auto.
+    expect(leadMayStartReadyTickets(legacy)).toBe(false);
+    expect(startTicketModeFor(setup('full-auto'))).toBe('queued-or-ready');
+  });
+
+  it('is offered only when the spec names a mode', () => {
     expect(STANDING_LEAD_TOOL_NAMES).toContain('start_ticket');
-    for (const mode of [undefined, 'strict', 'guided', 'open'] as const) {
-      expect(standingLeadToolsFor(mode)).not.toContain('start_ticket');
-      expect(standingLeadToolsOf({ leadAutonomy: mode })).toEqual(standingLeadToolsFor(mode));
-      expect(standingLeadToolsOf({ leadAutonomy: mode, standingLeadStartTickets: true })).toEqual([
-        ...standingLeadToolsFor(mode),
-        'start_ticket',
-      ]);
+    for (const autonomy of [undefined, 'strict', 'guided', 'open'] as const) {
+      expect(standingLeadToolsFor(autonomy)).not.toContain('start_ticket');
+      expect(standingLeadToolsOf({ leadAutonomy: autonomy })).toEqual(
+        standingLeadToolsFor(autonomy),
+      );
+      for (const mode of ['queued', 'queued-or-ready'] as const) {
+        expect(
+          standingLeadToolsOf({ leadAutonomy: autonomy, standingLeadStartTickets: mode }),
+        ).toEqual([...standingLeadToolsFor(autonomy), 'start_ticket']);
+      }
     }
   });
 });
@@ -190,6 +258,7 @@ describe('the start queue and its event (ADR-0048 §1)', () => {
       state: 'queued',
       origin: 'chat',
       options: {},
+      queuedFromColumn: 'READY',
       runId: null,
       admittedBy: null,
       reason: null,
@@ -201,13 +270,15 @@ describe('the start queue and its event (ADR-0048 §1)', () => {
       false,
     );
     expect(ProjectLeadStartRequestSchema.safeParse({ ...request, text: 'x' }).success).toBe(false);
+    const { queuedFromColumn: _column, ...withoutColumn } = request;
+    expect(ProjectLeadStartRequestSchema.safeParse(withoutColumn).success).toBe(false);
   });
 });
 
 function facts(over: Partial<HostFacts> = {}): HostFacts {
   return HostFactsSchema.parse({
     totalMemoryBytes: 16 * GIB,
-    freeMemoryBytes: 8 * GIB,
+    availableMemoryBytes: 8 * GIB,
     cpuCount: 8,
     cpuSpeedMhz: null,
     load1: 1,
@@ -217,39 +288,55 @@ function facts(over: Partial<HostFacts> = {}): HostFacts {
   });
 }
 
+function inUse(over: Partial<CapacityInUse> = {}): CapacityInUse {
+  return { ...NO_TICKETS_IN_USE, ...over };
+}
+
+/** Nothing in use anywhere. */
+const IDLE = { inUse: NO_TICKETS_IN_USE, usedInProject: 0 };
+
 describe('ticketCapacity (ADR-0048 §2)', () => {
   it('gives 1 on 8 GiB with 4 cores in a project VM', () => {
     const c = ticketCapacity({
-      facts: facts({ totalMemoryBytes: 8 * GIB, freeMemoryBytes: 5 * GIB, cpuCount: 4 }),
+      facts: facts({ totalMemoryBytes: 8 * GIB, availableMemoryBytes: 5 * GIB, cpuCount: 4 }),
       backend: 'vm',
       vmMemoryBytes: 3 * GIB,
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
     expect(c).toMatchObject({ ceiling: 1, slots: 1, free: 1, bound: 'memory', hold: null });
-    expect(c.summary).toBe('0 of 1 slot in use: 8 GB memory, 4 cores, project VM.');
+    expect(c).toMatchObject({ machineBound: 'memory', projectCap: 1 });
+    expect(c.summary).toBe(
+      "0 of 1 slot in use: 8 GB memory, 4 cores, project VM. This project: 0 of 1 (the project VM's size).",
+    );
   });
 
   it('gives 4 on 16 GiB with 8 cores and Docker', () => {
-    const c = ticketCapacity({ facts: facts(), backend: 'docker', setting: 'auto', used: 3 });
-    expect(c).toMatchObject({ ceiling: 4, slots: 4, used: 3, free: 1, bound: 'memory' });
+    const c = ticketCapacity({
+      facts: facts(),
+      backend: 'docker',
+      setting: 'auto',
+      inUse: inUse({ docker: 3 }),
+      usedInProject: 3,
+    });
+    expect(c).toMatchObject({ ceiling: 4, slots: 4, usedOnMachine: 3, free: 1, bound: 'memory' });
     expect(c.summary).toBe('3 of 4 slots in use: 16 GB memory, 8 cores, Docker.');
   });
 
   it('gives 8 on 64 GiB with 16 cores on the host', () => {
     const c = ticketCapacity({
-      facts: facts({ totalMemoryBytes: 64 * GIB, freeMemoryBytes: 40 * GIB, cpuCount: 16 }),
+      facts: facts({ totalMemoryBytes: 64 * GIB, availableMemoryBytes: 40 * GIB, cpuCount: 16 }),
       backend: 'host',
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
-    // 16 cores give 8, the same as the formula's own limit; the first bound named wins a tie.
+    // 16 cores give 8, the same as the formula's own limit; a machine bound wins a tie with it.
     expect(c).toMatchObject({ ceiling: 8, slots: 8, bound: 'cores' });
     const more = ticketCapacity({
-      facts: facts({ totalMemoryBytes: 64 * GIB, freeMemoryBytes: 40 * GIB, cpuCount: 32 }),
+      facts: facts({ totalMemoryBytes: 64 * GIB, availableMemoryBytes: 40 * GIB, cpuCount: 32 }),
       backend: 'host',
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
     expect(more).toMatchObject({ ceiling: 8, bound: 'max' });
   });
@@ -259,26 +346,94 @@ describe('ticketCapacity (ADR-0048 §2)', () => {
       facts: facts({ freeDiskBytes: DISK_RESERVE_BYTES + GIB }),
       backend: 'host',
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
     expect(c).toMatchObject({ ceiling: 0, slots: 0, free: 0, bound: 'disk', hold: 'disk' });
     expect(c.summary).toContain('disk free');
   });
 
-  it('lets the owner’s setting cap the ceiling, never raise it', () => {
-    const capped = ticketCapacity({ facts: facts(), backend: 'docker', setting: 2, used: 0 });
-    expect(capped).toMatchObject({ ceiling: 4, slots: 2, bound: 'owner' });
-    const above = ticketCapacity({ facts: facts(), backend: 'docker', setting: 8, used: 0 });
+  it('counts the tickets in use on top of the disk room left (free disk already reflects them)', () => {
+    const c = ticketCapacity({
+      facts: facts({ freeDiskBytes: DISK_RESERVE_BYTES + 2 * GIB }),
+      backend: 'host',
+      setting: 'auto',
+      inUse: inUse({ host: 2 }),
+      usedInProject: 2,
+    });
+    expect(c).toMatchObject({ ceiling: 3, free: 1, bound: 'disk', hold: null });
+  });
+
+  it('lets the owner’s setting cap the project, never raise it', () => {
+    const capped = ticketCapacity({ facts: facts(), backend: 'docker', setting: 2, ...IDLE });
+    expect(capped).toMatchObject({ ceiling: 4, projectCap: 2, slots: 2, bound: 'owner' });
+    expect(capped.summary).toContain('This project: 0 of 2 (the project setting).');
+    const above = ticketCapacity({ facts: facts(), backend: 'docker', setting: 8, ...IDLE });
     expect(above).toMatchObject({ ceiling: 4, slots: 4, bound: 'memory' });
   });
 
+  it('compares the owner’s setting with the project’s own tickets only', () => {
+    // Review of P1, finding 1: two tickets of another project do not use up this project's cap.
+    const other = ticketCapacity({
+      facts: facts(),
+      backend: 'docker',
+      setting: 2,
+      inUse: inUse({ host: 2 }),
+      usedInProject: 0,
+    });
+    expect(other).toMatchObject({ usedOnMachine: 2, usedInProject: 0, free: 2, bound: 'cores' });
+    const own = ticketCapacity({
+      facts: facts(),
+      backend: 'docker',
+      setting: 2,
+      inUse: inUse({ docker: 2 }),
+      usedInProject: 2,
+    });
+    expect(own).toMatchObject({ free: 0, bound: 'owner' });
+  });
+
+  it('compares the VM’s bound with the project’s own tickets only', () => {
+    // A VM project with room for one ticket still starts one while another project runs.
+    const c = ticketCapacity({
+      facts: facts(),
+      backend: 'vm',
+      vmMemoryBytes: 4 * GIB,
+      setting: 'auto',
+      inUse: inUse({ host: 1 }),
+      usedInProject: 0,
+    });
+    expect(c).toMatchObject({ ceiling: 4, projectCap: 1, free: 1, bound: 'vm' });
+  });
+
+  it('counts each ticket in use at its own backend’s memory', () => {
+    // Review of P1, finding 2: 20 GiB, 16 cores; four VM tickets take 16 GiB, so one host ticket
+    // more fits in the 2 GiB left, not four.
+    const big = facts({ totalMemoryBytes: 20 * GIB, cpuCount: 16 });
+    const host = ticketCapacity({
+      facts: big,
+      backend: 'host',
+      setting: 'auto',
+      inUse: inUse({ vm: 4 }),
+      usedInProject: 0,
+    });
+    expect(host).toMatchObject({ ceiling: 5, usedOnMachine: 4, free: 1, bound: 'memory' });
+    // The other way round: four host tickets (8 GiB) leave 10 GiB, room for two VM tickets.
+    const vm = ticketCapacity({
+      facts: big,
+      backend: 'vm',
+      setting: 'auto',
+      inUse: inUse({ host: 4 }),
+      usedInProject: 0,
+    });
+    expect(vm).toMatchObject({ ceiling: 6, free: 2, bound: 'memory' });
+  });
+
   it('ignores a CPU speed the system does not report', () => {
-    const none = ticketCapacity({ facts: facts(), backend: 'host', setting: 'auto', used: 0 });
+    const none = ticketCapacity({ facts: facts(), backend: 'host', setting: 'auto', ...IDLE });
     const fast = ticketCapacity({
       facts: facts({ cpuSpeedMhz: 3200 }),
       backend: 'host',
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
     expect(none.ceiling).toBe(fast.ceiling);
     expect(none.summary).not.toContain('GHz');
@@ -288,33 +443,47 @@ describe('ticketCapacity (ADR-0048 §2)', () => {
 
   it('holds new starts under pressure without lowering the ceiling', () => {
     const memory = ticketCapacity({
-      facts: facts({ freeMemoryBytes: RUN_MEMORY_BYTES.docker - 1 }),
+      facts: facts({ availableMemoryBytes: RUN_MEMORY_BYTES.docker - 1 }),
       backend: 'docker',
       setting: 'auto',
-      used: 1,
+      inUse: inUse({ docker: 1 }),
+      usedInProject: 1,
     });
-    expect(memory).toMatchObject({ ceiling: 4, used: 1, free: 0, hold: 'memory' });
-    expect(memory.summary).toMatch(/^New starts on hold: .* memory free\.$/);
+    expect(memory).toMatchObject({ ceiling: 4, usedOnMachine: 1, free: 0, hold: 'memory' });
+    expect(memory.summary).toMatch(/^New starts on hold: .* memory available\.$/);
     const load = ticketCapacity({
       facts: facts({ load1: 13 }),
       backend: 'host',
       setting: 'auto',
-      used: 0,
+      ...IDLE,
     });
     expect(load).toMatchObject({ free: 0, hold: 'load' });
   });
 
-  it('counts the slots in use and never gives a negative free count', () => {
-    const full = ticketCapacity({ facts: facts(), backend: 'docker', setting: 'auto', used: 6 });
-    expect(full).toMatchObject({ slots: 4, used: 6, free: 0 });
+  it('measures available memory, not raw free pages', () => {
+    expect(Object.keys(HostFactsSchema.shape)).toContain('availableMemoryBytes');
+    expect(HostFactsSchema.safeParse({ ...facts(), freeMemoryBytes: GIB }).success).toBe(false);
   });
 
-  it('takes the VM’s own memory as a bound, at least one ticket', () => {
+  it('counts the slots in use and never gives a negative free count', () => {
+    const full = ticketCapacity({
+      facts: facts(),
+      backend: 'docker',
+      setting: 'auto',
+      inUse: inUse({ docker: 6 }),
+      usedInProject: 9,
+    });
+    expect(full).toMatchObject({ ceiling: 4, slots: 4, usedOnMachine: 6, free: 0 });
+    // A project never has more in use than the machine.
+    expect(full.usedInProject).toBe(6);
+  });
+
+  it('takes the VM’s own memory as the project’s bound, at least one ticket', () => {
     const big = facts({ totalMemoryBytes: 64 * GIB, cpuCount: 16 });
     const vm = (vmMemoryBytes: number) =>
-      ticketCapacity({ facts: big, backend: 'vm', vmMemoryBytes, setting: 'auto', used: 0 });
-    expect(vm(8 * GIB)).toMatchObject({ ceiling: 2, bound: 'vm' });
-    expect(vm(2 * GIB)).toMatchObject({ ceiling: 1, bound: 'vm' });
+      ticketCapacity({ facts: big, backend: 'vm', vmMemoryBytes, setting: 'auto', ...IDLE });
+    expect(vm(8 * GIB)).toMatchObject({ ceiling: 8, projectCap: 2, slots: 2, bound: 'vm' });
+    expect(vm(2 * GIB)).toMatchObject({ projectCap: 1, slots: 1, bound: 'vm' });
   });
 
   it('allows auto or 1 to 8 as the owner’s setting', () => {
@@ -362,6 +531,17 @@ describe('ticket sources and intake (ADR-0048 §5, §6)', () => {
       expect(TicketSourceSchema.safeParse({ ...source, url }).success, url).toBe(false);
     }
     expect(TicketSourceSchema.safeParse({ ...source, repo: 'acme' }).success).toBe(false);
+    // `.` and `..` are no repository name: never a path step in `--repo` or a URL.
+    for (const repo of ['acme/.', 'acme/..']) {
+      expect(GitHubRepoNameSchema.safeParse(repo).success, repo).toBe(false);
+      const url = `https://github.com/${repo}/issues/1`;
+      expect(TicketSourceSchema.safeParse({ ...source, repo: 'acme/web', url }).success, url).toBe(
+        false,
+      );
+    }
+    for (const repo of ['acme/.github', 'acme/..x', 'acme/web.js']) {
+      expect(GitHubRepoNameSchema.safeParse(repo).success, repo).toBe(true);
+    }
     expect(TicketSourceSchema.safeParse({ ...source, token: 'ghp_x' }).success).toBe(false);
   });
 
@@ -377,6 +557,10 @@ describe('ticket sources and intake (ADR-0048 §5, §6)', () => {
     expect(PutIntakeRequestSchema.safeParse({ ...intake, intervalMinutes: 4 }).success).toBe(false);
     expect(PutIntakeRequestSchema.safeParse({ ...intake, label: '' }).success).toBe(false);
     expect(PutIntakeRequestSchema.safeParse({ ...intake, token: 'ghp_x' }).success).toBe(false);
+    // GitHub labels go up to 50 characters.
+    const long = 'l'.repeat(50);
+    expect(PutIntakeRequestSchema.safeParse({ ...intake, label: long }).success).toBe(true);
+    expect(PutIntakeRequestSchema.safeParse({ ...intake, label: `${long}x` }).success).toBe(false);
   });
 
   it('imports at most 50 distinct issues and lists them read only', () => {
@@ -394,6 +578,33 @@ describe('ticket sources and intake (ADR-0048 §5, §6)', () => {
     };
     expect(GitHubIssueDtoSchema.parse(issue)).toEqual(issue);
     expect(GitHubIssueDtoSchema.safeParse({ ...issue, body: 'x' }).success).toBe(false);
+    // An issue as GitHub allows it lists: a 256-character title and a 50-character label.
+    const real = { ...issue, title: 't'.repeat(256), labels: ['l'.repeat(50)] };
+    expect(GitHubIssueDtoSchema.safeParse(real).success).toBe(true);
+    expect(
+      GitHubIssueListDtoSchema.safeParse({
+        repo: 'acme/web',
+        label: 'l'.repeat(50),
+        issues: [real],
+        problem: null,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('reports each issue of an import on its own, a refusal included', () => {
+    const result = {
+      results: [
+        { number: 1, outcome: 'created', ticketKey: 'ABC-1' },
+        { number: 2, outcome: 'existing', ticketKey: 'ABC-2' },
+        { number: 3, outcome: 'refused', problem: 'The issue is closed.' },
+      ],
+    };
+    expect(ImportIssuesResultDtoSchema.parse(result)).toEqual(result);
+    expect(
+      ImportIssuesResultDtoSchema.safeParse({
+        results: [{ number: 3, outcome: 'refused', ticketKey: 'ABC-3' }],
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -404,6 +615,7 @@ describe('the lead chat API (ADR-0047)', () => {
   });
 
   const diff: WorkflowDiff = {
+    playbook: [],
     blocks: {
       added: [{ id: 'tester', label: 'Tester' }],
       removed: [],
@@ -447,6 +659,8 @@ describe('the lead chat API (ADR-0047)', () => {
           playbookName: null,
           capacity: '1 of 4 slots in use: 16 GB memory, 8 cores, Docker.',
           state: 'pending',
+          requestId: null,
+          runId: null,
           problem: null,
         },
       },
@@ -458,6 +672,54 @@ describe('the lead chat API (ADR-0047)', () => {
     expect(
       WorkflowProposalDtoSchema.safeParse({ ...proposal, state: 'saved-by-lead' }).success,
     ).toBe(false);
+  });
+
+  it('links a Start card to the request or the run its Approve made', () => {
+    const card = {
+      id: 'c-1',
+      ticketKey: 'ABC-14',
+      playbookId: null,
+      playbookName: null,
+      capacity: null,
+      state: 'queued',
+      requestId: 'req-1',
+      runId: null,
+      problem: null,
+    };
+    expect(LeadChatStartCardDtoSchema.parse(card)).toEqual(card);
+    const started = { ...card, state: 'started', requestId: null, runId: 'run-1' };
+    expect(LeadChatStartCardDtoSchema.parse(started)).toEqual(started);
+    expect(LeadChatStartCardDtoSchema.safeParse({ ...card, extra: 1 }).success).toBe(false);
+  });
+
+  it('refuses unknown fields on every new chat DTO', () => {
+    const action = { kind: 'created', ticketKey: 'ABC-14', summary: 'Created ABC-14' };
+    expect(LeadChatBoardActionDtoSchema.safeParse(action).success).toBe(true);
+    expect(LeadChatBoardActionDtoSchema.safeParse({ ...action, text: 'x' }).success).toBe(false);
+    expect(WorkflowProposalDtoSchema.safeParse({ ...proposal, extra: 1 }).success).toBe(false);
+    expect(
+      WorkflowProposalDtoSchema.safeParse({ ...proposal, diff: { ...diff, extra: [] } }).success,
+    ).toBe(false);
+  });
+
+  it('shows a change to the playbook’s own fields, such as “Runs for” only', () => {
+    const typesOnly: WorkflowDiff = {
+      playbook: [{ field: 'ticketTypes', before: 'feature', after: 'feature, bug' }],
+      blocks: { added: [], removed: [], changed: [] },
+      arrows: { added: [], removed: [] },
+      limits: [],
+      flowBefore: ['The lead plans.'],
+      flowAfter: ['The lead plans.'],
+      weakensFloor: [],
+    };
+    const dto = WorkflowProposalDtoSchema.parse({ ...proposal, diff: typesOnly });
+    expect(dto.diff.playbook).toEqual([
+      { field: 'ticketTypes', before: 'feature', after: 'feature, bug' },
+    ]);
+    const { playbook: _fields, ...withoutFields } = typesOnly;
+    expect(WorkflowProposalDtoSchema.safeParse({ ...proposal, diff: withoutFields }).success).toBe(
+      false,
+    );
   });
 
   it('marks a floor weakening and asks for the second confirmation explicitly', () => {
@@ -476,27 +738,35 @@ describe('the lead chat API (ADR-0047)', () => {
   });
 
   it('shows the capacity with its facts and reason', () => {
-    const c = ticketCapacity({ facts: facts(), backend: 'docker', setting: 'auto', used: 1 });
+    const used = inUse({ docker: 1 });
+    const c = ticketCapacity({
+      facts: facts(),
+      backend: 'docker',
+      setting: 'auto',
+      inUse: used,
+      usedInProject: 1,
+    });
+    const { measuredAt: _at, ...measured } = facts();
     const dto = {
       backend: 'docker',
       ceiling: c.ceiling,
+      machineBound: c.machineBound,
+      projectCap: c.projectCap,
       slots: c.slots,
-      used: c.used,
+      usedOnMachine: c.usedOnMachine,
+      inUse: used,
+      usedInProject: c.usedInProject,
       free: c.free,
       bound: c.bound,
       hold: c.hold,
       setting: 'auto',
       summary: c.summary,
-      facts: {
-        totalMemoryBytes: 16 * GIB,
-        freeMemoryBytes: 8 * GIB,
-        cpuCount: 8,
-        cpuSpeedMhz: null,
-        load1: 1,
-        freeDiskBytes: 200 * GIB,
-      },
+      facts: measured,
       measuredAt: NOW,
     };
     expect(CapacityDtoSchema.parse(dto)).toEqual(dto);
+    expect(
+      CapacityDtoSchema.safeParse({ ...dto, facts: { ...measured, measuredAt: NOW } }).success,
+    ).toBe(false);
   });
 });

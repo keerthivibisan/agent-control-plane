@@ -40,10 +40,20 @@ export const RUN_MEMORY_BYTES: Readonly<Record<CapacityBackend, number>> = Objec
 
 const bytes = z.number().int().nonnegative();
 
-/** What the server measured. `cpuSpeedMhz` is null when the system reports no speed (0). */
+/**
+ * What the server measured. `cpuSpeedMhz` is null when the system reports no speed (0).
+ *
+ * `availableMemoryBytes` is the memory a new process can get without the system swapping, not the
+ * raw free pages: on Linux `MemAvailable` from `/proc/meminfo`; on macOS free + inactive +
+ * purgeable + speculative pages (the `vm_stat` counts, read through the kernel's statistics, no
+ * command). `os.freemem()` on macOS counts free pages only and is often far below what is
+ * usable, which would hold every start (review of P1, finding 10). Where neither figure can be
+ * read, the server reports `os.freemem()` and says so in its diagnostics; the estimate is then
+ * cautious, never generous.
+ */
 export const HostFactsSchema = z.strictObject({
   totalMemoryBytes: bytes,
-  freeMemoryBytes: bytes,
+  availableMemoryBytes: bytes,
   cpuCount: z.number().int().min(1),
   cpuSpeedMhz: z.number().int().positive().nullable(),
   /** `os.loadavg()[0]`; 0 on systems that do not report it. */
@@ -61,7 +71,11 @@ export const ConcurrentTicketsSettingSchema = z.union([
 ]);
 export type ConcurrentTicketsSetting = z.infer<typeof ConcurrentTicketsSettingSchema>;
 
-/** Which bound gave the slots: the smallest wins, and the owner's cap last. */
+/**
+ * Which bound limits a new start: `memory`, `cores`, `disk` and `max` are the machine's (shared by
+ * every project); `vm` (the project's own VM) and `owner` (the project's setting) are the
+ * project's.
+ */
 export const CapacityBoundSchema = z.enum(['memory', 'cores', 'disk', 'vm', 'max', 'owner']);
 export type CapacityBound = z.infer<typeof CapacityBoundSchema>;
 
@@ -69,24 +83,57 @@ export type CapacityBound = z.infer<typeof CapacityBoundSchema>;
 export const CapacityHoldSchema = z.enum(['memory', 'disk', 'load']);
 export type CapacityHold = z.infer<typeof CapacityHoldSchema>;
 
+/** Tickets that hold a slot, counted by the backend their agents run on. */
+export const CapacityInUseSchema = z.strictObject({
+  host: z.number().int().nonnegative(),
+  docker: z.number().int().nonnegative(),
+  vm: z.number().int().nonnegative(),
+});
+export type CapacityInUse = z.infer<typeof CapacityInUseSchema>;
+
+export const NO_TICKETS_IN_USE: Readonly<CapacityInUse> = Object.freeze({
+  host: 0,
+  docker: 0,
+  vm: 0,
+});
+
 export interface CapacityInput {
   facts: HostFacts;
+  /** The backend of the project asking: what its next ticket would cost. */
   backend: CapacityBackend;
   /** The project VM's memory, for a `vm` project; ignored otherwise. */
   vmMemoryBytes?: number | null;
+  /** The project's own setting. */
   setting: ConcurrentTicketsSetting;
-  /** Tickets that hold a slot now, on the whole machine (agents starting, running or stopping). */
-  used: number;
+  /**
+   * Tickets that hold a slot now on the whole machine (agents starting, running or stopping), of
+   * every project, by backend.
+   */
+  inUse: CapacityInUse;
+  /** Of those, the tickets of the project asking. Compared with its VM and its setting only. */
+  usedInProject: number;
 }
 
 export interface TicketCapacity {
-  /** What the machine allows, before the owner's cap. */
+  /**
+   * The machine's ceiling: how many tickets may hold a slot on the machine at once, counting the
+   * ones in use at their own backend's cost and the rest at this project's.
+   */
   ceiling: number;
-  /** min(ceiling, the owner's cap). */
+  /** The bound that gave `ceiling` (`memory`, `cores`, `disk` or `max`). */
+  machineBound: CapacityBound;
+  /** The project's own cap: min(its VM's bound, its setting); null when neither applies. */
+  projectCap: number | null;
+  /** min(ceiling, projectCap). */
   slots: number;
-  used: number;
-  /** Slots open to a new start now: 0 while a hold is on. */
+  usedOnMachine: number;
+  usedInProject: number;
+  /**
+   * Starts open to this project now: min(ceiling − usedOnMachine, projectCap − usedInProject),
+   * never below 0, and 0 while a hold is on.
+   */
   free: number;
+  /** The bound that limits `free`: the project's when it is the tighter one, else the machine's. */
   bound: CapacityBound;
   hold: CapacityHold | null;
   /** The facts in words, for the owner, e.g. "3 of 4 slots in use: 16 GB memory, 8 cores, Docker". */
@@ -108,55 +155,111 @@ function floorAtZero(n: number): number {
   return Math.max(0, Math.floor(n));
 }
 
+function whole(n: number): number {
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
 /**
- * The capacity for a project of `backend` (ADR-0048 §2). Pure and deterministic:
- * - memory slots = ⌊(total memory − reserve) ÷ the backend's run memory⌋;
- * - core slots = ⌊cores ÷ `CORES_PER_RUN`⌋;
+ * The capacity for the next ticket of a project of `backend` (ADR-0048 §2). Pure and
+ * deterministic. The machine's bounds are shared by every project and count every ticket in use,
+ * each at its own backend's cost:
+ * - memory: the memory left after the reserve and the tickets in use (Σ n × their run memory),
+ *   divided by this backend's run memory, on top of the tickets in use;
+ * - cores: ⌊cores ÷ `CORES_PER_RUN`⌋ tickets of any backend;
  * - disk: the free disk now, less the reserve, room for ⌊… ÷ `RUN_DISK_BYTES`⌋ more tickets on top
- *   of those in use (free disk already reflects them);
- * - a VM project is also bounded by its VM: ⌊VM memory ÷ the VM run memory⌋, at least 1;
- * - at most `MAX_CONCURRENT_TICKETS`; then the owner's cap.
- * The hold checks free memory, free disk and the one-minute load before a new start.
+ *   of those in use (the free disk already reflects them);
+ * - at most `MAX_CONCURRENT_TICKETS`.
+ * The project's own bounds count only its own tickets: a VM project's VM (⌊VM memory ÷ the VM run
+ * memory⌋, at least 1) and the owner's setting. A tie between bounds names the first in that order.
+ * The hold checks available memory, free disk and the one-minute load before a new start.
  */
 export function ticketCapacity(input: CapacityInput): TicketCapacity {
   const { facts, backend, setting } = input;
-  const used = Math.max(0, Math.floor(input.used));
+  const inUse: CapacityInUse = {
+    host: whole(input.inUse.host),
+    docker: whole(input.inUse.docker),
+    vm: whole(input.inUse.vm),
+  };
+  const usedOnMachine = inUse.host + inUse.docker + inUse.vm;
+  const usedInProject = Math.min(whole(input.usedInProject), usedOnMachine);
   const runMemory = RUN_MEMORY_BYTES[backend];
-  const bounds: [CapacityBound, number][] = [
-    ['memory', floorAtZero((facts.totalMemoryBytes - HOST_RESERVE_BYTES) / runMemory)],
+  const memoryInUse =
+    inUse.host * RUN_MEMORY_BYTES.host +
+    inUse.docker * RUN_MEMORY_BYTES.docker +
+    inUse.vm * RUN_MEMORY_BYTES.vm;
+  const memoryLeft = facts.totalMemoryBytes - HOST_RESERVE_BYTES - memoryInUse;
+  const machine: [CapacityBound, number][] = [
+    ['memory', usedOnMachine + floorAtZero(memoryLeft / runMemory)],
     ['cores', floorAtZero(facts.cpuCount / CORES_PER_RUN)],
-    ['disk', used + floorAtZero((facts.freeDiskBytes - DISK_RESERVE_BYTES) / RUN_DISK_BYTES)],
+    [
+      'disk',
+      usedOnMachine + floorAtZero((facts.freeDiskBytes - DISK_RESERVE_BYTES) / RUN_DISK_BYTES),
+    ],
   ];
+  let machineBound: CapacityBound = 'max';
+  let ceiling = MAX_CONCURRENT_TICKETS;
+  for (const [name, value] of machine) {
+    if (value <= ceiling && (value < ceiling || machineBound === 'max')) {
+      [machineBound, ceiling] = [name, value];
+    }
+  }
+
+  let projectBound: CapacityBound | null = null;
+  let projectCap: number | null = null;
   if (backend === 'vm' && input.vmMemoryBytes !== undefined && input.vmMemoryBytes !== null) {
-    bounds.push(['vm', Math.max(1, Math.floor(input.vmMemoryBytes / RUN_MEMORY_BYTES.vm))]);
+    projectBound = 'vm';
+    projectCap = Math.max(1, Math.floor(input.vmMemoryBytes / RUN_MEMORY_BYTES.vm));
   }
-  bounds.push(['max', MAX_CONCURRENT_TICKETS]);
-  let [bound, ceiling] = bounds[0] ?? ['max', MAX_CONCURRENT_TICKETS];
-  for (const [name, value] of bounds) {
-    if (value < ceiling) [bound, ceiling] = [name, value];
+  if (setting !== 'auto' && (projectCap === null || setting < projectCap)) {
+    projectBound = 'owner';
+    projectCap = setting;
   }
-  let slots = ceiling;
-  if (setting !== 'auto' && setting < ceiling) {
-    slots = setting;
-    bound = 'owner';
-  }
+
+  const machineFree = Math.max(0, ceiling - usedOnMachine);
+  const projectFree = projectCap === null ? Infinity : Math.max(0, projectCap - usedInProject);
+  const projectTighter = projectBound !== null && projectFree < machineFree;
+  const bound = projectTighter && projectBound !== null ? projectBound : machineBound;
+  const slots = projectCap === null ? ceiling : Math.min(ceiling, projectCap);
   const hold: CapacityHold | null =
-    facts.freeMemoryBytes < runMemory
+    facts.availableMemoryBytes < runMemory
       ? 'memory'
       : facts.freeDiskBytes < DISK_RESERVE_BYTES + RUN_DISK_BYTES
         ? 'disk'
         : facts.load1 / facts.cpuCount > LOAD_HOLD_RATIO
           ? 'load'
           : null;
-  const free = hold === null ? Math.max(0, slots - used) : 0;
-  return { ceiling, slots, used, free, bound, hold, summary: summaryOf(input, slots, used, hold) };
+  const free = hold === null ? Math.min(machineFree, projectFree) : 0;
+  return {
+    ceiling,
+    machineBound,
+    projectCap,
+    slots,
+    usedOnMachine,
+    usedInProject,
+    free,
+    bound,
+    hold,
+    summary: summaryOf(input, {
+      ceiling,
+      projectCap,
+      projectBound,
+      usedOnMachine,
+      usedInProject,
+      hold,
+    }),
+  };
 }
 
 function summaryOf(
   input: CapacityInput,
-  slots: number,
-  used: number,
-  hold: CapacityHold | null,
+  c: {
+    ceiling: number;
+    projectCap: number | null;
+    projectBound: CapacityBound | null;
+    usedOnMachine: number;
+    usedInProject: number;
+    hold: CapacityHold | null;
+  },
 ): string {
   const { facts } = input;
   const cores =
@@ -164,11 +267,17 @@ function summaryOf(
       ? `${facts.cpuCount} cores`
       : `${facts.cpuCount} cores at ${Math.round(facts.cpuSpeedMhz / 100) / 10} GHz`;
   const machine = `${gb(facts.totalMemoryBytes)} memory, ${cores}, ${BACKEND_WORDS[input.backend]}`;
-  if (hold === 'memory') return `New starts on hold: ${gb(facts.freeMemoryBytes)} memory free.`;
-  if (hold === 'disk') return `New starts on hold: ${gb(facts.freeDiskBytes)} disk free.`;
-  if (hold === 'load') {
+  if (c.hold === 'memory') {
+    return `New starts on hold: ${gb(facts.availableMemoryBytes)} memory available.`;
+  }
+  if (c.hold === 'disk') return `New starts on hold: ${gb(facts.freeDiskBytes)} disk free.`;
+  if (c.hold === 'load') {
     return `New starts on hold: the machine is busy (load ${facts.load1.toFixed(1)} on ${facts.cpuCount} cores).`;
   }
-  if (slots === 0) return `No ticket can start: ${machine}.`;
-  return `${used} of ${slots} slot${slots === 1 ? '' : 's'} in use: ${machine}.`;
+  if (c.ceiling === 0) return `No ticket can start: ${machine}.`;
+  const slots = (n: number) => `${n} slot${n === 1 ? '' : 's'}`;
+  const line = `${c.usedOnMachine} of ${slots(c.ceiling)} in use: ${machine}.`;
+  if (c.projectCap === null) return line;
+  const why = c.projectBound === 'vm' ? "the project VM's size" : 'the project setting';
+  return `${line} This project: ${c.usedInProject} of ${c.projectCap} (${why}).`;
 }

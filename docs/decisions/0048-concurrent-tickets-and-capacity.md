@@ -52,12 +52,19 @@ Facts this has to respect:
 
 2. **The capacity: measured by the engine, a pure function, shown to the owner.**
    - The server reads host facts on each admission and every 30 seconds while a queue is not
-     empty: `os.totalmem()`, `os.freemem()`, `os.cpus()` (count, and speed when reported above
-     0), `os.loadavg()[0]` and the free bytes of the disk that holds the data folder (`statfs`,
-     as the VM service does). No command runs, nothing reaches the network.
-   - `ticketCapacity(facts, backends, setting)` in core is pure and returns
-     `{ ceiling, slots, used, reasons }`. The plan starts from these constants, each in one place
-     in core and covered by tests:
+     empty: `os.totalmem()`, the **available** memory, `os.cpus()` (count, and speed when
+     reported above 0), `os.loadavg()[0]` and the free bytes of the disk that holds the data
+     folder (`statfs`, as the VM service does). No command runs, nothing reaches the network.
+     Available memory is what a new process can get without swapping: `MemAvailable` on Linux;
+     free + inactive + purgeable + speculative pages on macOS, where `os.freemem()` counts free
+     pages only and is often far below what is usable (it would hold nearly every start on an
+     8 GiB Mac). Where neither can be read, the probe falls back to `os.freemem()`, which is only
+     ever more cautious. The real run (plan, "Before calling 0.7.0 done") checks the figure.
+   - `ticketCapacity({ facts, backend, vmMemoryBytes, setting, inUse, usedInProject })` in core is
+     pure and returns `{ ceiling, machineBound, projectCap, slots, usedOnMachine, usedInProject,
+free, bound, hold, summary }`. `inUse` counts the tickets that hold a slot on the whole
+     machine by backend (`host`, `docker`, `vm`); `usedInProject` is the asking project's share.
+     The plan starts from these constants, each in one place in core and covered by tests:
 
      | Constant                  | Value | Meaning                                                |
      | ------------------------- | ----- | ------------------------------------------------------ |
@@ -71,20 +78,30 @@ Facts this has to respect:
      | `MAX_CONCURRENT_TICKETS`  | 8     | the most the formula may give                          |
      | `LOAD_HOLD_RATIO`         | 1.5   | one-minute load per core above which new starts hold   |
 
-   - **Ceiling** = min(memory slots, core slots, disk slots, `MAX_CONCURRENT_TICKETS`), where
-     memory slots = ⌊(total memory − reserve) ÷ the run estimate of the project's backend⌋, core
-     slots = ⌊cores ÷ 2⌋ and disk slots = ⌊(free disk − reserve) ÷ run disk⌋. The ceiling is
-     machine-wide: open standing runs of every project use it. A VM project is also bounded by its
-     own VM: ⌊VM memory ÷ the VM run estimate⌋, at least 1.
-   - **The owner's setting** `concurrentTickets`: `auto` (default) or a whole number from 1 to 8.
-     **Slots** = min(ceiling, the setting). It is the owner's, in Settings and the setup wizard;
-     no lead tool changes it (ADR-0047 §6).
-   - **Pressure check before every admission**: free memory below the backend's run estimate, free
+   - **The machine's ceiling** = min(memory, cores, disk, `MAX_CONCURRENT_TICKETS`), counted in
+     tickets on the whole machine; open runs of every project use it. Each ticket in use counts at
+     its own backend's estimate, so a mix of backends is neither over- nor under-booked:
+     - memory: the tickets in use, plus ⌊(total memory − reserve − Σ n × the run estimate of each
+       backend in use) ÷ the run estimate of the asking project's backend⌋;
+     - cores: ⌊cores ÷ 2⌋ tickets of any backend;
+     - disk: the tickets in use, plus ⌊(free disk − reserve) ÷ run disk⌋. The tickets in use are
+       added because the free disk measured already reflects their worktrees.
+   - **The project's cap** counts only that project's tickets: a VM project's own VM
+     (⌊VM memory ÷ the VM run estimate⌋, at least 1) and **the owner's setting**
+     `concurrentTickets`: `auto` (default) or a whole number from 1 to 8, stored per project. It
+     is the owner's, in Settings and the setup wizard; no lead tool changes it (ADR-0047 §6).
+   - **Free** = min(ceiling − tickets in use on the machine, project cap − the project's
+     tickets), never below 0. So another project's runs never use up this project's cap or VM,
+     and this project's cap never lets it past the machine. **Slots** = min(ceiling, project cap).
+     `bound` names what limits a start now: the project's bound when it is the tighter one, else
+     the machine's.
+   - **Pressure check before every admission**: available memory below the backend's run estimate, free
      disk below the reserve plus one run, or load per core above `LOAD_HOLD_RATIO` holds new
      admissions with a reason. Running tickets are **never** stopped by it. The hold lifts by
      itself when a later check passes.
    - The Lead page and the board show it in words: "3 of 4 slots in use: 16 GB memory, 8 cores,
-     Docker" or "New starts on hold: 1.2 GB memory free". `reasons` names the smallest bound.
+     Docker" or "New starts on hold: 1.2 GB memory available"; a project cap adds "This project:
+     2 of 2 (the project setting)". `bound` names the bound that limits it.
    - A slot is used from admission while the run has agents that are starting, running or
      stopping, or a hold (ADR-0046 §7). A run that waits only for the owner (a plan approval, a
      review, the publish click) holds no slot: its agents have ended, so it uses disk only, and it
@@ -95,12 +112,19 @@ Facts this has to respect:
 3. **The lead chooses which and how many, within the slots.**
    - A standing-lead tool `start_ticket({ requestId, reason })` admits a queued request of its
      project. The engine refuses it when there is no free slot, the pressure check holds, the
-     request is not `queued`, or the ticket changed column since. The lead may leave slots
+     request is not `queued`, or the ticket changed column since (the request keeps the column it
+     was queued from, `queuedFromColumn`). The lead may leave slots
      empty.
-   - **Full auto only:** under _Full auto_ lead autonomy (ADR-0046), `start_ticket({ ticketId,
-reason })` may also start a READY ticket of its project that has no start request. The engine
-     makes the request and admits it in the same transaction, under the same slot and pressure
-     checks. Under every other autonomy the engine refuses a `ticketId` start.
+   - **Full auto only:** when the project's **approval mode** is `full-auto` (ADR-0022), the mode
+     in which the owner already lets agents act without asking, `start_ticket({ ticketId,
+reason })` may also start a READY ticket of its project that has no start request. The
+     lead's autonomy (strict, guided, open, ADR-0046) does not decide this: it shapes how the lead
+     runs a ticket, not whether it may begin one. The rule is one pure core predicate,
+     `leadMayStartReadyTickets(setup)`. A turn of a project in any other mode is offered
+     `start_ticket` without the `ticketId` field (`standingLeadStartTickets: 'queued'`; Full auto
+     gets `'queued-or-ready'`), and the engine applies the predicate again before admitting. The
+     engine makes the request and admits it in the same transaction, under the same slot and
+     pressure checks.
    - The lead is told the queue, the slots and the open runs in its turn brief, woken by a new
      event kind `start_queued` (a request was queued, or a slot freed).
    - **Fallback:** a request that waited `START_DECISION_MS` (10 minutes) while a slot was free

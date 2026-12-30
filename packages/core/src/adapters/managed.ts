@@ -4,7 +4,10 @@ import type {
   LeadToolName,
   ToolUseCategory,
 } from '../orchestration/orchestration.js';
-import type { StandingLeadToolHandler } from '../orchestration/standing-lead-tools.js';
+import type {
+  StandingLeadToolHandler,
+  StartTicketMode,
+} from '../orchestration/standing-lead-tools.js';
 import type { LeadChatToolHandler } from '../orchestration/lead-chat-tools.js';
 import type { ManagedProviderId } from '../domain/provider.js';
 import type { ApprovalMode } from '../workspace/workspace.js';
@@ -59,10 +62,13 @@ export interface ManagedAgentSpec {
    */
   standingLeadTools?: StandingLeadToolHandler;
   /**
-   * ADR-0048 §3: a standing turn is also offered `start_ticket` (`standingLeadToolsOf`). Only with
-   * `standingLeadTools`; absent or false, the turn's tools are those of before ADR-0048.
+   * ADR-0048 §3: a standing turn is also offered `start_ticket` (`standingLeadToolsOf`), in one of
+   * two forms (`StartTicketMode`): `queued` takes a start request's `requestId` only;
+   * `queued-or-ready` also takes a READY ticket's `ticketId`, and is set only for a project whose
+   * approval mode is `full-auto` (`leadMayStartReadyTickets`). Only with `standingLeadTools`;
+   * absent, the turn's tools are those of before ADR-0048.
    */
-  standingLeadStartTickets?: boolean;
+  standingLeadStartTickets?: StartTicketMode;
   /**
    * ADR-0047 §2, §4: the project lead's chat. Set only on an `assistant` agent, in place of
    * `leadTools`: the agent gets the chat's tools (`LEAD_CHAT_TOOL_NAMES`: the assistant's tools,

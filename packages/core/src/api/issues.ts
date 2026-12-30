@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { IsoTimestampSchema } from '../domain/time.js';
+import { InternalIdSchema } from '../workspace/project-lead.js';
 import {
+  GITHUB_ISSUE_TITLE_MAX_CHARS,
   GitHubIssueUrlSchema,
+  GitHubLabelSchema,
   GitHubRepoNameSchema,
   INTAKE_MAX_ISSUES_PER_READ,
   IntakeSettingsSchema,
   IssueNumberSchema,
   TicketSourceSchema,
 } from '../workspace/ticket-source.js';
-import { TicketKeySchema, TicketLabelSchema } from '../workspace/workspace.js';
+import { TicketKeySchema } from '../workspace/workspace.js';
 
 /**
  * ADR-0048 §5, §6: the HTTP contract of GitHub issues as a ticket source and of a project's
@@ -17,11 +20,16 @@ import { TicketKeySchema, TicketLabelSchema } from '../workspace/workspace.js';
  * data. The body is not listed here; it becomes the ticket's description on import.
  */
 
-/** One open issue as `GET /api/projects/:id/issues` lists it. */
+/**
+ * One open issue as `GET /api/projects/:id/issues` lists it: its title and labels as GitHub has
+ * them (up to 256 and 50 characters), so one long label never breaks the list. The import cuts the
+ * title to the ticket title cap (200) and each label to the ticket label cap (30), keeping at most
+ * 10 labels.
+ */
 export const GitHubIssueDtoSchema = z.strictObject({
   number: IssueNumberSchema,
-  title: z.string().min(1).max(200),
-  labels: z.array(TicketLabelSchema).max(10),
+  title: z.string().min(1).max(GITHUB_ISSUE_TITLE_MAX_CHARS),
+  labels: z.array(GitHubLabelSchema).max(100),
   url: GitHubIssueUrlSchema,
   /** The ticket already made from or linked to it; null when none. */
   ticketKey: TicketKeySchema.nullable(),
@@ -31,7 +39,7 @@ export type GitHubIssueDto = z.infer<typeof GitHubIssueDtoSchema>;
 /** `GET /api/projects/:id/issues?label=`. `problem`: `gh` missing or logged out, in plain words. */
 export const GitHubIssueListDtoSchema = z.strictObject({
   repo: GitHubRepoNameSchema.nullable(),
-  label: TicketLabelSchema.nullable(),
+  label: GitHubLabelSchema.nullable(),
   issues: z.array(GitHubIssueDtoSchema).max(INTAKE_MAX_ISSUES_PER_READ),
   problem: z.string().min(1).max(300).nullable(),
 });
@@ -47,15 +55,32 @@ export const ImportIssuesRequestSchema = z.strictObject({
 });
 export type ImportIssuesRequest = z.infer<typeof ImportIssuesRequestSchema>;
 
-/** What an import did, per issue: made a ticket, or found the one already made. */
+/**
+ * What an import did, per issue: `created` a ticket, found the one already made (`existing`), or
+ * `refused` it (closed, gone, no longer carries the label) with the reason in plain words. One
+ * refused issue never fails the others.
+ */
+export const ImportIssueResultSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    number: IssueNumberSchema,
+    outcome: z.literal('created'),
+    ticketKey: TicketKeySchema,
+  }),
+  z.strictObject({
+    number: IssueNumberSchema,
+    outcome: z.literal('existing'),
+    ticketKey: TicketKeySchema,
+  }),
+  z.strictObject({
+    number: IssueNumberSchema,
+    outcome: z.literal('refused'),
+    problem: z.string().min(1).max(300),
+  }),
+]);
+export type ImportIssueResult = z.infer<typeof ImportIssueResultSchema>;
+
 export const ImportIssuesResultDtoSchema = z.strictObject({
-  results: z.array(
-    z.strictObject({
-      number: IssueNumberSchema,
-      ticketKey: TicketKeySchema,
-      created: z.boolean(),
-    }),
-  ),
+  results: z.array(ImportIssueResultSchema).max(INTAKE_MAX_ISSUES_PER_READ),
 });
 export type ImportIssuesResultDto = z.infer<typeof ImportIssuesResultDtoSchema>;
 
@@ -72,7 +97,7 @@ export type PutIntakeRequest = z.infer<typeof PutIntakeRequestSchema>;
 
 /** `GET /api/projects/:id/intake`: the settings and how the timer is doing. Counts only. */
 export const IntakeDtoSchema = z.strictObject({
-  projectId: z.string().min(1),
+  projectId: InternalIdSchema,
   /** Null: never set (intake off). */
   settings: IntakeSettingsSchema.nullable(),
   lastReadAt: IsoTimestampSchema.nullable(),
