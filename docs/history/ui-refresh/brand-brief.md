@@ -1,5 +1,8 @@
 # Brand brief: the Control Core identity (owner, 2026-10-17)
 
+> Superseded (2026-12): the mark's centre is blue `#1F6FEB` and the interface accent is blue.
+> Signal lime `#D8FF64` is retired; this brief is kept as history.
+
 The owner's brief, kept as given, with the owner's decisions on the open points.
 
 ## Owner decisions (2026-10-17)
