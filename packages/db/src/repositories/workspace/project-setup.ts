@@ -24,6 +24,7 @@ interface SetupDbRow {
   project_key: string;
   setup: string;
   lead_autonomy: string;
+  concurrent_tickets: string;
   updated_at: string;
 }
 
@@ -35,7 +36,13 @@ const SetupJsonSchema = ProjectAgentSetupSchema.omit({
   projectKey: true,
   updatedAt: true,
   leadAutonomy: true,
+  concurrentTickets: true,
 });
+
+/** ADR-0048 §2: `auto` or 1 to 8, stored as text (migration 0029). */
+function capOf(stored: string): number | undefined {
+  return stored === 'auto' ? undefined : Number(stored);
+}
 
 function toSetup(row: SetupDbRow): ProjectAgentSetup {
   const json = parseStoredJson(SetupJsonSchema, row.setup, T, 'setup');
@@ -47,6 +54,10 @@ function toSetup(row: SetupDbRow): ProjectAgentSetup {
       projectKey: row.project_key,
       // ADR-0046 §3: its own column (migration 0027); `strict` is the default, kept implicit.
       ...(row.lead_autonomy === 'strict' ? {} : { leadAutonomy: row.lead_autonomy }),
+      // ADR-0048 §2: its own column (migration 0029); `auto` is the default, kept implicit.
+      ...(capOf(row.concurrent_tickets) !== undefined && {
+        concurrentTickets: capOf(row.concurrent_tickets),
+      }),
       updatedAt: row.updated_at,
     },
     T,
@@ -64,10 +75,21 @@ export function createProjectSetupRepository(ctx: RepositoryContext): ProjectSet
       (col) => col.name === 'lead_autonomy',
     ),
   );
+  // `concurrent_tickets` is migration 0029's: without it the cap reads as `auto`, and a write of
+  // `auto` leaves it out (a write of a number there is a programming error).
+  const hasCap = lazy(() =>
+    (c.pragma(`table_info(${T})`) as { name: string }[]).some(
+      (col) => col.name === 'concurrent_tickets',
+    ),
+  );
   const columns = () =>
-    hasMode()
+    (hasMode()
       ? `${COLUMNS.replace('setup,', 'setup, lead_autonomy,')}`
-      : `${COLUMNS}, 'strict' AS lead_autonomy`;
+      : `${COLUMNS}, 'strict' AS lead_autonomy`) +
+    (hasCap() ? ', concurrent_tickets' : ", 'auto' AS concurrent_tickets");
+  const setCap = lazy(() =>
+    c.prepare(`UPDATE ${T} SET concurrent_tickets = ? WHERE project_id = ? RETURNING ${columns()}`),
+  );
   const byProject = lazy(() => c.prepare(`SELECT ${columns()} FROM ${T} WHERE project_id = ?`));
   const byKey = lazy(() => c.prepare(`SELECT ${columns()} FROM ${T} WHERE project_key = ?`));
   const keyOwner = c.prepare(`SELECT project_id FROM ${T} WHERE project_key = ?`).pluck();
@@ -106,24 +128,39 @@ export function createProjectSetupRepository(ctx: RepositoryContext): ProjectSet
         { ...input, updatedAt: at },
         'project setup',
       );
-      const { projectId, projectKey, updatedAt: _updatedAt, leadAutonomy, ...json } = valid;
+      const {
+        projectId,
+        projectKey,
+        updatedAt: _updatedAt,
+        leadAutonomy,
+        concurrentTickets,
+        ...json
+      } = valid;
+      const cap = concurrentTickets === undefined ? 'auto' : String(concurrentTickets);
+      if (!hasCap() && cap !== 'auto') {
+        throw new DbError('invalid_input', 'this database has no concurrent_tickets column');
+      }
       const owner = keyOwner.get(projectKey) as string | undefined;
       if (owner !== undefined && owner !== projectId) {
         throw new DbError('conflict', `project key ${projectKey} is used by another project`);
       }
       // The UNIQUE key constraint still guards a concurrent writer (guardWrite → conflict).
+      // The setup and its cap are written together, or neither is.
       return guardWrite('project setup', () =>
-        toSetup(
-          (hasMode()
-            ? upsert().get(
-                projectId,
-                projectKey,
-                JSON.stringify(json),
-                leadAutonomy ?? 'strict',
-                at,
-              )
-            : upsert().get(projectId, projectKey, JSON.stringify(json), at)) as SetupDbRow,
-        ),
+        c.transaction(() => {
+          const row = (
+            hasMode()
+              ? upsert().get(
+                  projectId,
+                  projectKey,
+                  JSON.stringify(json),
+                  leadAutonomy ?? 'strict',
+                  at,
+                )
+              : upsert().get(projectId, projectKey, JSON.stringify(json), at)
+          ) as SetupDbRow;
+          return toSetup(hasCap() ? (setCap().get(cap, projectId) as SetupDbRow) : row);
+        })(),
       );
     },
   };

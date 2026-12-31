@@ -30,6 +30,11 @@ export interface ProjectLeadsRepository {
   anyEnabled(): boolean;
   /** Every lead that is on, oldest first (the wake loop looks at these). */
   listEnabled(): ProjectLeadRecord[];
+  /**
+   * ADR-0048 §6: after a restart a lead with queued start requests admits nothing until the
+   * owner's Continue. Sets the flag; `false` for an unknown lead.
+   */
+  requireContinue(leadId: string): boolean;
 }
 
 export interface ProjectLeadDbRow {
@@ -78,6 +83,10 @@ export function createProjectLeadsRepository(ctx: RepositoryContext): ProjectLea
     c.prepare(`UPDATE ${T} SET enabled = ?, updated_at = ? WHERE project_id = ?`),
   );
 
+  const needContinue = lazy(() =>
+    c.prepare(`UPDATE ${T} SET needs_continue = 1, updated_at = ? WHERE id = ?`),
+  );
+
   const get = (projectId: string): ProjectLeadRecord | undefined => {
     const row = byProject().get(projectId) as ProjectLeadDbRow | undefined;
     return row ? toLeadRecord(row) : undefined;
@@ -99,6 +108,7 @@ export function createProjectLeadsRepository(ctx: RepositoryContext): ProjectLea
     },
     ensure: (projectId) => ensure(projectId),
     anyEnabled: () => anyOn().get() !== undefined,
+    requireContinue: (leadId) => needContinue().run(ctx.now().toISOString(), leadId).changes > 0,
     listEnabled: () => (enabledRows().all() as ProjectLeadDbRow[]).map(toLeadRecord),
     setEnabled: c.transaction((projectId: string, enabled: boolean): ProjectLeadRecord => {
       ensure(projectId);

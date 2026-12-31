@@ -11,6 +11,7 @@ import {
 import {
   InternalIdSchema,
   ProjectLeadAdmittedBySchema,
+  ProjectLeadResumeStateSchema,
   ProjectLeadStartRequestOriginSchema,
   ProjectLeadStartRequestStateSchema,
   START_REQUEST_REASON_MAX_CHARS,
@@ -41,7 +42,13 @@ export const CapacityDtoSchema = z.strictObject({
   inUse: CapacityInUseSchema,
   /** Of those, this project's. */
   usedInProject: count,
+  /**
+   * Starts open to this project now. Owner actions waiting to resume a run (`resumesWaiting`) come
+   * first: `free` is what is left for a new start after them.
+   */
   free: count,
+  /** Owner actions waiting for a slot to resume their run, on the whole machine. */
+  resumesWaiting: count,
   /** What limits `free` now: the project's bound when it is the tighter one. */
   bound: CapacityBoundSchema,
   hold: CapacityHoldSchema.nullable(),
@@ -69,9 +76,30 @@ export const StartRequestDtoSchema = z.strictObject({
 });
 export type StartRequestDto = z.infer<typeof StartRequestDtoSchema>;
 
+/**
+ * An owner action waiting for a slot to resume its run (lead decision on the P5 review, finding 1):
+ * what it is, in words the app wrote, and on which ticket.
+ */
+export const ResumeRequestDtoSchema = z.strictObject({
+  id: InternalIdSchema,
+  runId: InternalIdSchema,
+  ticketId: InternalIdSchema,
+  ticketKey: TicketKeySchema,
+  ticketTitle: z.string().min(1).max(200),
+  action: z.enum(['plan', 'plan-option', 'review', 'continue']),
+  /** e.g. "Approve the plan", "Send the change back for rework". */
+  summary: z.string().min(1).max(200),
+  state: ProjectLeadResumeStateSchema,
+  reason: z.string().max(START_REQUEST_REASON_MAX_CHARS).nullable(),
+  createdAt: IsoTimestampSchema,
+});
+export type ResumeRequestDto = z.infer<typeof ResumeRequestDtoSchema>;
+
 /** `GET /api/projects/:id/lead/queue`: the waiting requests, oldest first, and the capacity. */
 export const LeadQueueDtoSchema = z.strictObject({
   projectId: InternalIdSchema,
+  /** Owner actions waiting to resume a run; they take a freed slot before any start request. */
+  resumes: z.array(ResumeRequestDtoSchema),
   queued: z.array(StartRequestDtoSchema),
   /** Requests admitted whose run still holds a slot or waits for the owner. */
   admitted: z.array(StartRequestDtoSchema),
@@ -89,3 +117,15 @@ export const StartQueuedDtoSchema = z.strictObject({
   capacity: CapacityDtoSchema,
 });
 export type StartQueuedDto = z.infer<typeof StartQueuedDtoSchema>;
+
+/**
+ * An owner action on a run that waits for the owner (approve a plan, rework, continue) answers
+ * `202` with this when no slot is free: it was kept, ahead of new starts, and the app carries it
+ * out when a slot frees. Nothing changed on the run yet.
+ */
+export const ResumeQueuedDtoSchema = z.strictObject({
+  queued: z.literal(true),
+  resume: ResumeRequestDtoSchema,
+  capacity: CapacityDtoSchema,
+});
+export type ResumeQueuedDto = z.infer<typeof ResumeQueuedDtoSchema>;

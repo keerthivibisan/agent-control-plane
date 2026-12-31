@@ -65,11 +65,12 @@ export const ProjectLeadQueueDtoSchema = z.strictObject({
   queuedEvents: z.number().int().min(0),
   claimedEvents: z.number().int().min(0),
   blockedEvents: z.number().int().min(0),
-  /** Tickets waiting to be admitted. Always 0 in this version: a second Start is refused, not queued. */
+  /** Tickets waiting in the start queue to be admitted (ADR-0048 §1). */
   queuedTickets: z.number().int().min(0),
   /**
-   * The one ticket the lead is working: its run is open and was made for the standing lead. A
-   * second ticket cannot start until this one's run is over.
+   * A ticket the lead is working: the oldest open run made for the standing lead, or null. Since
+   * ADR-0048 several may run at once; the start queue (`GET /api/projects/:id/lead/queue`) lists
+   * them all.
    */
   admittedTicketId: z.string().min(1).nullable(),
 });

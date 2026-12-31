@@ -2,6 +2,9 @@
 // tickets, capacity, ticket sources and intake). Pure schemas and functions; nothing runs.
 import { describe, expect, it } from 'vitest';
 import {
+  ProjectLeadResumeActionSchema,
+  HOLD_RELEASE_LOAD_RATIO,
+  MIN_HOLD_MS,
   ASSISTANT_TOOL_NAMES,
   ConcurrentTicketsSettingSchema,
   DISK_RESERVE_BYTES,
@@ -54,6 +57,8 @@ import {
   LeadChatSessionDtoSchema,
   LeadChatStreamEventSchema,
   PutIntakeRequestSchema,
+  ResumeQueuedDtoSchema,
+  ResumeRequestDtoSchema,
   UpdateProjectSetupRequestSchema,
   WorkflowProposalDtoSchema,
   type WorkflowDiff,
@@ -460,6 +465,37 @@ describe('ticketCapacity (ADR-0048 §2)', () => {
     expect(load).toMatchObject({ free: 0, hold: 'load' });
   });
 
+  it('lifts a hold only past the release margins and after the minimum hold time', () => {
+    const since = NOW;
+    const later = (ms: number) => new Date(Date.parse(NOW) + ms).toISOString();
+    const look = (over: Partial<ReturnType<typeof facts>>, ms: number) =>
+      ticketCapacity({
+        facts: facts({ ...over, measuredAt: later(ms) }),
+        backend: 'docker',
+        setting: 'auto',
+        ...IDLE,
+        holdBefore: { hold: 'memory', since },
+      }).hold;
+    const justPast = RUN_MEMORY_BYTES.docker + 1;
+    // Past the entry threshold but not the margin: still held, however long.
+    expect(look({ availableMemoryBytes: justPast }, 10 * MIN_HOLD_MS)).toBe('memory');
+    // Past the margin, but too soon: still held.
+    expect(look({}, MIN_HOLD_MS - 1)).toBe('memory');
+    // Past the margin and long enough: lifted.
+    expect(look({}, MIN_HOLD_MS)).toBeNull();
+    // A load past its entry threshold's margin keeps a hold as well (named by what keeps it).
+    expect(look({ load1: 8 * HOLD_RELEASE_LOAD_RATIO + 1 }, MIN_HOLD_MS)).toBe('load');
+    // With no hold before, the entry thresholds alone decide, as before.
+    expect(
+      ticketCapacity({
+        facts: facts({ availableMemoryBytes: justPast }),
+        backend: 'docker',
+        setting: 'auto',
+        ...IDLE,
+      }).hold,
+    ).toBeNull();
+  });
+
   it('measures available memory, not raw free pages', () => {
     expect(Object.keys(HostFactsSchema.shape)).toContain('availableMemoryBytes');
     expect(HostFactsSchema.safeParse({ ...facts(), freeMemoryBytes: GIB }).success).toBe(false);
@@ -761,6 +797,7 @@ describe('the lead chat API (ADR-0047)', () => {
       inUse: used,
       usedInProject: c.usedInProject,
       free: c.free,
+      resumesWaiting: 0,
       bound: c.bound,
       hold: c.hold,
       setting: 'auto',
@@ -772,5 +809,30 @@ describe('the lead chat API (ADR-0047)', () => {
     expect(
       CapacityDtoSchema.safeParse({ ...dto, facts: { ...measured, measuredAt: NOW } }).success,
     ).toBe(false);
+  });
+
+  it('keeps an owner action that waits for a slot, ahead of new starts, as data only', () => {
+    const action = { type: 'plan', planId: 'p1', decision: 'approve' } as const;
+    expect(ProjectLeadResumeActionSchema.parse(action)).toEqual(action);
+    expect(ProjectLeadResumeActionSchema.safeParse({ type: 'chat', text: 'x' }).success).toBe(
+      false,
+    );
+    expect(
+      ProjectLeadResumeActionSchema.safeParse({ ...action, extra: 'ride along' }).success,
+    ).toBe(false);
+    const resume = {
+      id: 'r1',
+      runId: 'run-1',
+      ticketId: 't1',
+      ticketKey: 'WEB-1',
+      ticketTitle: 'Dark mode',
+      action: 'plan',
+      summary: 'Approve the plan',
+      state: 'queued',
+      reason: null,
+      createdAt: NOW,
+    };
+    expect(ResumeRequestDtoSchema.parse(resume)).toEqual(resume);
+    expect(ResumeQueuedDtoSchema.shape.queued.parse(true)).toBe(true);
   });
 });

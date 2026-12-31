@@ -1,8 +1,15 @@
 import {
+  ProjectLeadAdmittedBySchema,
   ProjectLeadStartRequestOptionsSchema,
+  ProjectLeadStartRequestOriginSchema,
   ProjectLeadStartRequestStateSchema,
+  START_REQUEST_REASON_MAX_CHARS,
+  TicketStatusSchema,
+  type ProjectLeadAdmittedBy,
+  type ProjectLeadStartRequestOrigin,
   type ProjectLeadStartRequestState,
   type TicketRunOptions,
+  type TicketStatus,
 } from '@acp/core';
 import { DbError } from '../../errors.js';
 import type { RepositoryContext } from '../../internal/context.js';
@@ -15,7 +22,11 @@ import {
 } from '../../internal/validate.js';
 import { guardWrite, nullable, textParser } from '../orchestration/shared.js';
 
-/** A request to run a ticket, waiting for or holding the project's one slot (ADR-0044 §4). */
+/**
+ * A request to run a ticket (ADR-0044 §4, ADR-0048 §1): it waits `queued` until the lead, the
+ * engine's fallback or the owner admits it within the machine's capacity. Several may be admitted
+ * at once; how many is the server's check, made in the admission's transaction.
+ */
 export interface ProjectLeadStartRequestRecord {
   id: string;
   leadId: string;
@@ -23,9 +34,15 @@ export interface ProjectLeadStartRequestRecord {
   /** The run options the owner chose. */
   options: TicketRunOptions;
   state: ProjectLeadStartRequestState;
+  /** Who made it (ADR-0048 §1, §3, §6). */
+  origin: ProjectLeadStartRequestOrigin;
+  /** The ticket's column when it was queued: an admission after the ticket moved is refused. */
+  queuedFromColumn: TicketStatus;
   /** The run made for it, once admitted. */
   runId: string | null;
-  /** The app's own sentence for a discarded or cancelled request. */
+  /** Who admitted it; null while it waits. */
+  admittedBy: ProjectLeadAdmittedBy | null;
+  /** The lead's reason for admitting it, or the app's own sentence for a request that ended. */
   reason: string | null;
   createdAt: string;
   updatedAt: string;
@@ -38,29 +55,39 @@ export interface ProjectLeadStartRequestsRepository {
     leadId: string,
     options?: { states?: readonly ProjectLeadStartRequestState[] },
   ): ProjectLeadStartRequestRecord[];
-  /** The one admitted request, if any. */
-  admitted(leadId: string): ProjectLeadStartRequestRecord | undefined;
+  /** The admitted requests, oldest first. */
+  admitted(leadId: string): ProjectLeadStartRequestRecord[];
+  /** The ticket's queued request, if it has one. */
+  queuedFor(leadId: string, ticketId: string): ProjectLeadStartRequestRecord | undefined;
   /**
    * Puts a ticket in the queue. `conflict` when it already waits; `not_found` for an unknown lead
    * or ticket; `invalid_input` for a ticket of another project or options core refuses.
+   * `meta.origin` defaults to `board`, `meta.queuedFromColumn` to `READY`.
    */
   enqueue(
     leadId: string,
     ticketId: string,
     options?: TicketRunOptions,
+    meta?: { origin?: ProjectLeadStartRequestOrigin; queuedFromColumn?: TicketStatus },
   ): ProjectLeadStartRequestRecord;
   /**
-   * Admits the oldest queued request, unless one is admitted already. `undefined` when nothing
-   * waits or the slot is taken.
+   * `queued` to `admitted`, recording who admitted it and why. `conflict` unless it is queued;
+   * `undefined` for an unknown request. The capacity is the caller's check, in the same
+   * transaction.
    */
-  admitNext(leadId: string): ProjectLeadStartRequestRecord | undefined;
+  admit(
+    leadId: string,
+    requestId: string,
+    by: ProjectLeadAdmittedBy,
+    reason?: string,
+  ): ProjectLeadStartRequestRecord | undefined;
   /** Records the run made for an admitted request. */
   attachRun(
     leadId: string,
     requestId: string,
     runId: string,
   ): ProjectLeadStartRequestRecord | undefined;
-  /** The owner finished or discarded the admitted ticket: its slot is free. */
+  /** The admitted ticket's run is over (the owner finished or discarded it). A reason replaces the kept one. */
   release(
     leadId: string,
     requestId: string,
@@ -81,15 +108,19 @@ interface RequestDbRow {
   ticket_id: string;
   options: string;
   state: string;
+  origin: string;
+  queued_from_column: string;
   run_id: string | null;
+  admitted_by: string | null;
   reason: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const T = 'project_lead_start_requests';
-const COLUMNS = 'id, lead_id, ticket_id, options, state, run_id, reason, created_at, updated_at';
-const reasonText = nullable(textParser(1, 300));
+const COLUMNS =
+  'id, lead_id, ticket_id, options, state, origin, queued_from_column, run_id, admitted_by, reason, created_at, updated_at';
+const reasonText = nullable(textParser(1, START_REQUEST_REASON_MAX_CHARS));
 
 function toRecord(row: RequestDbRow): ProjectLeadStartRequestRecord {
   return {
@@ -98,7 +129,20 @@ function toRecord(row: RequestDbRow): ProjectLeadStartRequestRecord {
     ticketId: row.ticket_id,
     options: parseStoredJson(ProjectLeadStartRequestOptionsSchema, row.options, T, 'options'),
     state: parseStored(ProjectLeadStartRequestStateSchema, row.state, T, 'state'),
+    origin: parseStored(ProjectLeadStartRequestOriginSchema, row.origin, T, 'origin'),
+    queuedFromColumn: parseStored(
+      TicketStatusSchema,
+      row.queued_from_column,
+      T,
+      'queued_from_column',
+    ),
     runId: row.run_id,
+    admittedBy: parseStored(
+      ProjectLeadAdmittedBySchema.nullable(),
+      row.admitted_by,
+      T,
+      'admitted_by',
+    ),
     reason: parseStored(reasonText, row.reason, T, 'reason'),
     createdAt: storedTimestamp(row.created_at, T, 'created_at'),
     updatedAt: storedTimestamp(row.updated_at, T, 'updated_at'),
@@ -113,24 +157,32 @@ export function createProjectLeadStartRequestsRepository(
   const all = lazy(() =>
     c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? ORDER BY created_at, rowid`),
   );
-  const admittedRow = lazy(() =>
-    c.prepare(`SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? AND state = 'admitted'`),
-  );
-  const oldestQueued = lazy(() =>
+  const admittedRows = lazy(() =>
     c.prepare(
-      `SELECT id FROM ${T} WHERE lead_id = ? AND state = 'queued' ORDER BY created_at, rowid LIMIT 1`,
+      `SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? AND state = 'admitted' ORDER BY created_at, rowid`,
+    ),
+  );
+  const queuedRow = lazy(() =>
+    c.prepare(
+      `SELECT ${COLUMNS} FROM ${T} WHERE lead_id = ? AND ticket_id = ? AND state = 'queued'`,
     ),
   );
   const insert = lazy(() =>
     c.prepare(
-      `INSERT INTO ${T} (id, lead_id, ticket_id, options, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ${T} (id, lead_id, ticket_id, options, origin, queued_from_column, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
   );
+  // A transition keeps the stored reason unless it brings one.
   const move = lazy(() =>
     c.prepare(
-      `UPDATE ${T} SET state = ?, reason = ?, updated_at = ?
+      `UPDATE ${T} SET state = ?, reason = COALESCE(?, reason), updated_at = ?
        WHERE lead_id = ? AND id = ? AND state = ?`,
+    ),
+  );
+  const setAdmittedBy = lazy(() =>
+    c.prepare(
+      `UPDATE ${T} SET admitted_by = ? WHERE lead_id = ? AND id = ? AND state = 'admitted'`,
     ),
   );
   const setRun = lazy(() =>
@@ -175,30 +227,49 @@ export function createProjectLeadStartRequestsRepository(
       return states === undefined ? rows : rows.filter((r) => states.includes(r.state));
     },
     admitted(leadId) {
-      const row = admittedRow().get(leadId) as RequestDbRow | undefined;
+      return (admittedRows().all(leadId) as RequestDbRow[]).map(toRecord);
+    },
+    queuedFor(leadId, ticketId) {
+      const row = queuedRow().get(leadId, ticketId) as RequestDbRow | undefined;
       return row ? toRecord(row) : undefined;
     },
-    enqueue: c.transaction((leadId: string, ticketId: string, optionsIn?: TicketRunOptions) => {
-      const options = parseInput(
-        ProjectLeadStartRequestOptionsSchema,
-        optionsIn ?? {},
-        'run options',
-      );
-      const id = ctx.newId();
-      const at = ctx.now().toISOString();
-      guardWrite('start request', () =>
-        insert().run(id, leadId, ticketId, JSON.stringify(options), at, at),
-      );
-      const stored = get(leadId, id);
-      if (stored === undefined) throw new Error('start request missing after insert');
-      return stored;
-    }),
-    admitNext: c.transaction((leadId: string) => {
-      if (admittedRow().get(leadId) !== undefined) return undefined;
-      const next = oldestQueued().get(leadId) as { id: string } | undefined;
-      if (next === undefined) return undefined;
-      return transition(leadId, next.id, 'queued', 'admitted', undefined);
-    }),
+    enqueue: c.transaction(
+      (
+        leadId: string,
+        ticketId: string,
+        optionsIn?: TicketRunOptions,
+        meta: { origin?: ProjectLeadStartRequestOrigin; queuedFromColumn?: TicketStatus } = {},
+      ) => {
+        const options = parseInput(
+          ProjectLeadStartRequestOptionsSchema,
+          optionsIn ?? {},
+          'run options',
+        );
+        const origin = parseInput(
+          ProjectLeadStartRequestOriginSchema,
+          meta.origin ?? 'board',
+          'start request origin',
+        );
+        const column = parseInput(TicketStatusSchema, meta.queuedFromColumn ?? 'READY', 'column');
+        const id = ctx.newId();
+        const at = ctx.now().toISOString();
+        guardWrite('start request', () =>
+          insert().run(id, leadId, ticketId, JSON.stringify(options), origin, column, at, at),
+        );
+        const stored = get(leadId, id);
+        if (stored === undefined) throw new Error('start request missing after insert');
+        return stored;
+      },
+    ),
+    admit: c.transaction(
+      (leadId: string, requestId: string, byIn: ProjectLeadAdmittedBy, reason?: string) => {
+        const by = parseInput(ProjectLeadAdmittedBySchema, byIn, 'admitted by');
+        const moved = transition(leadId, requestId, 'queued', 'admitted', reason);
+        if (moved === undefined) return undefined;
+        setAdmittedBy().run(by, leadId, requestId);
+        return get(leadId, requestId);
+      },
+    ),
     attachRun: c.transaction((leadId: string, requestId: string, runId: string) => {
       const request = get(leadId, requestId);
       if (request === undefined) return undefined;

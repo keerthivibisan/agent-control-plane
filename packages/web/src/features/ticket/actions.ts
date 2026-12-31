@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { ApiError, isTicketPagePath, type ApiClient } from '../../lib/api';
+import { ApiError, isQueuedAnswer, isTicketPagePath, type ApiClient } from '../../lib/api';
 import { useQueryStore } from '../../lib/query';
+import { announceQueued } from '../../lib/queued-notice';
 import type { ActionState } from '../control/actions';
 
 function toApiError(e: unknown): ApiError {
@@ -30,6 +31,7 @@ export function useTicketAction<A extends unknown[], R>(
       try {
         const result = await fn(store.client, ...args);
         setState({ pending: false, error: null });
+        if (isQueuedAnswer(result)) announceQueued(result);
         return result;
       } catch (e) {
         setState({ pending: false, error: toApiError(e) });

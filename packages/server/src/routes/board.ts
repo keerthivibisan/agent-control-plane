@@ -16,6 +16,8 @@ import {
   TicketCardDtoSchema,
   TicketCommentDtoSchema,
   TicketDetailDtoSchema,
+  ResumeQueuedDtoSchema,
+  StartQueuedDtoSchema,
   TicketDtoSchema,
   TicketBranchDtoSchema,
   TicketActivityDtoSchema,
@@ -144,6 +146,11 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
   });
   router.post('/tickets/:id/start', csrf, json, async (req, res) => {
     const dto = await board.startTicket(param(req.params['id']), req.body);
+    // ADR-0048 §1: with the project lead on, the ticket was queued, not started.
+    if ('queued' in dto) {
+      res.status(202).json(out(StartQueuedDtoSchema, dto));
+      return;
+    }
     res.json(out(TicketDetailDtoSchema, dto));
   });
   router.post('/tickets/:id/comments', csrf, json, (req, res) => {
@@ -220,14 +227,21 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
   router.get('/tickets/:id/totals', (req, res) => {
     res.json(out(TicketTotalsDtoSchema, board.ticketTotals(param(req.params['id']))));
   });
-  router.post('/tickets/:id/plans/:planId/decision', csrf, json, (req, res) => {
-    const dto = board.decidePlan(param(req.params['id']), param(req.params['planId']), req.body);
-    res.json(out(TicketDetailDtoSchema, dto));
+  router.post('/tickets/:id/plans/:planId/decision', csrf, json, async (req, res) => {
+    const dto = await board.decidePlan(
+      param(req.params['id']),
+      param(req.params['planId']),
+      req.body,
+    );
+    // ADR-0048 §2: no slot was free; the decision waits ahead of new starts (202).
+    if ('queued' in dto) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
+    else res.json(out(TicketDetailDtoSchema, dto));
   });
   // ADR-0037 §4: several planners' plan options on the ticket's current run.
-  router.post('/tickets/:id/plan-options/decision', csrf, json, (req, res) => {
-    const dto = board.decidePlanOption(param(req.params['id']), req.body);
-    res.json(out(TicketDetailDtoSchema, dto));
+  router.post('/tickets/:id/plan-options/decision', csrf, json, async (req, res) => {
+    const dto = await board.decidePlanOption(param(req.params['id']), req.body);
+    if ('queued' in dto) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
+    else res.json(out(TicketDetailDtoSchema, dto));
   });
 
   // Checks on a run's helpers (the control router has already required managed agents on /runs).

@@ -72,6 +72,14 @@ import { createProjectVmService } from './vm/project-vm-service.js';
 import { createProjectLeadStore } from './lead/project-lead-store.js';
 import { createStandingLead } from './lead/standing-lead.js';
 import { createLeadWakeLoop } from './lead/wake-loop.js';
+import { createResumeReplay } from './lead/resume-replay.js';
+import { createHostProbe } from './lead/host-probe.js';
+import {
+  createStartQueue,
+  OPEN_RUN_STATUSES,
+  runHoldsSlot,
+  type StartQueue,
+} from './lead/start-queue.js';
 import { createSessionScheduler } from './control/session-scheduler.js';
 import { VM_ARGV, createVmExec, createVmGateway } from './vm/vm-exec.js';
 import { createVmAgentRuntime } from './vm/agent-runtime.js';
@@ -392,6 +400,9 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const orchestrationRepos = createOrchestrationRepositories(db);
   // The wake loop is made below (it needs the control service); events poke it through this.
   const wakeLead = { current: (): Promise<void> => Promise.resolve() };
+  // ADR-0048: the start queue is made after the board (it starts runs through it); the turns and
+  // the tool bridge, made before, reach it through this.
+  const startQueueRef: { current: StartQueue | undefined } = { current: undefined };
   // An accepted `yield_lead` tells the loop, which is made after the control service.
   const leadYielded = { current: (_turnId: string, _generation: number): void => undefined };
   const redesignRepos = createRedesignRepositories(db, { now });
@@ -433,11 +444,16 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     ...(standingLead !== undefined && { standingLead }),
     // Always wired, with dispatch off too: a stored standing run never gets a lead of its own.
     isStandingRun: (runId) => orchestrationRepos.runs.getLeadMode(runId) === 'standing',
+    // ADR-0048 §2: an action on a run that waits for the owner takes a slot from the start queue.
+    slotGate: () => startQueueRef.current,
     // ADR-0044 §5: the standing lead's tools exist only behind the dispatch switch.
     ...(leadDispatch && {
       leadTurnTools: {
         repos: projectLeadRepos,
         onYielded: (turnId: string, generation: number) => leadYielded.current(turnId, generation),
+        startTicket: (projectId: string, input: unknown) =>
+          startQueueRef.current?.startTicketTool(projectId, input) ??
+          Promise.reject(new Error('The start queue is not available.')),
       },
     }),
     repos,
@@ -485,6 +501,10 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
             : workflowWords(state);
         },
         autonomyOf: (runId) => controlService.autonomyBrief(runId),
+        startQueue: {
+          brief: (projectId) => startQueueRef.current?.brief(projectId),
+          startTicketModeOf: (projectId) => startQueueRef.current?.startTicketModeOf(projectId),
+        },
         ticketOf: (ticketId) => {
           const ticket = workspaceRepos.tickets.getById(ticketId);
           if (ticket === undefined) return undefined;
@@ -624,8 +644,79 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     logger,
     ...(options.board?.legacyTicketRuns === true && { legacyTicketRuns: true }),
     ...(standingLead !== undefined && { standingLead }),
+    startQueue: () => startQueueRef.current,
   });
   Object.assign(workspaceHooks, board.controlHooks());
+  // ADR-0048 §1 to §3: the start queue, admitted within the machine's capacity. Only behind the
+  // standing lead's dispatch switch; without it a Start makes the run at once as before.
+  const startQueue =
+    standingLead === undefined
+      ? undefined
+      : createStartQueue({
+          repos: projectLeadRepos,
+          probe: createHostProbe({
+            dataDir: config.dataDir,
+            now,
+            count: (name) => controlService.countDiagnostic(name),
+          }),
+          backendOf: (projectId) => {
+            const vm = workspaceRepos.projectVm.get(projectId);
+            if (vm !== undefined) {
+              return { backend: 'vm', vmMemoryBytes: vm.memoryMiB * 1024 * 1024 };
+            }
+            const docker = executionOf(projectId).backend === 'docker';
+            return { backend: docker ? 'docker' : 'host', vmMemoryBytes: null };
+          },
+          setupOf: (projectId) => workspaceRepos.projectSetup.get(projectId),
+          // Every open run on the machine (P5 review, finding 2): standing or not, any project.
+          openTicketRuns: () =>
+            orchestrationRepos.runs.listByStatus(OPEN_RUN_STATUSES).map((run) => {
+              const state = controlService.peek(run.id);
+              return {
+                runId: run.id,
+                projectId: run.projectId,
+                ticketId: run.ticketId ?? null,
+                status: state?.run.status ?? run.status,
+                standing: orchestrationRepos.runs.getLeadMode(run.id) === 'standing',
+                holdsSlot: runHoldsSlot(
+                  state === undefined
+                    ? { status: run.status }
+                    : { status: state.run.status, hold: state.hold, agents: state.agents },
+                ),
+                createdAt: run.createdAt,
+              };
+            }),
+          runStatus: (runId) => orchestrationRepos.runs.getById(runId)?.status,
+          ticketOf: (ticketId) => workspaceRepos.tickets.getById(ticketId),
+          startRun: (input, guard) => board.admitRun(input, guard),
+          replayResume: createResumeReplay({
+            decidePlan: (ticketId, planId, body) => board.decidePlan(ticketId, planId, body),
+            decidePlanOption: (ticketId, body) => board.decidePlanOption(ticketId, body),
+            reviewAction: (runId, body) => controlService.reviewAction(runId, body),
+            continueRun: (runId) => controlService.continueRun(runId),
+          }),
+          count: (name) => controlService.countDiagnostic(name),
+          serves: (projectId) => standingLead.serves(projectId),
+          onRecorded: () => void wakeLead.current(),
+          onChanged: (projectId) =>
+            notifier.publish({
+              kind: 'tickets-changed',
+              lastEventId: repos.events.maxId() ?? 0,
+              sessionIds: [],
+              projectIds: [projectId],
+            }),
+          now,
+          logger,
+        });
+  startQueueRef.current = startQueue;
+  if (startQueue !== undefined) {
+    // ADR-0044 §6: after a restart a queue admits nothing until the owner continues.
+    startQueue.recover();
+    const wakeTurns = wakeLead.current;
+    wakeLead.current = () => Promise.all([wakeTurns(), startQueue.poke()]).then(() => undefined);
+    void startQueue.poke();
+  }
+
   // ADR-0048 §5: GitHub issues as a ticket source (reads through the owner's `gh`; no timer here).
   const issues = createProjectIssues({
     codeHost,
@@ -699,12 +790,16 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     // test (on, dispatch on, a VM, no flow issues), so an Approve never queues what no lead admits.
     playbooksOf: (projectId) => redesignRepos.playbooks.list(projectId),
     leadActive: (projectId) => standingLead?.serves(projectId) === true,
-    // TODO(P5): replace this body with the queue service's enqueue (origin `chat`, the column the
-    // ticket came from) and wire `capacityWords`; until then a card shows no capacity.
+    // ADR-0048 §1: the start queue's request (origin `chat`, the column the ticket came from).
     queueStart: (projectId, ticketId) => {
-      const lead = projectLeadRepos.leads.ensure(projectId);
-      return { requestId: projectLeadRepos.startRequests.enqueue(lead.id, ticketId).id };
+      const queue = startQueueRef.current;
+      const ticket = workspaceRepos.tickets.getById(ticketId);
+      if (queue === undefined || ticket === undefined || ticket.projectId !== projectId) {
+        throw new HttpError(409, 'start_queue_unavailable', 'The start queue is not available.');
+      }
+      return queue.queueNow(ticket, {}, 'chat');
     },
+    capacityWords: (projectId) => startQueueRef.current?.capacityWords(projectId) ?? null,
     adapters: managedAdapters,
     checkProvider: (provider) => controlService.checkProvider(provider),
     projectOf: (projectId) => repos.projects.getById(projectId),
@@ -838,6 +933,12 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
     projectRemoval,
     ...(projectVm !== undefined && { projectVm }),
     ...(projectLead !== undefined && { projectLead }),
+    ...(startQueue !== undefined && {
+      startQueue: {
+        queue: startQueue,
+        projectExists: (projectId: string) => repos.projects.getById(projectId) !== undefined,
+      },
+    }),
     projectPolicy,
     ...(options.staticDir !== undefined && { staticDir: options.staticDir }),
   });
@@ -903,6 +1004,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       await checks.close();
       // ADR-0044: lead sessions stop without a database write; a restart recovers their turns.
       await leadWake?.close();
+      startQueue?.close();
       await controlService.close();
       db.close();
     },

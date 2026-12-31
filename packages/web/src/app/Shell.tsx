@@ -12,6 +12,7 @@ import type { EventSourceFactory, StreamState } from '../lib/useEventStream';
 import { readLastProject, rememberLastProject, validLastProject } from './last-project';
 import { fullWidth, pageKey } from './nav';
 import { PageTransition } from './PageTransition';
+import { QueuedNoticeBar } from '../components/QueuedNoticeBar';
 import { ShellTooltipProvider } from './ShellTooltip';
 import { Sidebar } from './Sidebar';
 import { useSidebar } from './sidebar-state';
@@ -139,6 +140,7 @@ export function Shell({
             />
           ) : null}
         </div>
+        <QueuedNoticeBar />
       </LeadChatProvider>
     </ShellTooltipProvider>
   );

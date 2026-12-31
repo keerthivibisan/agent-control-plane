@@ -44,6 +44,8 @@ const HISTORY_TABLES = [
   'project_lead_turns',
   'project_lead_questions',
   'project_lead_start_requests',
+  // ADR-0048: owner actions waiting for a slot.
+  'project_lead_resume_requests',
 ];
 /** Observed data: kept (ADR-0036 §3). */
 const KEPT_TABLES = ['sessions', 'events', 'usage_records'];
@@ -187,6 +189,7 @@ function populate(store: WorkspaceStore, projectId: string, tag: string, attachm
     question: 'Synthetic question?',
   });
   leads.startRequests.enqueue(standing.id, ticket.id);
+  leads.resumes.enqueue(standing.id, run.id, ticket.id, { type: 'continue' });
 
   // An observed session of the project, used by the run, with an event and a usage record.
   const key = {

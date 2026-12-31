@@ -1287,6 +1287,14 @@ export const HARNESS_STATE_COPY: Readonly<Record<HarnessState, HarnessStateCopy>
   },
 };
 
+/** ADR-0048: Start or an owner action was kept because no slot is free (a `202` answer). */
+export const QUEUED_COPY = {
+  title: 'Queued, waits for a slot.',
+  start: (key: string) => `${key} starts when a slot frees.`,
+  resume: (key: string) => `Your action on ${key} runs when a slot frees; nothing changed yet.`,
+  dismiss: 'Dismiss',
+};
+
 export const BOARD_COPY = {
   nav: 'Board',
   page: {
@@ -1328,6 +1336,7 @@ export const BOARD_COPY = {
     none: 'The agents move this ticket now. Open it to act on it.',
     moved: (key: string, to: string) => `Moved ${key} to ${to}.`,
     started: (key: string) => `Started ${key}. The lead agent is planning it.`,
+    queuedStart: (key: string) => `Queued ${key}: it waits for a slot, then the lead plans it.`,
     cancelled: (key: string) => `Cancelled ${key}.`,
     failed: (key: string) => `${key} didn't move.`,
     startFailed: (key: string) => `${key} didn't start.`,

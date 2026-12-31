@@ -327,6 +327,55 @@ export const ProjectLeadStartRequestSchema = z.strictObject({
 });
 export type ProjectLeadStartRequest = z.infer<typeof ProjectLeadStartRequestSchema>;
 
+/**
+ * ADR-0048 §2 (lead decision on the P5 review, finding 1): an owner action that would make a run
+ * that waits for the owner work again takes a slot through the same admission check as a start.
+ * With no slot free it waits here, ahead of every start request, and the app carries it out, as
+ * the owner asked, when a slot frees. Only the actions the app can carry out later are kept; the
+ * owner's words are the ones they gave (they are also kept on the ticket, ADR-0016).
+ */
+export const ProjectLeadResumeActionSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('plan'),
+    planId: IdSchema,
+    decision: z.enum(['approve', 'request-changes']),
+    comment: z.string().trim().min(1).max(8000).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('plan-option'),
+    decision: z.enum(['approve', 'request-changes']),
+    planOptionId: IdSchema.optional(),
+    comment: z.string().trim().min(1).max(8000).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('review'),
+    agentRunId: IdSchema,
+    action: z.enum(['merge', 'discard', 'merge-anyway', 'rework']),
+    reason: z.string().trim().min(1).max(500).optional(),
+    comment: z.string().trim().min(1).max(4000).optional(),
+  }),
+  z.strictObject({ type: z.literal('continue') }),
+]);
+export type ProjectLeadResumeAction = z.infer<typeof ProjectLeadResumeActionSchema>;
+export type ProjectLeadResumeActionType = ProjectLeadResumeAction['type'];
+
+/** `resumed`: carried out; `cancelled`: the owner, or the run's end, or a refusal, ended it. */
+export const ProjectLeadResumeStateSchema = z.enum(['queued', 'resumed', 'cancelled']);
+export type ProjectLeadResumeState = z.infer<typeof ProjectLeadResumeStateSchema>;
+
+/** One waiting owner action. */
+export const ProjectLeadResumeRequestSchema = z.strictObject({
+  id: IdSchema,
+  runId: IdSchema,
+  ticketId: IdSchema,
+  action: ProjectLeadResumeActionSchema,
+  state: ProjectLeadResumeStateSchema,
+  reason: z.string().max(START_REQUEST_REASON_MAX_CHARS).nullable(),
+  createdAt: IsoTimestampSchema,
+  updatedAt: IsoTimestampSchema,
+});
+export type ProjectLeadResumeRequest = z.infer<typeof ProjectLeadResumeRequestSchema>;
+
 // --- The workflows the lead supports ---
 
 /**

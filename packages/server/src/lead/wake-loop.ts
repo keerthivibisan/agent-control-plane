@@ -1,5 +1,5 @@
 import type { ProjectLeadRecord, ProjectLeadRepositories, ProjectLeadTurnRecord } from '@acp/db';
-import { PROJECT_LEAD_TURN_TIMEOUT_MS } from '@acp/core';
+import { PROJECT_LEAD_TURN_TIMEOUT_MS, type StartTicketMode } from '@acp/core';
 import type { SessionScheduler, SessionSlot } from '../control/session-scheduler.js';
 import { errorFields, type Logger } from '../logger.js';
 import { leadTurnBrief, type LeadTurnTicket } from './turn-brief.js';
@@ -26,6 +26,8 @@ export interface LeadTurnStartInput {
   turnId: string;
   generation: number;
   prompt: string;
+  /** ADR-0048 §3: the form of `start_ticket` the turn is offered; absent, it is not offered. */
+  startTickets?: StartTicketMode;
   /** The standing-lead slot. The launcher owns it from here and releases it when the session is over. */
   slot: SessionSlot;
 }
@@ -77,6 +79,14 @@ export interface LeadWakeLoopDeps {
    * in words for the brief (`autonomyBrief`); undefined for a strict run. May throw.
    */
   autonomyOf?: (runId: string) => string | undefined;
+  /**
+   * ADR-0048 §3: the project's start queue for the brief (`StartQueue.brief`) and the form of
+   * `start_ticket` its turns are offered. Absent, turns are as before ADR-0048. May throw.
+   */
+  startQueue?: {
+    brief(projectId: string): string | undefined;
+    startTicketModeOf(projectId: string): StartTicketMode | undefined;
+  };
   /** Injected for tests. */
   timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 }
@@ -184,6 +194,7 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     turn: ProjectLeadTurnRecord,
     entry: ActiveTurn,
     prompt: string,
+    startTickets?: StartTicketMode,
   ): Promise<void> {
     const runId = turn.runId;
     // A claim names a run; a turn without one cannot exist.
@@ -210,6 +221,7 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
         turnId: turn.id,
         generation: turn.generation,
         prompt,
+        ...(startTickets !== undefined && { startTickets }),
         slot,
       });
     } catch (error) {
@@ -265,9 +277,22 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
     }
   }
 
+  /**
+   * ADR-0048 §3: the run the next turn serves. Runs are taken in turn: the run whose oldest queued
+   * event is oldest, but not the run of the previous turn while another run has events, so a busy
+   * run never starves the others. One turn at a time per lead stays.
+   */
+  function nextRunFor(lead: ProjectLeadRecord): string | undefined {
+    const order = repos.events.queuedRunIds(lead.id);
+    const [first, second] = order;
+    if (first === undefined) return undefined;
+    if (second !== undefined && repos.turns.latest(lead.id)?.runId === first) return second;
+    return first;
+  }
+
   /** Claims one run's batch for one lead and starts its turn. */
   function claimFor(lead: ProjectLeadRecord): void {
-    const runId = repos.events.nextRunId(lead.id);
+    const runId = nextRunFor(lead);
     if (runId === undefined) return;
     const claim = repos.turns.claim(lead.id, runId);
     if (!claim.ok) return;
@@ -300,7 +325,19 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
       deps.logger.log('warn', 'lead turn autonomy unreadable', { runId, ...errorFields(error) });
     }
     const ticket = ticketId === undefined ? undefined : readTicket(ticketId);
+    let queue: string | undefined;
+    let startTickets: StartTicketMode | undefined;
+    try {
+      queue = deps.startQueue?.brief(lead.projectId);
+      startTickets = deps.startQueue?.startTicketModeOf(lead.projectId);
+    } catch (error) {
+      deps.logger.log('warn', 'lead turn queue unreadable', {
+        leadId: lead.id,
+        ...errorFields(error),
+      });
+    }
     const prompt = leadTurnBrief({
+      ...(queue !== undefined && { queue }),
       ...(workflow !== undefined && { workflow }),
       ...(autonomy !== undefined && { autonomy }),
       runId,
@@ -329,7 +366,7 @@ export function createLeadWakeLoop(deps: LeadWakeLoopDeps): LeadWakeLoop {
       runId,
       events: events.length,
     });
-    entry.done = runTurn(lead, turn, entry, prompt)
+    entry.done = runTurn(lead, turn, entry, prompt, startTickets)
       .catch((error: unknown) => {
         deps.logger.log('error', 'lead turn failed', { turnId: turn.id, ...errorFields(error) });
         endTurn(entry, 'stopped');

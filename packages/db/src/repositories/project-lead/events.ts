@@ -68,6 +68,13 @@ export interface ProjectLeadEventsRepository {
   counts(leadId: string): ProjectLeadEventCounts;
   /** The run of the oldest queued event: the run a turn would serve next. */
   nextRunId(leadId: string): string | undefined;
+  /**
+   * Every run with queued events, the run whose oldest queued event is oldest first (ADR-0048 §3:
+   * the wake loop takes runs in turn from this order, so no run starves).
+   */
+  queuedRunIds(leadId: string): string[];
+  /** The runs that host an event whose source key starts with `prefix`, any state, oldest first. */
+  runsWithSourcePrefix(leadId: string, prefix: string): string[];
   /** Marks queued events `dropped` (a redundant notification); returns how many. */
   drop(leadId: string, eventIds: readonly string[]): number;
 }
@@ -139,6 +146,17 @@ export function createProjectLeadEventsRepository(
       `SELECT run_id FROM ${T} WHERE lead_id = ? AND state = 'queued' ORDER BY sequence LIMIT 1`,
     ),
   );
+  const prefixRuns = lazy(() =>
+    c.prepare(
+      `SELECT run_id FROM ${T} WHERE lead_id = ? AND source_key LIKE ? ESCAPE '\\' ORDER BY sequence`,
+    ),
+  );
+  const queuedRuns = lazy(() =>
+    c.prepare(
+      `SELECT run_id FROM ${T} WHERE lead_id = ? AND state = 'queued'
+       GROUP BY run_id ORDER BY MIN(sequence)`,
+    ),
+  );
   const dropOne = lazy(() =>
     c.prepare(
       `UPDATE ${T} SET state = 'dropped', updated_at = ?
@@ -205,6 +223,13 @@ export function createProjectLeadEventsRepository(
     },
     nextRunId(leadId) {
       return (nextRun().get(leadId) as { run_id: string } | undefined)?.run_id;
+    },
+    queuedRunIds(leadId) {
+      return (queuedRuns().all(leadId) as { run_id: string }[]).map((r) => r.run_id);
+    },
+    runsWithSourcePrefix(leadId, prefix) {
+      const pattern = `${prefix.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      return (prefixRuns().all(leadId, pattern) as { run_id: string }[]).map((r) => r.run_id);
     },
     drop: c.transaction((leadId: string, eventIds: readonly string[]) => {
       let dropped = 0;

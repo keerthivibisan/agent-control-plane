@@ -609,6 +609,35 @@ describe('a standing-lead turn through the control service', () => {
     expect(b.control.activeRuns(b.project.id)).toEqual([]);
   }, 30_000);
 
+  it('offers start_ticket to the session only with a mode, and in that mode (ADR-0048 §3)', async () => {
+    const b = await turnSetup();
+    b.control.stopRun(b.runId);
+    await b.settle();
+    const turn = (turnId: string, startTickets?: 'queued' | 'queued-or-ready') => ({
+      projectId: b.project.id,
+      runId: b.runId,
+      turnId,
+      generation: 1,
+      prompt: 'Look at the run.',
+      slot: { class: 'standing-lead' as const, key: turnId, release: () => undefined },
+      ...(startTickets !== undefined && { startTickets }),
+    });
+    expect(await b.control.startLeadTurn(turn('turn-mode', 'queued-or-ready'))).toMatchObject({
+      ok: true,
+    });
+    const agent = await nextLeadAgent(b, 1);
+    expect(agent.spec.standingLeadStartTickets).toBe('queued-or-ready');
+    agent.finish('success');
+    await b.settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await b.settle();
+    expect(await b.control.startLeadTurn(turn('turn-none'))).toMatchObject({ ok: true });
+    const plain = await nextLeadAgent(b, 2);
+    expect(plain.spec.standingLeadStartTickets).toBeUndefined();
+    plain.finish('success');
+    await b.settle();
+  }, 30_000);
+
   it('a VM that fails to prepare refuses the turn and releases the hold', async () => {
     const b = await turnSetup();
     b.control.stopRun(b.runId);

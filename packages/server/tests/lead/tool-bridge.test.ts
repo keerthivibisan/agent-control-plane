@@ -6,6 +6,7 @@ import {
   PROJECT_LEAD_MAX_NOTES_BYTES,
 } from '@acp/core';
 import { createLeadToolBridge, type LeadToolRun } from '../../src/lead/tool-bridge.js';
+import { StartRefusal } from '../../src/lead/start-queue.js';
 import { collectingLogger, engineSetup } from './engine-setup.js';
 
 /*
@@ -15,7 +16,12 @@ import { collectingLogger, engineSetup } from './engine-setup.js';
 
 const MARKER = 'SECRET-TEXT-THAT-MUST-NOT-REACH-A-LOG';
 
-function setup(options: { enabled?: boolean } = {}) {
+function setup(
+  options: {
+    enabled?: boolean;
+    startTicket?: (projectId: string, input: unknown) => Promise<string>;
+  } = {},
+) {
   const s = engineSetup(options);
   const work = s.ticketRun('Dark mode');
   const other = s.ticketRun('Other ticket');
@@ -45,6 +51,7 @@ function setup(options: { enabled?: boolean } = {}) {
       calls.push({ runId, leadId, name, input });
       return Promise.resolve('handler reply');
     },
+    ...(options.startTicket !== undefined && { startTicket: options.startTicket }),
     onYielded: (turnId, generation) => yielded.push({ turnId, generation }),
     count: (name, by = 1) => {
       counts[name] = (counts[name] ?? 0) + by;
@@ -92,6 +99,58 @@ describe('the run-scoped plan and fix tools (ADR-0046 §12)', () => {
       t.call('reroute_fix', { runId: t.other.run.id, changeId: 'x', to: 'lead' }),
     ).rejects.toThrow('serves another run');
     expect(t.calls).toEqual([]);
+  });
+});
+
+describe('start_ticket (ADR-0048 §3)', () => {
+  it('is project-scoped: it needs no runId and hands the raw input to the start queue', async () => {
+    const seen: [string, unknown][] = [];
+    const t = setup({
+      startTicket: (projectId, input) => {
+        seen.push([projectId, input]);
+        return Promise.resolve('Started WEBAPP-2.');
+      },
+    });
+    const input = { requestId: 'r1', reason: 'Next in line.' };
+    expect(await t.call('start_ticket', input)).toBe('Started WEBAPP-2.');
+    expect(seen).toEqual([[t.s.project.id, input]]);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('refuses a stale turn before the queue is asked, and a server without the queue', async () => {
+    const asked: unknown[] = [];
+    const t = setup({
+      startTicket: (_projectId, input) => {
+        asked.push(input);
+        return Promise.resolve('Started.');
+      },
+    });
+    const stale = t.bridge.handlerFor({
+      projectId: t.s.project.id,
+      runId: t.work.run.id,
+      turnId: t.turn.id,
+      generation: t.turn.generation + 1,
+    });
+    await expect(stale('start_ticket', { requestId: 'r1', reason: 'x' })).rejects.toThrow(
+      'This turn is over',
+    );
+    expect(asked).toEqual([]);
+    const without = setup();
+    await expect(without.call('start_ticket', { requestId: 'r1', reason: 'x' })).rejects.toThrow(
+      'not available',
+    );
+  });
+
+  it('turns a queue refusal into a refusal the model reads, and passes other errors on', async () => {
+    const t = setup({
+      startTicket: () => Promise.reject(new StartRefusal('no-slot', 'No slot is free.')),
+    });
+    await expect(t.call('start_ticket', { requestId: 'r1', reason: 'x' })).rejects.toThrow(
+      'No slot is free.',
+    );
+    expect(t.counts['lead-tool-refused-no-slot']).toBe(1);
+    const broken = setup({ startTicket: () => Promise.reject(new Error('disk gone')) });
+    await expect(broken.call('start_ticket', { requestId: 'r1', reason: 'x' })).rejects.toThrow();
   });
 });
 

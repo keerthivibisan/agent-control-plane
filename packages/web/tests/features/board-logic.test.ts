@@ -13,6 +13,7 @@ import {
   createApiClient,
   createTicket,
   isBoardPath,
+  isQueuedAnswer,
   moveTicket,
   startTicket,
 } from '../../src/lib/api';
@@ -139,6 +140,7 @@ describe('board client functions (README §6.3)', () => {
     const moved = await moveTicket(client, 't-1', { status: 'READY' });
     expect(moved.stage).toBe('READY');
     const started = await startTicket(client, 't-1');
+    if (isQueuedAnswer(started)) throw new Error('a normal start must not read as queued');
     expect(started.ticket.id).toBe('t-1');
     expect(headers).toHaveLength(3);
     for (const h of headers) expect(h['X-ACP-CSRF']).toBe(CSRF);

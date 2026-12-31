@@ -13,7 +13,6 @@ import type {
   LeadChatStartCardDto,
   TicketCardDto,
   TicketCommentDto,
-  TicketDetailDto,
   TicketDto,
 } from '@acp/core/api';
 import { DbError, type ProjectLeadRepositories } from '@acp/db';
@@ -547,11 +546,18 @@ export function createBoardTools(deps: BoardToolDeps): BoardTools {
           card.dto.state = 'queued';
           card.dto.requestId = requestId;
         } else {
-          const started: TicketDetailDto = await board.startTicket(
+          const started = await board.startTicket(
             card.ticketId,
             card.dto.playbookId === null ? {} : { playbookId: card.dto.playbookId },
           );
-          card.dto.runId = started.currentRun?.id ?? null;
+          if ('queued' in started) {
+            // The standing lead took the project over between the two checks: it waits in the
+            // queue (ADR-0048 §1), as an Approve with the lead on would.
+            card.dto.state = 'queued';
+            card.dto.requestId = started.request.id;
+          } else {
+            card.dto.runId = started.currentRun?.id ?? null;
+          }
         }
         logger.log('info', 'lead chat start card approved', {
           projectId: ctx.projectId,

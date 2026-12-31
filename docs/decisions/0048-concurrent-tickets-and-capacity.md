@@ -41,20 +41,35 @@ Facts this has to respect:
 1. **A start queue, admitted by capacity.**
    - With the lead on, a Start click (or an approved Start card, ADR-0047 §5) makes a **start
      request** in `queued` state instead of `409 lead_busy`. A ticket has at most one queued
-     request; the owner can cancel it.
+     request; the owner can cancel it. Start first runs every check a direct start runs (the
+     workflow, the target branch, the ticket's column) and answers 4xx with the reason; only a
+     request that passes them is queued (202) (P5 review, lead decision 3). Those checks include
+     the engine's own refusals for the run it would make (for example `lead_provider_unsupported`,
+     a guided project whose lead's provider has no control tools): the run is built and checked
+     with nothing written (`checkTicketRun`), so no 409 first appears after a 202. When an admission
+     later fails with a 4xx the request is cancelled with that reason; any other failure leaves
+     it queued for the next look.
    - A request is **admitted** (its run is created, as a Start today) only when a slot is free
      (decision 2) and the lead chose it (decision 3) or its fallback time passed.
    - Migration 0029 replaces the unique "one admitted per lead" index with a plain index; the
      admission count is checked in the same transaction as the run's creation, so two admissions
-     that race cannot pass the ceiling.
+     that race cannot pass the ceiling. The check runs before anything of the run starts, so a
+     refused admission leaves no run and no agent.
    - Without the lead nothing changes: Start creates the run at once, bounded by the session cap
      as today.
 
 2. **The capacity: measured by the engine, a pure function, shown to the owner.**
-   - The server reads host facts on each admission and every 30 seconds while a queue is not
-     empty: `os.totalmem()`, the **available** memory, `os.cpus()` (count, and speed when
-     reported above 0), `os.loadavg()[0]` and the free bytes of the disk that holds the data
-     folder (`statfs`, as the VM service does). No command runs, nothing reaches the network.
+   - The server reads host facts only while a start request or an owner action waits for a slot
+     (on each admission and every 30 seconds then), and keeps them for a few seconds (5 s) so
+     that several reads in a row measure once: `os.totalmem()`, the **available** memory,
+     `os.cpus()` (count, and speed when reported above 0), `os.loadavg()[0]` and the free bytes
+     of the disk that holds the data folder (`statfs`, as the VM service does). Nothing reaches
+     the network. One command runs, on macOS only: `/usr/bin/vm_stat`, by its absolute path,
+     with no arguments, through `execFile` with no shell, an empty environment, a 2 second time
+     limit and a 64 KiB output cap (amended by the P5 review; the first text said no command
+     runs, which was wrong). On Linux `/proc/meminfo` is read; nothing else runs. A fallback
+     to `os.freemem()` and an unreadable disk are counted in the diagnostics
+     (`capacity-memory-fallback`, `capacity-disk-unreadable`).
      Available memory is what a new process can get without swapping: `MemAvailable` on Linux;
      free + inactive + purgeable + speculative pages on macOS, where `os.freemem()` counts free
      pages only and is often far below what is usable (it would hold nearly every start on an
@@ -98,7 +113,12 @@ free, bound, hold, summary }`. `inUse` counts the tickets that hold a slot on th
    - **Pressure check before every admission**: available memory below the backend's run estimate, free
      disk below the reserve plus one run, or load per core above `LOAD_HOLD_RATIO` holds new
      admissions with a reason. Running tickets are **never** stopped by it. The hold lifts by
-     itself when a later check passes.
+     itself at a later check, with **hysteresis** (P5 review): it holds below the threshold and
+     lifts only above it plus a margin (memory at 1.25 times the run estimate, disk 1 GiB over
+     the reserve plus one run, load per core at 0.9 times `LOAD_HOLD_RATIO`), and never sooner
+     than `MIN_HOLD_MS` (2 minutes) after it began. The lead is woken only when a hold begins or
+     lifts, not at every look. The fallback's ten minutes count the time a slot was free, the
+     hold aside, so a flapping hold does not restart them.
    - The Lead page and the board show it in words: "3 of 4 slots in use: 16 GB memory, 8 cores,
      Docker" or "New starts on hold: 1.2 GB memory available"; a project cap adds "This project:
      2 of 2 (the project setting)". `bound` names the bound that limits it.
@@ -108,6 +128,37 @@ free, bound, hold, summary }`. `inUse` counts the tickets that hold a slot on th
      counts in the disk slots until the owner finishes or discards it. This amends ADR-0044 §4,
      where reaching review did not free the slot. A run whose rework the owner asks for takes a
      slot again, and waits for one when none is free.
+   - **Resuming a waiting run** (P5 review, lead decision 1): any owner action that makes such a
+     run work again (approve or change a plan or a plan option, a review action, Continue) goes
+     through the same admission check. With a slot free it takes it at once. With none, or under
+     a hold, the action is stored (`project_lead_resume_requests`) and the answer is 202 with the
+     waiting action and the capacity; it is carried out, oldest first on the whole machine,
+     **ahead of** the start requests, when a slot frees. The owner can withdraw it from the
+     queue. A second action on a run that already has one waiting is refused (409
+     `resume_waiting`); one that cannot wait is refused (409 `no_slot`). After a restart the
+     waiting actions, like the start requests, wait for Continue.
+   - **The check is made on a fresh measure** (P5 verification, N1): the gate waits for the host
+     facts when they were never measured or are older than their cache time (5 s), so an action is
+     never let through on a guess. Its check and its reservation are one synchronous step.
+   - **A waiting action that cannot run reserves nothing** (N4): one blocked by its own project's
+     cap (a 1-slot VM project), by a pressure hold, or by its lead's Continue after a restart does
+     not take a machine slot from the starts and does not hold back the actions behind it. One
+     blocked by the machine's slots alone does: nothing behind it goes first.
+   - **What needs a slot and what does not** (lead decision, N2, N3): a message from the owner to
+     an idle worker, a plan or plan-option decision, Continue, a rework, and the lead's tools
+     `start_agent`, `message_agent`, `request_review`, `request_rework`, `submit_plan` and the like
+     take one. **Merging a change (`merge`, `merge-anyway`, the lead's `merge_change`), discarding
+     it (`discard`, `discard_change`) and stopping an agent or a run (`stop_agent`, stop) never
+     need a slot**: they free a slot or keep the one the run has, so they are never queued or
+     refused for capacity. The tools that only read need none either. A lead tool that needs a
+     slot and finds none is refused in words (the lead decides again later); only the owner's
+     decisions wait in the queue.
+   - **Runs the queue does not govern** (N5, kept as designed): a run of a project whose lead is
+     off, a run with a lead of its own, and a standing run whose project lost its VM resume with
+     no slot check, as their Start has none. They still count toward the machine's slots, so they
+     limit the lead-on projects but the queue does not limit them.
+   - The machine count takes **every** active run on the host: standing or not, every project,
+     the lead on or off (P5 review, lead decision 2).
 
 3. **The lead chooses which and how many, within the slots.**
    - A standing-lead tool `start_ticket({ requestId, reason })` admits a queued request of its

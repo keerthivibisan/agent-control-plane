@@ -108,7 +108,9 @@
 ## 4. Managed runs (ADR-0013)
 
 - **Processes:** `git` (execFile, argument arrays), the SDK-spawned `claude`, the adapter-spawned
-  `codex app-server` (below, ADR-0031), `gh` (below) and the harness's checks and setup steps (`spawn` with `shell: false`, a bare command name, its own
+  `codex app-server` (below, ADR-0031), `gh` (below), on macOS `/usr/bin/vm_stat` (ADR-0048 §2: by its
+  absolute path, no arguments, `execFile` with no shell, an empty environment, 2 s and 64 KiB
+  limits, only while a ticket waits for a slot) and the harness's checks and setup steps (`spawn` with `shell: false`, a bare command name, its own
   process group, a filtered environment and a time limit); no text reaches a shell. Managed agents
   never inherit `CLAUDE_CODE_EXIT_AFTER_STOP_DELAY` from the owner's shell, nor `GH_TOKEN`,
   `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` (0.7.0 P9: a ticket can come

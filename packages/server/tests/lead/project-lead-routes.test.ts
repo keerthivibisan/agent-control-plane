@@ -192,6 +192,29 @@ describe('GET /projects/:id/lead', () => {
     expect(body.notesBytes).toBe(9);
     expect(body.openQuestions.map((q) => q.question)).toEqual(['Which database?']);
   });
+
+  it('counts the tickets waiting in the start queue (ADR-0048 §1)', async () => {
+    const s = setup();
+    const lead = s.lead.leads.ensure(s.project.id);
+    s.ws.projectSetup.upsert({
+      projectId: s.project.id,
+      projectKey: 'WEB',
+      planFirst: true,
+      maxConcurrentHelpers: 3,
+      maxDepth: 1,
+      defaultBudgetTokensPerAgent: 500_000,
+      model: null,
+      allowlist: { editInOwnWorktree: false, runHarnessChecks: true },
+      contextFiles: ['CLAUDE.md'],
+    });
+    for (const title of ['Dark mode', 'Light mode', 'Contrast']) {
+      const ticket = s.ws.tickets.insert({ projectId: s.project.id, title });
+      const queued = s.lead.startRequests.enqueue(lead.id, ticket.id);
+      if (title === 'Contrast') s.lead.startRequests.cancel(lead.id, queued.id, 'Not now.');
+    }
+    const body = ProjectLeadDtoSchema.parse((await request(s.app).get(s.url)).body);
+    expect(body.queue.queuedTickets).toBe(2);
+  });
 });
 
 describe('PUT /projects/:id/lead/settings', () => {

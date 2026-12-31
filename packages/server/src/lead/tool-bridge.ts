@@ -8,6 +8,7 @@ import {
 } from '@acp/core';
 import { DbError, type ProjectLeadRepositories } from '@acp/db';
 import type { Logger } from '../logger.js';
+import { StartRefusal } from './start-queue.js';
 
 /**
  * ADR-0044 §5, §8 step 5: the host side of a standing lead's tools. Every call of a turn passes
@@ -48,6 +49,12 @@ export interface LeadToolBridgeDeps {
     name: StandingLeadTicketToolName,
     input: unknown,
   ): Promise<string>;
+  /**
+   * ADR-0048 §3: the start queue's `start_ticket` for the project (`StartQueue.startTicketTool`).
+   * It validates the input, the slots, the hold and the request itself; absent, the tool is
+   * refused.
+   */
+  startTicket?: (projectId: string, input: unknown) => Promise<string>;
   /** An accepted yield ended the turn; the session should stop and the loop look again. */
   onYielded(turnId: string, generation: number): void;
   /** Names only (a refusal code, a skipped note change); no text. */
@@ -82,7 +89,8 @@ const TURN_OVER = 'This turn is over, so the call changed nothing.';
 export function createLeadToolBridge(deps: LeadToolBridgeDeps): LeadToolBridge {
   const { repos } = deps;
 
-  function check(turn: LeadToolTurn, raw: unknown) {
+  /** Steps 1 and 2: the turn is the lead's active one, and the project still has this lead on. */
+  function checkTurn(turn: LeadToolTurn) {
     // 1. The active turn and its generation.
     const stored = repos.turns.get(turn.turnId);
     if (
@@ -102,6 +110,11 @@ export function createLeadToolBridge(deps: LeadToolBridgeDeps): LeadToolBridge {
     ) {
       throw new Refusal('lead-off', "This project's lead is not available.");
     }
+    return { stored, lead };
+  }
+
+  function check(turn: LeadToolTurn, raw: unknown) {
+    const { stored, lead } = checkTurn(turn);
     // 3. The run: named, and the one this turn serves.
     const named =
       typeof raw === 'object' && raw !== null && !Array.isArray(raw)
@@ -149,6 +162,22 @@ export function createLeadToolBridge(deps: LeadToolBridgeDeps): LeadToolBridge {
     handlerFor(turn) {
       return async (name, raw) => {
         try {
+          if (name === 'start_ticket') {
+            // ADR-0048 §3: project-scoped, so it names no run; the turn and the lead are checked,
+            // and the start queue decides everything else (it never trusts the adapter's schema).
+            checkTurn(turn);
+            if (deps.startTicket === undefined) {
+              throw new Refusal('unknown-tool', 'That tool is not available to the standing lead.');
+            }
+            try {
+              const reply = await deps.startTicket(turn.projectId, raw);
+              deps.logger.log('info', 'lead started a ticket', { turnId: turn.turnId });
+              return reply;
+            } catch (error) {
+              if (error instanceof StartRefusal) throw new Refusal(error.code, error.message);
+              throw error;
+            }
+          }
           const { lead, run } = check(turn, raw);
           if (isStandingLeadTicketTool(name)) {
             // Only the engine's part goes on: the handler validates it again and decides.

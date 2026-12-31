@@ -3,7 +3,8 @@ import { IsoTimestampSchema } from '../domain/time.js';
 
 /**
  * ADR-0048 §2: how many tickets may run at once on this machine. The server measures the host
- * (`HostFacts`, from `os` and `statfs`; no command, no network) and this pure function turns the
+ * (`HostFacts`, from `os`, `statfs` and, on macOS only, `/usr/bin/vm_stat`; nothing reaches the
+ * network) and this pure function turns the
  * facts into a ceiling, the owner's cap and a pressure hold, with the reason in words. The lead
  * decides which tickets start within the slots; the engine refuses a start over them. The
  * capacity bounds resources and grants nothing.
@@ -27,6 +28,16 @@ export const MAX_CONCURRENT_TICKETS = 8;
 /** One-minute load per core above which new starts hold. */
 export const LOAD_HOLD_RATIO = 1.5;
 
+/**
+ * The hold's hysteresis (lead decision on the P5 review, finding 4): a hold starts below the
+ * thresholds above, and lifts only when every figure is past them by a margin, and not before it
+ * has lasted `MIN_HOLD_MS`. So a figure that hovers at a threshold does not flip it on every look.
+ */
+export const HOLD_RELEASE_MEMORY_RATIO = 1.25;
+export const HOLD_RELEASE_DISK_MARGIN_BYTES = 1 * 1024 ** 3;
+export const HOLD_RELEASE_LOAD_RATIO = 0.9 * LOAD_HOLD_RATIO;
+export const MIN_HOLD_MS = 2 * 60 * 1000;
+
 /** Where a ticket's agents run: on the host, with Docker harness containers, or in a project VM. */
 export const CapacityBackendSchema = z.enum(['host', 'docker', 'vm']);
 export type CapacityBackend = z.infer<typeof CapacityBackendSchema>;
@@ -45,8 +56,10 @@ const bytes = z.number().int().nonnegative();
  *
  * `availableMemoryBytes` is the memory a new process can get without the system swapping, not the
  * raw free pages: on Linux `MemAvailable` from `/proc/meminfo`; on macOS free + inactive +
- * purgeable + speculative pages (the `vm_stat` counts, read through the kernel's statistics, no
- * command). `os.freemem()` on macOS counts free pages only and is often far below what is
+ * purgeable + speculative pages, from the output of `/usr/bin/vm_stat`, run by its absolute path
+ * with no arguments, no shell, an empty environment and a 2 s time limit (ADR-0048 §2). The
+ * server caches the facts for a few seconds and measures only while a queue waits.
+ * `os.freemem()` on macOS counts free pages only and is often far below what is
  * usable, which would hold every start (review of P1, finding 10). Where neither figure can be
  * read, the server reports `os.freemem()` and says so in its diagnostics; the estimate is then
  * cautious, never generous.
@@ -112,6 +125,11 @@ export interface CapacityInput {
   inUse: CapacityInUse;
   /** Of those, the tickets of the project asking. Compared with its VM and its setting only. */
   usedInProject: number;
+  /**
+   * The hold this project's last look gave, and since when: a hold lifts only past the release
+   * margins and after `MIN_HOLD_MS` (measured to `facts.measuredAt`). Absent or null: no hold on.
+   */
+  holdBefore?: { hold: CapacityHold; since: string } | null;
 }
 
 export interface TicketCapacity {
@@ -220,14 +238,7 @@ export function ticketCapacity(input: CapacityInput): TicketCapacity {
   const projectTighter = projectBound !== null && projectFree < machineFree;
   const bound = projectTighter && projectBound !== null ? projectBound : machineBound;
   const slots = projectCap === null ? ceiling : Math.min(ceiling, projectCap);
-  const hold: CapacityHold | null =
-    facts.availableMemoryBytes < runMemory
-      ? 'memory'
-      : facts.freeDiskBytes < DISK_RESERVE_BYTES + RUN_DISK_BYTES
-        ? 'disk'
-        : facts.load1 / facts.cpuCount > LOAD_HOLD_RATIO
-          ? 'load'
-          : null;
+  const hold = holdOf(facts, runMemory, input.holdBefore ?? null);
   const free = hold === null ? Math.min(machineFree, projectFree) : 0;
   return {
     ceiling,
@@ -248,6 +259,31 @@ export function ticketCapacity(input: CapacityInput): TicketCapacity {
       hold,
     }),
   };
+}
+
+/** The hold now: the entry thresholds, then, while one was on, the release margins and time. */
+function holdOf(
+  facts: HostFacts,
+  runMemory: number,
+  before: { hold: CapacityHold; since: string } | null,
+): CapacityHold | null {
+  const entered: CapacityHold | null =
+    facts.availableMemoryBytes < runMemory
+      ? 'memory'
+      : facts.freeDiskBytes < DISK_RESERVE_BYTES + RUN_DISK_BYTES
+        ? 'disk'
+        : facts.load1 / facts.cpuCount > LOAD_HOLD_RATIO
+          ? 'load'
+          : null;
+  if (entered !== null || before === null) return entered;
+  const held = Date.parse(facts.measuredAt) - Date.parse(before.since);
+  if (!(held >= MIN_HOLD_MS)) return before.hold;
+  if (facts.availableMemoryBytes < runMemory * HOLD_RELEASE_MEMORY_RATIO) return 'memory';
+  if (facts.freeDiskBytes < DISK_RESERVE_BYTES + RUN_DISK_BYTES + HOLD_RELEASE_DISK_MARGIN_BYTES) {
+    return 'disk';
+  }
+  if (facts.load1 / facts.cpuCount > HOLD_RELEASE_LOAD_RATIO) return 'load';
+  return null;
 }
 
 function summaryOf(

@@ -4,9 +4,8 @@ import { expectError } from '../control/helpers.js';
 import { setupBoard } from './helpers.js';
 
 /**
- * ADR-0048 §2, 0.7.0 P1: the setup's `concurrentTickets` is in the contract, and the server
- * stores it from P5 (the start queue). Until then a save that sends it is refused, and the setup
- * stays exactly as before. Synthetic project.
+ * ADR-0048 §2: the owner's cap on tickets at once, stored with the project setup. Absent keeps
+ * it, `null` or `auto` resets it, an invalid value is refused. Synthetic project.
  */
 
 const BODY = {
@@ -18,25 +17,30 @@ const BODY = {
   contextFiles: [],
 };
 
-describe('the owner’s cap on concurrent tickets (contract only)', () => {
-  it('refuses a valid cap as not supported yet, stores nothing, and refuses an invalid one', async () => {
+describe('the owner’s cap on concurrent tickets', () => {
+  it('stores a cap, keeps it when absent, resets it with null or auto, and refuses an invalid one', async () => {
     const s = await setupBoard();
     const url = `/api/projects/${s.project.id}/setup`;
-    expectError(
-      await s.send('put', url, { ...BODY, concurrentTickets: 3 }),
-      400,
-      'not_supported_yet',
-    );
-    expect((await s.board.getSetup(s.project.id)).concurrentTickets).toBeUndefined();
-    const saved = await s.send('put', url, BODY);
-    expect(saved.status).toBe(200);
-    expect(ProjectAgentSetupDtoSchema.parse(saved.body).concurrentTickets).toBeUndefined();
-    for (const bad of [0, 9, 'max']) {
+    const capOf = async () => (await s.board.getSetup(s.project.id)).concurrentTickets;
+    const three = await s.send('put', url, { ...BODY, concurrentTickets: 3 });
+    expect(three.status).toBe(200);
+    expect(ProjectAgentSetupDtoSchema.parse(three.body).concurrentTickets).toBe(3);
+    // A save that does not name it keeps it.
+    expect((await s.send('put', url, BODY)).status).toBe(200);
+    expect(await capOf()).toBe(3);
+    expect((await s.send('put', url, { ...BODY, concurrentTickets: null })).status).toBe(200);
+    expect(await capOf()).toBeUndefined();
+    await s.send('put', url, { ...BODY, concurrentTickets: 8 });
+    expect(await capOf()).toBe(8);
+    await s.send('put', url, { ...BODY, concurrentTickets: 'auto' });
+    expect(await capOf()).toBeUndefined();
+    for (const bad of [0, 9, 'max', 2.5]) {
       expectError(
         await s.send('put', url, { ...BODY, concurrentTickets: bad }),
         400,
         'invalid_request',
       );
     }
+    expect(await capOf()).toBeUndefined();
   });
 });

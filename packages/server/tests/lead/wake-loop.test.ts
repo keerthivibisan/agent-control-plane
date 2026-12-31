@@ -92,6 +92,7 @@ function loopOver(
     ticketOf?: (
       ticketId: string,
     ) => { key: string; title: string; description: string } | undefined;
+    startQueue?: Parameters<typeof createLeadWakeLoop>[0]['startQueue'];
   },
 ) {
   const log = collectingLogger();
@@ -106,6 +107,7 @@ function loopOver(
     ...(options.timers !== undefined && { timers: options.timers }),
     ...(options.workflowOf !== undefined && { workflowOf: options.workflowOf }),
     ...(options.ticketOf !== undefined && { ticketOf: options.ticketOf }),
+    ...(options.startQueue !== undefined && { startQueue: options.startQueue }),
   });
   return { loop, sessions, log };
 }
@@ -186,6 +188,51 @@ describe('the wake loop', () => {
     await endAndClose(session, loop);
   });
 
+  it('puts the start queue in the brief and hands the start_ticket mode to the launcher (ADR-0048 §3)', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const asked: string[] = [];
+    const { loop } = loopOver(s, {
+      launcher: fake.launcher,
+      startQueue: {
+        brief: (projectId) => {
+          asked.push(projectId);
+          return 'The start queue of this project: QUEUE-BRIEF-MARKER';
+        },
+        startTicketModeOf: () => 'queued-or-ready',
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(asked).toEqual([s.project.id]);
+    expect(session.input.prompt).toContain('QUEUE-BRIEF-MARKER');
+    expect(session.input.startTickets).toBe('queued-or-ready');
+    await endAndClose(session, loop);
+  });
+
+  it('still starts the turn when the queue cannot be read, without its part', async () => {
+    const s = engineSetup();
+    const work = s.ticketRun();
+    s.queue(work, 1);
+    const fake = scripted(s);
+    const { loop, log } = loopOver(s, {
+      launcher: fake.launcher,
+      startQueue: {
+        brief: () => {
+          throw new Error('database busy');
+        },
+        startTicketModeOf: () => 'queued',
+      },
+    });
+    await loop.wake();
+    const session = await nextSession(fake, 1, loop);
+    expect(session.input.startTickets).toBeUndefined();
+    expect(JSON.stringify(log.lines)).toContain('lead turn queue unreadable');
+    await endAndClose(session, loop);
+  });
+
   it('takes the reserved slot for the lead turn while other roots hold every open slot', async () => {
     const s = engineSetup();
     // The machine's cap of three, one slot held back for the lead while a lead is on.
@@ -227,10 +274,44 @@ describe('the wake loop', () => {
     expect(one.input.runId).toBe(first.run.id);
     expect(s.lead.events.counts(s.record.id)).toMatchObject({ queued: 1, claimed: 1 });
     one.end();
-    // The first turn was interrupted (no yield), so its event is queued again and goes first.
+    // The first turn was interrupted (no yield), so its event is queued again. ADR-0048 §3: the
+    // next turn still takes the other run, which has events too, so no run starves.
     const two = await nextSession(fake, 2, loop);
-    expect(two.input.runId).toBe(first.run.id);
+    expect(two.input.runId).toBe(second.run.id);
     await endAndClose(two, loop);
+  });
+
+  it("takes runs in turn: oldest event first, skipping the previous turn's run while another has events", async () => {
+    const s = engineSetup();
+    const a = s.ticketRun('First');
+    const b = s.ticketRun('Second');
+    s.queue(a, 3, 'a');
+    s.queue(b, 1, 'b');
+    const fake = scripted(s);
+    const { loop } = loopOver(s, { launcher: fake.launcher });
+    const served: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      if (i === 1) await loop.wake();
+      const session = await nextSession(fake, i, loop);
+      served.push(session.input.runId);
+      const turn = s.lead.turns.latest(s.record.id);
+      if (turn === undefined) throw new Error('no turn');
+      // A turn that handles only the first event it claimed: more of that run stay queued.
+      const claimed = s.lead.events
+        .list(s.record.id, { states: ['claimed'] })
+        .filter((e) => e.turnId === turn.id);
+      // New work for A arrives while each turn runs, so A always has events.
+      s.queue(a, 1, `a${i}`);
+      s.lead.turns.completeYield(turn.id, {
+        runId: session.input.runId,
+        handledEventIds: claimed.slice(0, 1).map((e) => e.id),
+        noteUpdates: [],
+      });
+      loop.yielded(turn.id, turn.generation);
+      if (i === 4) await loop.close();
+    }
+    // A, then B (A had the previous turn), then A, then A again: B has nothing left.
+    expect(served).toEqual([a.run.id, b.run.id, a.run.id, a.run.id]);
   });
 
   it('is an interrupt when a session ends without a yield: the events requeue, the third try blocks', async () => {

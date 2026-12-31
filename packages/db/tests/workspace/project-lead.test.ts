@@ -1053,47 +1053,84 @@ describe('questions', () => {
   });
 });
 
-describe('start requests: one ticket at a time', () => {
-  it('queue in order and admit one, until the owner finishes or discards it', () => {
+describe('start requests: the queue and several admitted at once', () => {
+  it('queue in order with origin and column, admit several, release each when its run is over', () => {
     const { store, repos, leadId, work } = started();
     const second = ticketWithRun(store, 'Second ticket');
     const third = ticketWithRun(store, 'Third ticket');
     const a = repos.startRequests.enqueue(leadId, work.ticket.id, {
       approvalMode: 'auto-edits',
     });
-    const b = repos.startRequests.enqueue(leadId, second.ticket.id);
-    repos.startRequests.enqueue(leadId, third.ticket.id);
+    const b = repos.startRequests.enqueue(leadId, second.ticket.id, {}, { origin: 'chat' });
+    const c = repos.startRequests.enqueue(
+      leadId,
+      third.ticket.id,
+      {},
+      { origin: 'intake', queuedFromColumn: 'BACKLOG' },
+    );
     expect(repos.startRequests.list(leadId).map((r) => r.ticketId)).toEqual([
       work.ticket.id,
       second.ticket.id,
       third.ticket.id,
     ]);
-    expect(a.options).toEqual({ approvalMode: 'auto-edits' });
-    expect(b.options).toEqual({});
+    expect(a).toMatchObject({
+      options: { approvalMode: 'auto-edits' },
+      origin: 'board',
+      queuedFromColumn: 'READY',
+      admittedBy: null,
+      runId: null,
+    });
+    expect(b).toMatchObject({ options: {}, origin: 'chat' });
+    expect(c).toMatchObject({ origin: 'intake', queuedFromColumn: 'BACKLOG' });
+    expect(repos.startRequests.queuedFor(leadId, second.ticket.id)?.id).toBe(b.id);
 
-    const admitted = repos.startRequests.admitNext(leadId);
-    expect(admitted).toMatchObject({ id: a.id, state: 'admitted' });
-    expect(repos.startRequests.admitted(leadId)?.id).toBe(a.id);
-    // The slot is taken: nobody else is admitted.
-    expect(repos.startRequests.admitNext(leadId)).toBeUndefined();
+    expect(repos.startRequests.admit(leadId, a.id, 'lead', 'Smallest change first.')).toMatchObject(
+      {
+        state: 'admitted',
+        admittedBy: 'lead',
+        reason: 'Smallest change first.',
+      },
+    );
+    // Several at once: the table does not cap them; the server's capacity does.
+    expect(repos.startRequests.admit(leadId, b.id, 'fallback')).toMatchObject({
+      admittedBy: 'fallback',
+    });
+    expect(repos.startRequests.admitted(leadId).map((r) => r.id)).toEqual([a.id, b.id]);
+    expect(repos.startRequests.queuedFor(leadId, second.ticket.id)).toBeUndefined();
     expect(repos.startRequests.attachRun(leadId, a.id, work.run.id)?.runId).toBe(work.run.id);
 
-    const done = repos.startRequests.release(leadId, a.id, 'finished');
-    expect(done).toMatchObject({ state: 'finished' });
-    expect(repos.startRequests.admitNext(leadId)).toMatchObject({ id: b.id, state: 'admitted' });
+    // A release keeps the lead's reason unless it brings one.
+    expect(repos.startRequests.release(leadId, a.id, 'finished')).toMatchObject({
+      state: 'finished',
+      reason: 'Smallest change first.',
+    });
     repos.startRequests.release(leadId, b.id, 'discarded', 'The owner discarded the ticket.');
     expect(repos.startRequests.get(leadId, b.id)).toMatchObject({
       state: 'discarded',
       reason: 'The owner discarded the ticket.',
     });
-    expect(repos.startRequests.admitNext(leadId)?.ticketId).toBe(third.ticket.id);
-    expect(repos.startRequests.admitNext(leadId)).toBeUndefined();
+    expect(repos.startRequests.admitted(leadId)).toEqual([]);
   });
 
-  it('admit nothing when nothing waits', () => {
-    const { repos, leadId } = started();
-    expect(repos.startRequests.admitNext(leadId)).toBeUndefined();
-    expect(repos.startRequests.admitted(leadId)).toBeUndefined();
+  it('refuse an unknown origin, admitter or column, and an admission of a request that is not queued', () => {
+    const { repos, leadId, work } = started();
+    expect(
+      code(() =>
+        repos.startRequests.enqueue(leadId, work.ticket.id, {}, { origin: 'agent' as never }),
+      ),
+    ).toBe('invalid_input');
+    expect(
+      code(() =>
+        repos.startRequests.enqueue(leadId, work.ticket.id, {}, { queuedFromColumn: 'X' as never }),
+      ),
+    ).toBe('invalid_input');
+    const r = repos.startRequests.enqueue(leadId, work.ticket.id);
+    expect(code(() => repos.startRequests.admit(leadId, r.id, 'model' as never))).toBe(
+      'invalid_input',
+    );
+    repos.startRequests.admit(leadId, r.id, 'owner');
+    expect(code(() => repos.startRequests.admit(leadId, r.id, 'lead'))).toBe('conflict');
+    expect(repos.startRequests.admit(leadId, 'no-such-request', 'lead')).toBeUndefined();
   });
 
   it('refuse a ticket that already waits, and let it wait again after it was cancelled', () => {
@@ -1112,25 +1149,31 @@ describe('start requests: one ticket at a time', () => {
     const { repos, leadId, work } = started();
     const r = repos.startRequests.enqueue(leadId, work.ticket.id);
     expect(code(() => repos.startRequests.release(leadId, r.id, 'finished'))).toBe('conflict');
-    repos.startRequests.admitNext(leadId);
+    repos.startRequests.admit(leadId, r.id, 'lead');
     expect(code(() => repos.startRequests.cancel(leadId, r.id))).toBe('conflict');
     repos.startRequests.release(leadId, r.id, 'finished');
     expect(code(() => repos.startRequests.release(leadId, r.id, 'discarded'))).toBe('conflict');
   });
 
-  it('are held to one admitted request per lead by the database itself', () => {
-    const { store, repos, leadId, work } = started();
+  it('allow several admitted requests per lead since 0029, and check origin and admitted_by', () => {
+    // ADR-0048 §1: the lead runs several tickets at once; the server counts them against the
+    // machine's capacity in the admission's transaction, so the table no longer caps them at one.
+    const { store, leadId, work } = started();
     const second = ticketWithRun(store, 'Second ticket');
-    repos.startRequests.enqueue(leadId, work.ticket.id);
-    repos.startRequests.admitNext(leadId);
-    const raw = () =>
+    const raw = (id: string, ticketId: string, extra = '', values = '') =>
       store.db.connection
         .prepare(
-          `INSERT INTO project_lead_start_requests (id, lead_id, ticket_id, state, created_at, updated_at)
-           VALUES ('raw', ?, ?, 'admitted', 'x', 'x')`,
+          `INSERT INTO project_lead_start_requests (id, lead_id, ticket_id, state, created_at, updated_at${extra})
+           VALUES (?, ?, ?, 'admitted', 'x', 'x'${values})`,
         )
-        .run(leadId, second.ticket.id);
-    expect(raw).toThrow(/UNIQUE/);
+        .run(id, leadId, ticketId);
+    raw('a', work.ticket.id);
+    raw('b', second.ticket.id);
+    expect(count(store.db, 'project_lead_start_requests')).toBe(2);
+    const third = ticketWithRun(store, 'Third ticket');
+    expect(() => raw('c', third.ticket.id, ', origin', ", 'agent'")).toThrow(/CHECK/);
+    expect(() => raw('d', third.ticket.id, ', admitted_by', ", 'model'")).toThrow(/CHECK/);
+    raw('e', third.ticket.id, ', origin, admitted_by', ", 'intake', 'fallback'");
   });
 
   it('refuse a ticket of another project, options core refuses, and an unknown ticket', () => {
@@ -1207,7 +1250,7 @@ describe('round 2: updates are held to the rules of inserts', () => {
     it('takes only a run of its own ticket, in the repository and in the database', () => {
       const { store, repos, leadId, work, theirs, sibling } = two();
       const request = repos.startRequests.enqueue(leadId, work.ticket.id);
-      repos.startRequests.admitNext(leadId);
+      repos.startRequests.admit(leadId, request.id, 'lead');
       expect(code(() => repos.startRequests.attachRun(leadId, request.id, theirs.run.id))).toBe(
         'invalid_input',
       );
