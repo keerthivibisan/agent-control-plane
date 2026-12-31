@@ -1,19 +1,27 @@
 import { join } from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import type { HostFacts } from '@acp/core';
-import { MIN_HOLD_MS, START_DECISION_MS, workflowTemplateV3 } from '@acp/core';
-import {
-  CapacityDtoSchema,
-  ErrorDtoSchema,
-  LeadQueueDtoSchema,
-  ResumeQueuedDtoSchema,
-  StartQueuedDtoSchema,
-} from '@acp/core/api';
+import { MIN_HOLD_MS, START_DECISION_MS } from '@acp/core';
+import { ErrorDtoSchema, LeadQueueDtoSchema, ResumeQueuedDtoSchema } from '@acp/core/api';
 import { createOrchestrationRepositories } from '@acp/db';
 import { HttpError } from '../../src/errors.js';
 import { resumeSummary } from '../../src/lead/start-queue.js';
-import { FACTS_16_GIB, setupBoard } from './helpers.js';
+import { FACTS_16_GIB } from './helpers.js';
+import {
+  GIB,
+  board,
+  capacity,
+  eventKeys,
+  eventsOn,
+  fullWithOneWaiting,
+  queueStart,
+  ready,
+  runOfTicket,
+  settled,
+  standingRuns,
+  submitPlan,
+  type Board,
+} from './start-queue-kit.js';
 
 /*
  * ADR-0048, the review of P5: an owner action on a run that waits takes a slot (or waits ahead
@@ -21,125 +29,6 @@ import { FACTS_16_GIB, setupBoard } from './helpers.js';
  * hold has hysteresis, the host facts are cached, and the events find a run that will be read.
  * Fake host facts, the board's fixed clock, fake agents and a synthetic repository only.
  */
-
-type Board = Awaited<ReturnType<typeof setupBoard>>;
-type Queue = NonNullable<Board['queue']>;
-const GIB = 1024 ** 3;
-const PLAN = {
-  summary: 'Add a theme toggle',
-  steps: [{ title: 'Build the toggle', role: 'Builder', detail: 'In settings' }],
-};
-
-async function board(
-  options: { factsTtlMs?: number; probe?: () => Promise<HostFacts> } = {},
-): Promise<{ s: Board; queue: Queue; leadId: string }> {
-  const s = await setupBoard({ standingLead: true, startQueue: options });
-  s.workspace.projectVm.insert({
-    projectId: s.project.id,
-    name: `acp-p-${s.project.id}`,
-    memoryMiB: 3 * 4096,
-    workspace: join(s.dataDir, 'vm-folder'),
-  });
-  const put = await s.send('put', `/api/projects/${s.project.id}/workflow-graph`, {
-    graph: workflowTemplateV3('todays-setup', { planner: true }),
-  });
-  expect(put.status, JSON.stringify(put.body).slice(0, 300)).toBe(200);
-  const lead = s.lead.leads.setEnabled(s.project.id, true);
-  if (s.queue === undefined) throw new Error('no start queue');
-  return { s, queue: s.queue, leadId: lead.id };
-}
-
-async function ready(s: Board, title: string) {
-  const ticket = await s.createTicket(title);
-  expect((await s.post(`/api/tickets/${ticket.id}/move`, { status: 'READY' })).status).toBe(200);
-  return ticket;
-}
-
-async function queueStart(s: Board, ticketId: string) {
-  const res = await s.post(`/api/tickets/${ticketId}/start`);
-  expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(202);
-  return StartQueuedDtoSchema.parse(res.body);
-}
-
-async function settled(s: Board, queue: Queue) {
-  await queue.idle();
-  await s.settle();
-  await queue.idle();
-}
-
-const runOfTicket = (s: Board, ticketId: string) =>
-  s.db.connection
-    .prepare('SELECT id, status FROM orchestration_runs WHERE ticket_id = ?')
-    .get(ticketId) as { id: string; status: string } | undefined;
-
-const standingRuns = (s: Board) =>
-  s.db.connection
-    .prepare("SELECT COUNT(*) FROM orchestration_runs WHERE lead_mode = 'standing'")
-    .pluck()
-    .get();
-
-const eventKeys = (s: Board, like: string) =>
-  s.db.connection
-    .prepare(
-      "SELECT source_key FROM project_lead_events WHERE kind = 'start_queued' AND source_key LIKE ? ORDER BY sequence",
-    )
-    .pluck()
-    .all(like) as string[];
-
-const eventsOn = (s: Board, like: string) =>
-  s.db.connection
-    .prepare(
-      "SELECT run_id FROM project_lead_events WHERE kind = 'start_queued' AND source_key LIKE ? ORDER BY sequence",
-    )
-    .pluck()
-    .all(like) as string[];
-
-async function capacity(s: Board) {
-  return CapacityDtoSchema.parse((await s.get(`/api/capacity?projectId=${s.project.id}`)).body);
-}
-
-/** The planner of the nth ticket run started (they start in the order of the runs). */
-async function submitPlan(s: Board, nth: number) {
-  const planner = s.fake.agents.filter((a) => a.spec.kind === 'planner')[nth];
-  if (planner === undefined) throw new Error(`no planner ${nth}`);
-  planner.started();
-  await s.settle();
-  await planner.callLead('submit_plan', PLAN);
-}
-
-/**
- * Three tickets work (Two, Three, Four) and One waits in PLAN_REVIEW, holding no slot: the
- * machine's three slots are all in use.
- */
-async function fullWithOneWaiting() {
-  const { s, queue, leadId } = await board();
-  const tickets = [];
-  for (const title of ['One', 'Two', 'Three', 'Four']) tickets.push(await ready(s, title));
-  const [one, two, three, four] = tickets;
-  if (one === undefined || two === undefined || three === undefined || four === undefined) {
-    throw new Error('tickets missing');
-  }
-  await queueStart(s, one.id);
-  await settled(s, queue);
-  for (const t of [two, three]) {
-    const requestId = (await queueStart(s, t.id)).request.id;
-    await queue.startTicketTool(s.project.id, { requestId, reason: 'Next.' });
-    await settled(s, queue);
-  }
-  await submitPlan(s, 0);
-  await settled(s, queue);
-  expect(runOfTicket(s, one.id)?.status).toBe('PLAN_REVIEW');
-  const requestId = (await queueStart(s, four.id)).request.id;
-  await queue.startTicketTool(s.project.id, { requestId, reason: 'A slot freed.' });
-  await settled(s, queue);
-  expect(await capacity(s)).toMatchObject({ usedOnMachine: 3, free: 0 });
-  const plan = (await s.detail(one.id)).plans[0];
-  if (plan === undefined) throw new Error('no plan');
-  return { s, queue, leadId, one, two, three, four, planUrl: planUrlOf(one.id, plan.id) };
-}
-
-const planUrlOf = (ticketId: string, planId: string) =>
-  `/api/tickets/${ticketId}/plans/${planId}/decision`;
 
 describe('an owner action on a run that waits takes a slot (review finding 1)', () => {
   it('queues the plan approval with no slot free (202), ahead of a new start, and never exceeds the ceiling', async () => {

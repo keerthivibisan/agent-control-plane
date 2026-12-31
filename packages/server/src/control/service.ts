@@ -430,7 +430,7 @@ export interface TicketRunInput {
 
 /** The part of the start queue the control service needs (`StartQueue`). */
 export interface ControlSlotGate {
-  reserveResume(target: ResumeTarget): SlotReservation | undefined;
+  reserveResume(target: ResumeTarget): Promise<SlotReservation | undefined>;
   queueResume(target: ResumeTarget, action: ProjectLeadResumeAction): ResumeQueuedDto;
 }
 
@@ -593,7 +593,7 @@ export interface ControlService {
   decideApproval(approvalId: string, body: unknown): ApprovalDto;
   stopAgent(runId: string, agentRunId: string): AgentRunDto;
   /** The owner's message to one worker; sent, never stored (worker conversation, ADR-0015). */
-  messageAgent(runId: string, agentRunId: string, body: unknown): AgentRunDto;
+  messageAgent(runId: string, agentRunId: string, body: unknown): Promise<AgentRunDto>;
   /** Stop all for one run. */
   stopRun(runId: string): RunSummaryDto;
   review(runId: string): Promise<ReviewDto>;
@@ -636,6 +636,11 @@ export interface ControlService {
   /** A plan-first run for a board ticket (ADR-0016): PLANNING, its lead starts on the brief. */
   createTicketRun(input: TicketRunInput): RunDetailDto;
   /**
+   * Every refusal `createTicketRun` would give, with nothing written or started: a Start that will
+   * be queued answers them before it queues (ADR-0048 §1, P5 review finding 3).
+   */
+  checkTicketRun(input: TicketRunInput): void;
+  /**
    * ADR-0046 §7.4: the owner's "Start with <playbook>" while the run's hold is open (CSRF): the run
    * starts with that playbook (the one it was created with, or another).
    */
@@ -651,7 +656,7 @@ export interface ControlService {
    * The owner's Continue after a restart (ADR-0019, `continueStages`): starts the post-merge stage
    * the restart held. Refused while an agent works, a change is unreviewed, or nothing waits.
    */
-  continueRun(runId: string): RunDetailDto | ResumeQueuedDto;
+  continueRun(runId: string): Promise<RunDetailDto | ResumeQueuedDto>;
   /** Each workflow stage's live state on the run (`deriveRunWorkflow`). */
   runWorkflow(runId: string): RunWorkflowDto;
   /**
@@ -665,7 +670,7 @@ export interface ControlService {
     planId: string,
     decision: PlanDecision,
     comment?: string,
-  ): TicketPlan | ResumeQueuedDto;
+  ): Promise<TicketPlan | ResumeQueuedDto>;
   /**
    * ADR-0037 §4: the owner's decision on the plan options of a run with several planners
    * (`decidePlanOption`): approve one (`planOptionId`, required when two or more wait) or ask
@@ -675,7 +680,7 @@ export interface ControlService {
     runId: string,
     decision: PlanDecision,
     input: { planOptionId?: string; comment?: string },
-  ): PlanOption | null | ResumeQueuedDto;
+  ): Promise<PlanOption | null | ResumeQueuedDto>;
   /** The run's engine state if this process holds it (live or loaded); never loads it. */
   peek(runId: string): RunState | undefined;
   /** A worker's worktree, when it has one that still exists. */
@@ -1381,8 +1386,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     return review(runId);
   }
 
-  /** Standing lead tools that only read: they never make a run work again, so need no slot. */
-  const READ_ONLY_LEAD_TOOLS: ReadonlySet<string> = new Set([
+  /**
+   * Standing lead tools that need no slot (ADR-0048 §2, lead decision on the P5 verification, N3):
+   * the ones that only read, and the ones that free or keep a slot (merge or discard a change,
+   * stop an agent). The rest may make a run that waits for the owner work again, so they take one.
+   */
+  const SLOT_FREE_LEAD_TOOLS: ReadonlySet<string> = new Set([
     'list_agents',
     'agent_status',
     'view_change',
@@ -1390,6 +1399,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     'view_workflow',
     'code_map',
     'classify_ticket',
+    'merge_change',
+    'discard_change',
+    'stop_agent',
   ]);
 
   /** A standing run that is open and holds no slot now: an action on it needs one first. */
@@ -1406,23 +1418,92 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
   }
 
   /**
+   * Everything a ticket run's creation decides before it writes anything: the engine's own
+   * refusals and the guided lead's provider check. Pure and side-effect free, so a Start can run
+   * it as a check (P5 review, finding 3) and the creation runs it again.
+   */
+  function buildTicketRun(input: TicketRunInput) {
+    if (closed)
+      throw refusalError({ code: 'run-not-active', message: 'The server is shutting down.' });
+    const runId = newId();
+    // ADR-0044 §6: decided once, here; the run keeps its mode for good (a trigger holds it).
+    const standing = deps.standingLead?.serves(input.projectId) === true;
+    const autonomy = input.leadAutonomy;
+    const guided = autonomy === 'guided' || autonomy === 'open';
+    // ADR-0046 §7.1: the hold opens for a standing run of a guided or open project whose
+    // playbook the owner did not name. A per-ticket lead, and a project whose lead is off,
+    // start at once.
+    const planner = input.holdPlanner;
+    const holds =
+      guided &&
+      standing &&
+      planner !== undefined &&
+      input.playbook?.source !== 'owner' &&
+      input.graph?.version === 3;
+    const result = createRun(
+      {
+        runId,
+        leadAgentRunId: newId(),
+        projectId: input.projectId,
+        title: input.title.slice(0, 200),
+        budget: input.budget,
+        limits: input.limits,
+        ticket: {
+          ticketId: input.ticketId,
+          leadPrompt: input.leadPrompt,
+          ...(input.plannerPrompt !== undefined && { plannerPrompt: input.plannerPrompt }),
+          ...(input.researcherPrompt !== undefined && {
+            researcherPrompt: input.researcherPrompt,
+          }),
+        },
+        ...(input.workflow !== undefined && { workflow: input.workflow }),
+        ...(input.reviewLoop !== undefined && { reviewLoop: input.reviewLoop }),
+        ...(input.approvals !== undefined && { approvals: input.approvals }),
+        ...(input.graph !== undefined && { graph: input.graph }),
+        ...(input.graphContext !== undefined && { graphContext: input.graphContext }),
+        ...(guided && { leadAutonomy: autonomy }),
+        ...(holds && input.graph?.version === 3 && { hold: { floor: input.graph } }),
+        registeredProjectIds: projectIds(),
+      },
+      ctx(),
+    );
+    if (!result.ok) throw refusalError(result.refusal);
+    if (guided) {
+      // ADR-0046 §16: a lead on a provider without control tools cannot decide anything, so the
+      // run is not started in a mode that promises it can.
+      const leadAgent = result.state.agents.find((a) => a.kind === 'lead');
+      const adapter = leadAgent === undefined ? undefined : deps.adapters.get(leadAgent.provider);
+      if (adapter !== undefined && !adapter.capabilities.leadTools) {
+        throw new HttpError(
+          409,
+          'lead_provider_unsupported',
+          "This project lets the lead choose and skip, but the lead's provider cannot offer those tools. Use another provider for the lead, or set the project's lead autonomy to strict.",
+        );
+      }
+    }
+    return { runId, standing, guided, autonomy, holds, result };
+  }
+
+  /**
    * ADR-0048 §2 (lead decision on the P5 review, finding 1): an action on a run that waits for the
    * owner takes a slot first, through the start queue's own check, and holds it while it is
    * carried out (after it, a run that works again holds its slot by its state). With no slot free,
    * an owner action that can wait (`action`) is kept ahead of new starts and answered as queued;
    * any other is refused (409 `no_slot`). Nothing on the run changed in either case.
    */
-  function withSlot<T>(
+  async function withSlot<T>(
     live: LiveRun,
     action: ProjectLeadResumeAction | null,
-    fn: () => T,
-  ): T | ResumeQueuedDto {
+    fn: () => T | Promise<T>,
+  ): Promise<T | ResumeQueuedDto> {
     const gate = deps.slotGate?.();
     const target = gate === undefined ? undefined : resumeTargetOf(live);
     if (gate === undefined || target === undefined) return fn();
     let reservation: SlotReservation | undefined;
     try {
-      reservation = gate.reserveResume(target);
+      // Waits for a fresh measure of the host when the facts are missing or older than their
+      // cache time: an action is never let through on a guess (P5 verification, N1).
+      reservation = await gate.reserveResume(target);
     } catch (error) {
       if (isSlotRefusal(error) && action !== null) {
         countDiagnostic('owner-action-queued');
@@ -1438,18 +1519,11 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       }
       throw error;
     }
-    let out: T;
     try {
-      out = fn();
-    } catch (error) {
+      return await fn();
+    } finally {
       reservation?.release();
-      throw error;
     }
-    if (out instanceof Promise) {
-      return out.finally(() => reservation?.release()) as T;
-    }
-    reservation?.release();
-    return out;
   }
 
   /**
@@ -4537,16 +4611,12 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       callTicketTool: (runId, leadAgentRunId, name, input) => {
         const live = runs.get(runId);
         if (live === undefined) return Promise.reject(new Error('The run is no longer available.'));
-        if (READ_ONLY_LEAD_TOOLS.has(name)) return leadTool(live, leadAgentRunId, name, input);
+        if (SLOT_FREE_LEAD_TOOLS.has(name)) return leadTool(live, leadAgentRunId, name, input);
         // A tool that may make a run that waits for the owner work again needs a slot (no queue:
         // the lead is told, and decides again later).
-        try {
-          return withSlot(live, null, () =>
-            leadTool(live, leadAgentRunId, name, input),
-          ) as Promise<string>;
-        } catch (error) {
-          return Promise.reject(error instanceof Error ? error : new Error('No slot is free.'));
-        }
+        return withSlot(live, null, () =>
+          leadTool(live, leadAgentRunId, name, input),
+        ) as Promise<string>;
       },
       ...(tools.startTicket !== undefined && { startTicket: tools.startTicket }),
       onYielded: (turnId, generation) => {
@@ -5160,26 +5230,33 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       return agentDto(live, agentRunId);
     },
 
-    messageAgent(runId, agentRunId, body) {
+    async messageAgent(runId, agentRunId, body) {
       const input = ChatRequestSchema.parse(body);
       const live = get(runId);
       const lead = live.state.agents.find((a) => a.kind === 'lead');
       if (lead === undefined) throw notFound(`Run ${runId} has no lead agent`);
-      // The engine's `message_agent` checks apply unchanged (run active, worker live, budget).
-      applyOrThrow(live, (s, c) =>
-        leadToolCall(
-          s,
-          {
-            callerAgentRunId: lead.id,
-            name: 'message_agent',
-            input: { agentId: agentRunId, text: input.text },
-            registeredProjectIds: projectIds(),
-          },
-          c,
-        ),
-      );
-      logger.log('info', 'agent messaged by owner', { runId, agentRunId });
-      return agentDto(live, agentRunId);
+      // A message wakes an idle worker: on a run that waits for the owner it takes a slot, as the
+      // lead's own `message_agent` does (P5 verification, N2). It cannot wait: refused (409).
+      const sent = await withSlot(live, null, () => {
+        // The engine's `message_agent` checks apply unchanged (run active, worker live, budget).
+        applyOrThrow(live, (s, c) =>
+          leadToolCall(
+            s,
+            {
+              callerAgentRunId: lead.id,
+              name: 'message_agent',
+              input: { agentId: agentRunId, text: input.text },
+              registeredProjectIds: projectIds(),
+            },
+            c,
+          ),
+        );
+        logger.log('info', 'agent messaged by owner', { runId, agentRunId });
+        return agentDto(live, agentRunId);
+      });
+      // Only an action that can wait is ever answered as queued; this one cannot.
+      if (isResumeQueued(sent)) throw new HttpError(409, 'no_slot', 'No slot is free.');
+      return sent;
     },
 
     stopRun(runId) {
@@ -5194,6 +5271,9 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     async reviewAction(runId, body) {
       const input = ReviewActionRequestSchema.parse(body);
       const live = get(runId);
+      // Merging or discarding a change frees or keeps a slot, so it needs none (lead decision on
+      // the P5 verification, N3). Only a rework makes the run work again.
+      if (input.action !== 'rework') return reviewActionNow(runId, live, input);
       return withSlot(
         live,
         {
@@ -5207,7 +5287,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       );
     },
 
-    continueRun(runId) {
+    async continueRun(runId) {
       const live = get(runId);
       return withSlot(live, { type: 'continue' }, () => {
         applyOrThrow(live, continueStages);
@@ -5216,7 +5296,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       });
     },
 
-    decidePlan(runId, planId, decision, comment) {
+    async decidePlan(runId, planId, decision, comment) {
       const live = get(runId);
       const action: ProjectLeadResumeAction = {
         type: 'plan',
@@ -5231,7 +5311,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       });
     },
 
-    decidePlanOption(runId, decision, input) {
+    async decidePlanOption(runId, decision, input) {
       const live = get(runId);
       const action: ProjectLeadResumeAction = {
         type: 'plan-option',
@@ -5251,64 +5331,7 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
     },
 
     createTicketRun(input) {
-      if (closed)
-        throw refusalError({ code: 'run-not-active', message: 'The server is shutting down.' });
-      const runId = newId();
-      // ADR-0044 §6: decided once, here; the run keeps its mode for good (a trigger holds it).
-      const standing = deps.standingLead?.serves(input.projectId) === true;
-      const autonomy = input.leadAutonomy;
-      const guided = autonomy === 'guided' || autonomy === 'open';
-      // ADR-0046 §7.1: the hold opens for a standing run of a guided or open project whose
-      // playbook the owner did not name. A per-ticket lead, and a project whose lead is off,
-      // start at once.
-      const planner = input.holdPlanner;
-      const holds =
-        guided &&
-        standing &&
-        planner !== undefined &&
-        input.playbook?.source !== 'owner' &&
-        input.graph?.version === 3;
-      const result = createRun(
-        {
-          runId,
-          leadAgentRunId: newId(),
-          projectId: input.projectId,
-          title: input.title.slice(0, 200),
-          budget: input.budget,
-          limits: input.limits,
-          ticket: {
-            ticketId: input.ticketId,
-            leadPrompt: input.leadPrompt,
-            ...(input.plannerPrompt !== undefined && { plannerPrompt: input.plannerPrompt }),
-            ...(input.researcherPrompt !== undefined && {
-              researcherPrompt: input.researcherPrompt,
-            }),
-          },
-          ...(input.workflow !== undefined && { workflow: input.workflow }),
-          ...(input.reviewLoop !== undefined && { reviewLoop: input.reviewLoop }),
-          ...(input.approvals !== undefined && { approvals: input.approvals }),
-          ...(input.graph !== undefined && { graph: input.graph }),
-          ...(input.graphContext !== undefined && { graphContext: input.graphContext }),
-          ...(guided && { leadAutonomy: autonomy }),
-          ...(holds && input.graph?.version === 3 && { hold: { floor: input.graph } }),
-          registeredProjectIds: projectIds(),
-        },
-        ctx(),
-      );
-      if (!result.ok) throw refusalError(result.refusal);
-      if (guided) {
-        // ADR-0046 §16: a lead on a provider without control tools cannot decide anything, so the
-        // run is not started in a mode that promises it can.
-        const leadAgent = result.state.agents.find((a) => a.kind === 'lead');
-        const adapter = leadAgent === undefined ? undefined : deps.adapters.get(leadAgent.provider);
-        if (adapter !== undefined && !adapter.capabilities.leadTools) {
-          throw new HttpError(
-            409,
-            'lead_provider_unsupported',
-            "This project lets the lead choose and skip, but the lead's provider cannot offer those tools. Use another provider for the lead, or set the project's lead autonomy to strict.",
-          );
-        }
-      }
+      const { runId, standing, guided, autonomy, holds, result } = buildTicketRun(input);
       const inTransaction = input.inTransaction;
       commit(
         null,
@@ -5322,11 +5345,13 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
               // ADR-0046 §2: the playbook's id, its name as it is now, and who picked it.
               if (input.playbook !== undefined) store.repos.runs.setPlaybook(runId, input.playbook);
               // ADR-0046 §3: the mode the run started under, for good.
-              if (guided) store.repos.runs.setLeadAutonomy(runId, autonomy);
+              if (autonomy !== undefined && guided)
+                store.repos.runs.setLeadAutonomy(runId, autonomy);
             },
       );
       const live = newLive(result.state);
       runs.set(runId, live);
+      const planner = input.holdPlanner;
       if (holds && planner !== undefined) holdPlanners.set(runId, planner);
       startCodeMap(live);
       notify('runs-changed', live);
@@ -5334,6 +5359,10 @@ export function createControlService(deps: ControlServiceDeps): ControlService {
       afterCommit(null, live.state);
       logger.log('info', 'ticket run created', { runId, projectId: input.projectId });
       return detail(live);
+    },
+
+    checkTicketRun(input) {
+      buildTicketRun(input);
     },
 
     startWithPlaybook(runId, body) {

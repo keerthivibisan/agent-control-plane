@@ -11,6 +11,7 @@ import { Skeleton } from '../../components/Skeleton';
 import {
   boardPaths,
   boardSchemas,
+  isQueuedAnswer,
   moveTicket,
   startTicket,
   type StartTicketRequest,
@@ -125,9 +126,10 @@ function Board({ projectId }: { projectId: string }) {
     start.reset();
     setBusyId(ticket.id);
     const request = moveRequest(target);
+    const started = request.kind === 'start' ? await start.run(ticket.id) : null;
     const ok =
       request.kind === 'start'
-        ? (await start.run(ticket.id)) !== null
+        ? started !== null
         : (await move.run(ticket.id, { status: request.status })) !== null;
     setBusyId(null);
     if (!ok) {
@@ -142,7 +144,9 @@ function Board({ projectId }: { projectId: string }) {
       tone: 'ok',
       text:
         request.kind === 'start'
-          ? C.move.started(ticket.key)
+          ? isQueuedAnswer(started)
+            ? C.move.queuedStart(ticket.key)
+            : C.move.started(ticket.key)
           : target === 'CANCELLED'
             ? C.move.cancelled(ticket.key)
             : C.move.moved(ticket.key, STAGE_COPY[target].word),
@@ -162,11 +166,14 @@ function Board({ projectId }: { projectId: string }) {
     setFeedback(null);
     setFailed(null);
     setBusyId(ticket.id);
-    const ok = (await startOptions.run(ticket.id, request)) !== null;
+    const started = await startOptions.run(ticket.id, request);
     setBusyId(null);
-    if (!ok) return;
+    if (started === null) return;
     setStartWith(null);
-    setFeedback({ tone: 'ok', text: C.move.started(ticket.key) });
+    setFeedback({
+      tone: 'ok',
+      text: isQueuedAnswer(started) ? C.move.queuedStart(ticket.key) : C.move.started(ticket.key),
+    });
   };
 
   // Only a real "no such project" answer; an unknown route (an older server) is a plain error.

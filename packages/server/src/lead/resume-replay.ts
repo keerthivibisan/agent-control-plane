@@ -8,10 +8,10 @@ import { StartRefusal } from './start-queue.js';
  * ends the action with the reason). Only ids, a decision and the owner's own words pass.
  */
 export interface ResumeReplayDeps {
-  decidePlan(ticketId: string, planId: string, body: unknown): unknown;
-  decidePlanOption(ticketId: string, body: unknown): unknown;
+  decidePlan(ticketId: string, planId: string, body: unknown): Promise<unknown>;
+  decidePlanOption(ticketId: string, body: unknown): Promise<unknown>;
   reviewAction(runId: string, body: unknown): Promise<unknown>;
-  continueRun(runId: string): unknown;
+  continueRun(runId: string): Promise<unknown>;
 }
 
 function stillQueued(value: unknown): boolean {
@@ -28,13 +28,13 @@ export function createResumeReplay(
     let out: unknown;
     switch (a.type) {
       case 'plan':
-        out = deps.decidePlan(resume.ticketId, a.planId, {
+        out = await deps.decidePlan(resume.ticketId, a.planId, {
           decision: a.decision,
           ...(a.comment !== undefined && { comment: a.comment }),
         });
         break;
       case 'plan-option':
-        out = deps.decidePlanOption(resume.ticketId, {
+        out = await deps.decidePlanOption(resume.ticketId, {
           decision: a.decision,
           ...(a.planOptionId !== undefined && { planOptionId: a.planOptionId }),
           ...(a.comment !== undefined && { comment: a.comment }),
@@ -49,7 +49,7 @@ export function createResumeReplay(
         });
         break;
       case 'continue':
-        out = deps.continueRun(resume.runId);
+        out = await deps.continueRun(resume.runId);
         break;
     }
     // The queue took the slot before it called: an answer that waits again is a slip, not a pass.

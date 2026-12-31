@@ -193,6 +193,7 @@ export function capacity(over: Partial<CapacityDto> = {}): CapacityDto {
     inUse: { host: 0, docker: 3, vm: 0 },
     usedInProject: 3,
     free: 1,
+    resumesWaiting: 0,
     bound: 'memory',
     hold: null,
     setting: 'auto',
@@ -225,6 +226,7 @@ export function leadQueue(queued = 2, cap: Partial<CapacityDto> = {}): LeadQueue
   });
   return LeadQueueDtoSchema.parse({
     projectId: CHAT_PROJECT,
+    resumes: [],
     queued: Array.from({ length: queued }, (_, n) => request(n + 1)),
     admitted: [],
     capacity: capacity(cap),

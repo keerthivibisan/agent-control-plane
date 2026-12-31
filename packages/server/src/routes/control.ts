@@ -65,8 +65,8 @@ export function createControlRouter(control: ControlService): Router {
   router.get('/runs/:id/workflow-graph', (req, res) => {
     res.json(out(RunWorkflowGraphDtoSchema, control.runWorkflowGraph(param(req.params['id']))));
   });
-  router.post('/runs/:id/continue', csrf, (req, res) => {
-    const dto = control.continueRun(param(req.params['id']));
+  router.post('/runs/:id/continue', csrf, async (req, res) => {
+    const dto = await control.continueRun(param(req.params['id']));
     // ADR-0048 §2: no slot was free; the action waits ahead of new starts (202).
     if (isResumeQueued(dto)) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
     else res.json(out(RunDetailDtoSchema, dto));
@@ -86,8 +86,8 @@ export function createControlRouter(control: ControlService): Router {
     const dto = control.stopAgent(param(req.params['id']), param(req.params['agentId']));
     res.json(out(AgentRunDtoSchema, dto));
   });
-  router.post('/runs/:id/agents/:agentId/message', csrf, json, (req, res) => {
-    const dto = control.messageAgent(
+  router.post('/runs/:id/agents/:agentId/message', csrf, json, async (req, res) => {
+    const dto = await control.messageAgent(
       param(req.params['id']),
       param(req.params['agentId']),
       req.body,

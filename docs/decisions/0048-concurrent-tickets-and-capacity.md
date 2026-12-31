@@ -43,7 +43,10 @@ Facts this has to respect:
      request** in `queued` state instead of `409 lead_busy`. A ticket has at most one queued
      request; the owner can cancel it. Start first runs every check a direct start runs (the
      workflow, the target branch, the ticket's column) and answers 4xx with the reason; only a
-     request that passes them is queued (202) (P5 review, lead decision 3). When an admission
+     request that passes them is queued (202) (P5 review, lead decision 3). Those checks include
+     the engine's own refusals for the run it would make (for example `lead_provider_unsupported`,
+     a guided project whose lead's provider has no control tools): the run is built and checked
+     with nothing written (`checkTicketRun`), so no 409 first appears after a 202. When an admission
      later fails with a 4xx the request is cancelled with that reason; any other failure leaves
      it queued for the next look.
    - A request is **admitted** (its run is created, as a Start today) only when a slot is free
@@ -134,6 +137,26 @@ free, bound, hold, summary }`. `inUse` counts the tickets that hold a slot on th
      queue. A second action on a run that already has one waiting is refused (409
      `resume_waiting`); one that cannot wait is refused (409 `no_slot`). After a restart the
      waiting actions, like the start requests, wait for Continue.
+   - **The check is made on a fresh measure** (P5 verification, N1): the gate waits for the host
+     facts when they were never measured or are older than their cache time (5 s), so an action is
+     never let through on a guess. Its check and its reservation are one synchronous step.
+   - **A waiting action that cannot run reserves nothing** (N4): one blocked by its own project's
+     cap (a 1-slot VM project), by a pressure hold, or by its lead's Continue after a restart does
+     not take a machine slot from the starts and does not hold back the actions behind it. One
+     blocked by the machine's slots alone does: nothing behind it goes first.
+   - **What needs a slot and what does not** (lead decision, N2, N3): a message from the owner to
+     an idle worker, a plan or plan-option decision, Continue, a rework, and the lead's tools
+     `start_agent`, `message_agent`, `request_review`, `request_rework`, `submit_plan` and the like
+     take one. **Merging a change (`merge`, `merge-anyway`, the lead's `merge_change`), discarding
+     it (`discard`, `discard_change`) and stopping an agent or a run (`stop_agent`, stop) never
+     need a slot**: they free a slot or keep the one the run has, so they are never queued or
+     refused for capacity. The tools that only read need none either. A lead tool that needs a
+     slot and finds none is refused in words (the lead decides again later); only the owner's
+     decisions wait in the queue.
+   - **Runs the queue does not govern** (N5, kept as designed): a run of a project whose lead is
+     off, a run with a lead of its own, and a standing run whose project lost its VM resume with
+     no slot check, as their Start has none. They still count toward the machine's slots, so they
+     limit the lead-on projects but the queue does not limit them.
    - The machine count takes **every** active run on the host: standing or not, every project,
      the lead on or off (P5 review, lead decision 2).
 

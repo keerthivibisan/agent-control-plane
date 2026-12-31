@@ -252,12 +252,12 @@ export interface StartQueue {
   ownerGuard(ticket: QueueTicket): AdmissionGuard | undefined;
   /**
    * Before an owner action on a run that holds no slot (lead decision on the P5 review, finding
-   * 1): takes a slot for it, synchronously, with the same check as an admission, behind the
-   * actions that wait already. Throws `StartRefusal` `no-slot` or `hold` (the action may wait:
+   * 1): takes a slot for it, with the same check as an admission, behind the actions that wait
+   * already, on host facts measured just now (cached for a few seconds, never missing). Throws `StartRefusal` `no-slot` or `hold` (the action may wait:
    * `queueResume`), or `resume-waiting` (an action on this run waits already). Undefined when no
    * queue governs the project.
    */
-  reserveResume(target: ResumeTarget): SlotReservation | undefined;
+  reserveResume(target: ResumeTarget): Promise<SlotReservation | undefined>;
   /** Keeps the owner's action until a slot frees; the `202` answer. */
   queueResume(target: ResumeTarget, action: ProjectLeadResumeAction): ResumeQueuedDto;
   /** The standing lead's `start_ticket`: the words the model reads. Throws `StartRefusal`. */
@@ -329,16 +329,15 @@ type Counted = TicketCapacity & {
   backend: CapacityBackend;
   inUse: CapacityInUse;
   setting: ConcurrentTicketsSetting;
-  /** Slots open on the machine and in the project, the hold and the waiting actions aside. */
-  machineFree: number;
-  projectFree: number;
   resumesOnMachine: number;
-  /** Slots left for a new start after the waiting actions, the hold aside. */
+  /** Slots left for a new start after the waiting actions that could run, the hold aside. */
   openSlots: number;
-  /** What is left for a new start after the waiting actions, 0 under a hold. */
+  /** What is left for a new start after them, 0 under a hold. */
   startFree: number;
   /** For the action asked about (`aheadOf`): what is left after the actions ahead of it. */
   resumeFree: number;
+  /** The project's own slots left after the actions ahead (infinite with no project cap). */
+  resumeProjectFree: number;
   /** The run ids that hold a slot now (reservations aside). */
   holding: Set<string>;
 };
@@ -388,22 +387,26 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
    * The capacity for the project's next ticket, from `facts` and the runs open now. `exclude` is a
    * run not counted (the one being made, or the one an action is for); `aheadOf` the waiting
    * action asked about (only the actions before it come first), or `fresh` for a new one.
+   *
+   * The waiting owner actions take their slots first (ADR-0048 §2), but only the ones that could
+   * run now: an action blocked by its own project's cap, by a hold, or waiting for the lead's
+   * Continue reserves nothing and does not hold back the actions behind it (P5 verification, N4).
    */
   function capacityWith(
     projectId: string,
     facts: HostFacts,
     opts: { exclude?: string; aheadOf?: ProjectLeadResumeRecord | 'fresh' } = {},
   ): Counted {
-    const { backend, vmMemoryBytes } = deps.backendOf(projectId);
+    const { backend } = deps.backendOf(projectId);
     const inUse: CapacityInUse = { host: 0, docker: 0, vm: 0 };
-    let usedInProject = 0;
+    const usedBy = new Map<string, number>();
     const holding = new Set<string>();
     const counted = new Set<string>();
     const add = (runId: string, runProject: string) => {
       if (runId === opts.exclude || counted.has(runId)) return;
       counted.add(runId);
       inUse[deps.backendOf(runProject).backend] += 1;
-      if (runProject === projectId) usedInProject += 1;
+      usedBy.set(runProject, (usedBy.get(runProject) ?? 0) + 1);
     };
     for (const run of deps.openTicketRuns()) {
       if (!run.holdsSlot) continue;
@@ -412,63 +415,74 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
     }
     for (const [runId, runProject] of reservations) add(runId, runProject);
     const setting = settingOf(projectId);
-    const result = ticketCapacity({
-      facts,
-      backend,
-      vmMemoryBytes,
-      setting,
-      inUse,
-      usedInProject,
-      holdBefore: holdState.get(projectId) ?? null,
-    });
-    const machineFree = Math.max(0, result.ceiling - result.usedOnMachine);
-    const projectFree =
-      result.projectCap === null
-        ? Number.POSITIVE_INFINITY
-        : Math.max(0, result.projectCap - result.usedInProject);
+    const capacityFor = (pid: string, used: CapacityInUse, usedInProject: number) => {
+      const own = deps.backendOf(pid);
+      return ticketCapacity({
+        facts,
+        backend: own.backend,
+        vmMemoryBytes: own.vmMemoryBytes,
+        setting: settingOf(pid),
+        inUse: used,
+        usedInProject,
+        holdBefore: holdState.get(pid) ?? null,
+      });
+    };
+    const result = capacityFor(projectId, inUse, usedBy.get(projectId) ?? 0);
+
     const waiting = resumes.queuedOnMachine();
-    const inProject = (list: ProjectLeadResumeRecord[]) =>
-      list.filter((r) => projectOfResume(r) === projectId).length;
-    const openSlots = Math.max(
-      0,
-      Math.min(machineFree - waiting.length, projectFree - inProject(waiting)),
-    );
-    const startFree = result.hold === null ? openSlots : 0;
-    let resumeFree = startFree;
-    if (opts.aheadOf !== undefined) {
-      const target = opts.aheadOf;
-      const ahead =
-        target === 'fresh'
-          ? waiting
-          : waiting.slice(
+    /** The counts after the waiting actions in `list` that could take a slot now took theirs. */
+    const reserve = (list: ProjectLeadResumeRecord[]) => {
+      const taken: CapacityInUse = { ...inUse };
+      const used = new Map(usedBy);
+      for (const r of list) {
+        // Its run holds a slot (or is being carried out): counted already.
+        if (holding.has(r.runId) || reservations.has(r.runId)) continue;
+        const rp = projectOfResume(r);
+        if (rp === undefined || repos.leads.get(rp)?.needsContinue === true) continue;
+        if (capacityFor(rp, taken, used.get(rp) ?? 0).free <= 0) continue;
+        taken[deps.backendOf(rp).backend] += 1;
+        used.set(rp, (used.get(rp) ?? 0) + 1);
+      }
+      return capacityFor(projectId, taken, used.get(projectId) ?? 0);
+    };
+    const open = (c: TicketCapacity) => {
+      const machine = Math.max(0, c.ceiling - c.usedOnMachine);
+      const own =
+        c.projectCap === null
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, c.projectCap - c.usedInProject);
+      return { slots: Math.min(machine, own), project: own };
+    };
+    const afterAll = reserve(waiting);
+    const target = opts.aheadOf;
+    const afterAhead =
+      target === undefined || target === 'fresh'
+        ? afterAll
+        : reserve(
+            waiting.slice(
               0,
               Math.max(
                 0,
                 waiting.findIndex((r) => r.id === target.id),
               ),
-            );
-      resumeFree =
-        result.hold === null
-          ? Math.max(0, Math.min(machineFree - ahead.length, projectFree - inProject(ahead)))
-          : 0;
-    }
+            ),
+          );
     const first =
       waiting.length === 0
         ? ''
         : ` ${waiting.length} owner action${waiting.length === 1 ? ' waits' : 's wait'} to resume first.`;
     return {
       ...result,
-      free: startFree,
+      free: afterAll.free,
       summary: `${result.summary}${first}`.slice(0, 300),
       backend,
       inUse,
       setting,
-      machineFree,
-      projectFree,
       resumesOnMachine: waiting.length,
-      openSlots,
-      startFree,
-      resumeFree,
+      openSlots: open(afterAll).slots,
+      startFree: afterAll.free,
+      resumeFree: afterAhead.free,
+      resumeProjectFree: open(afterAhead).project,
       holding,
     };
   }
@@ -897,7 +911,12 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       // ADR-0044 §6: after a restart the project's actions wait for Continue as its starts do.
       if (repos.leads.get(projectId)?.needsContinue === true) continue;
       const c = capacityWith(projectId, facts, { exclude: run.runId, aheadOf: resume });
-      if (!run.holdsSlot && (c.hold !== null || c.resumeFree <= 0)) return false;
+      if (!run.holdsSlot && c.resumeFree <= 0) {
+        // Blocked by a hold or by its own project's cap: it reserves nothing, and the actions
+        // behind it go on. Blocked by the machine's slots alone: nothing behind it goes first.
+        if (c.hold !== null || c.resumeProjectFree <= 0) continue;
+        return false;
+      }
       reservations.set(run.runId, projectId);
       try {
         await replaying.run(run.runId, () => deps.replayResume(resume));
@@ -1120,28 +1139,29 @@ export function createStartQueue(deps: StartQueueDeps): StartQueue {
       };
     },
 
-    reserveResume(target) {
+    async reserveResume(target) {
       // The queue carries this run's waiting action out: its slot is taken already.
       if (replaying.getStore() === target.runId) return NO_RESERVATION;
       if (!deps.serves(target.projectId)) return undefined;
-      if (resumes.queuedFor(target.runId) !== undefined) {
+      const waitsAlready = () => {
+        if (resumes.queuedFor(target.runId) === undefined) return;
         throw new StartRefusal(
           'resume-waiting',
           'An earlier action on this ticket waits for a slot. Withdraw it from the queue first, or wait for it.',
         );
-      }
-      if (lastFacts === undefined) {
-        // Nothing measured yet (no queue has waited since the start): the runs' count alone.
-        count('resume-gate-unmeasured');
-        void measure().catch(() => undefined);
-      } else {
-        const c = capacityWith(target.projectId, lastFacts, {
-          exclude: target.runId,
-          aheadOf: 'fresh',
-        });
-        const refusal = refusalFor(c, c.resumeFree, 'resumed');
-        if (refusal !== undefined) throw refusal;
-      }
+      };
+      waitsAlready();
+      // Facts that were never measured, or are older than their cache time, are measured now: an
+      // action is never let through on a guess (P5 verification, N1). Nothing awaits after this
+      // point, so the check and the reservation below are one step.
+      const facts = await measure();
+      waitsAlready();
+      const c = capacityWith(target.projectId, facts, {
+        exclude: target.runId,
+        aheadOf: 'fresh',
+      });
+      const refusal = refusalFor(c, c.resumeFree, 'resumed');
+      if (refusal !== undefined) throw refusal;
       reservations.set(target.runId, target.projectId);
       return { release: () => reservations.delete(target.runId) };
     },

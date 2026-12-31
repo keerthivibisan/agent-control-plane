@@ -290,13 +290,17 @@ export interface BoardService {
    * With no slot free for a run that waits for the owner (ADR-0048 §2), the decision waits in the
    * start queue, ahead of new starts, and this answers it as queued; nothing changed yet.
    */
-  decidePlan(ticketId: string, planId: string, body: unknown): TicketDetailDto | ResumeQueuedDto;
+  decidePlan(
+    ticketId: string,
+    planId: string,
+    body: unknown,
+  ): Promise<TicketDetailDto | ResumeQueuedDto>;
   /**
    * ADR-0037 §4: the owner's decision on the plan options of the ticket's current run (several
    * planners): approve one (`planOptionId`, required when two or more wait) or ask every planner
    * for changes (`PlanDecisionRequest`).
    */
-  decidePlanOption(ticketId: string, body: unknown): TicketDetailDto | ResumeQueuedDto;
+  decidePlanOption(ticketId: string, body: unknown): Promise<TicketDetailDto | ResumeQueuedDto>;
   runChecks(runId: string): CheckRun[];
   runAgentChecks(runId: string, agentRunId: string): Promise<CheckRun[]>;
   /** ADR-0025: what the app can do with the project's `origin` (`gh` by exit code only). */
@@ -714,11 +718,9 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
   }
 
   /**
-   * Makes a ticket's run (ADR-0021, ADR-0023, ADR-0046): the shared body of a Start and of an
-   * admitted start request (ADR-0048 §1). `guard`, when given, runs in the run's transaction.
-   */
-  /**
-   * A Start: every check, then the run. With `mode` `check` it stops before making the run, so a
+   * A Start (ADR-0021, ADR-0023, ADR-0046): the shared body of a Start and of an admitted start
+   * request (ADR-0048 §1): every check, then the run. `guard`, when given, runs in the run's
+   * transaction. With `mode` `check` it stops before making the run, so a
    * Start with the lead on answers the same 4xx before it queues (P5 review, finding 3); the
    * admission later runs it again in full, as the facts may have changed.
    */
@@ -788,7 +790,15 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
     if (legacy && v1 !== undefined) {
       // Tests only: a version 1 project's legacy run stays exactly as before ADR-0021.
       const prompts = ticketRunPrompts(briefTicket(ticket), limits, v1, { fullAuto: false });
-      if (mode === 'check') return undefined;
+      if (mode === 'check') {
+        // The engine's own refusals too, with nothing written (P5 review, finding 3).
+        deps.control.checkTicketRun({
+          ...runBase(ticket, prompts, limits, budget),
+          workflow: v1,
+          playbook,
+        });
+        return undefined;
+      }
       checkUnchanged(ticket);
       // The checks above awaited: the capacity is checked again in the run's own commit.
       run = deps.control.createTicketRun({
@@ -892,11 +902,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
                 };
               },
             });
-      if (mode === 'check') return undefined;
-      checkUnchanged(ticket);
-      // The checks above awaited: the capacity is checked again in the run's own commit.
-      run = deps.control.createTicketRun({
-        ...runBase(ticket, prompts, limits, budget, guard),
+      const input = {
         // A version 1 project's runs keep its workflow too, for the version 1 live view.
         ...(workflow.v1 !== undefined && { workflow: workflow.v1 }),
         graph: forTicket.graph,
@@ -905,6 +911,18 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         ...(!legacy && { reviewLoop, approvals }),
         ...(autonomy !== 'strict' && { leadAutonomy: autonomy }),
         ...(holdPlanner !== undefined && { holdPlanner }),
+      };
+      if (mode === 'check') {
+        // The engine's own refusals too (the lead's provider among them), with nothing written
+        // (P5 review, finding 3): a Start that will be queued answers them before it queues.
+        deps.control.checkTicketRun({ ...runBase(ticket, prompts, limits, budget), ...input });
+        return undefined;
+      }
+      checkUnchanged(ticket);
+      // The checks above awaited: the capacity is checked again in the run's own commit.
+      run = deps.control.createTicketRun({
+        ...runBase(ticket, prompts, limits, budget, guard),
+        ...input,
       });
     }
     notice('tickets-changed', { projectId: ticket.projectId, ticketId, runId: run.id });
@@ -1734,7 +1752,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       }
     },
 
-    decidePlan(ticketId, planId, body) {
+    async decidePlan(ticketId, planId, body) {
       const ticket = ticketOrThrow(ticketId);
       const input = PlanDecisionRequestSchema.parse(body);
       const plan = ws.plans.getById(planId);
@@ -1749,7 +1767,12 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         );
       }
       if (!deps.control.enabled) throw managedDisabled();
-      const decided = deps.control.decidePlan(plan.runId, planId, input.decision, input.comment);
+      const decided = await deps.control.decidePlan(
+        plan.runId,
+        planId,
+        input.decision,
+        input.comment,
+      );
       // No slot: kept ahead of new starts; its comment is stored when it is carried out.
       if (isResumeQueued(decided)) return decided;
       // The engine only sends the comment to the lead; it is kept on the ticket (ADR-0016).
@@ -1766,7 +1789,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
       return detail(ticketId);
     },
 
-    decidePlanOption(ticketId, body) {
+    async decidePlanOption(ticketId, body) {
       const ticket = ticketOrThrow(ticketId);
       const input = PlanDecisionRequestSchema.parse(body);
       const runId = ticket.currentRunId;
@@ -1774,7 +1797,7 @@ export function createBoardService(deps: BoardServiceDeps): BoardService {
         throw new HttpError(409, 'plan_not_pending', 'No plan options are waiting on this ticket');
       }
       if (!deps.control.enabled) throw managedDisabled();
-      const decided = deps.control.decidePlanOption(runId, input.decision, {
+      const decided = await deps.control.decidePlanOption(runId, input.decision, {
         ...(input.planOptionId !== undefined && { planOptionId: input.planOptionId }),
         ...(input.comment !== undefined && { comment: input.comment }),
       });

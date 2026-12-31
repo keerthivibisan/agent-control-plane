@@ -44,14 +44,28 @@ function readMeminfo(): Promise<string | undefined> {
   return readFile('/proc/meminfo', 'utf8').catch(() => undefined);
 }
 
+/** What `execFile` is asked here; a test passes its own to see the exact call. */
+export type VmStatExec = (
+  file: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number; env: Record<string, string>; shell: false },
+  callback: (error: Error | null, stdout: string) => void,
+) => unknown;
+
+/** The one command the probe runs, as ADR-0048 §2 states it: no arguments, no shell, no env. */
+export const VM_STAT_PATH = '/usr/bin/vm_stat';
+export const VM_STAT_OPTIONS = {
+  timeout: 2000,
+  maxBuffer: 64 * 1024,
+  env: {},
+  shell: false,
+} as const;
+
 /** `vm_stat` from the system's own folder, no shell, a short time limit, a small output cap. */
-function runVmStat(): Promise<string | undefined> {
+export function runVmStat(exec: VmStatExec = execFile): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(
-      '/usr/bin/vm_stat',
-      [],
-      { timeout: 2000, maxBuffer: 64 * 1024, env: {}, shell: false },
-      (error, stdout) => resolve(error === null ? stdout : undefined),
+    exec(VM_STAT_PATH, [], { ...VM_STAT_OPTIONS }, (error, stdout) =>
+      resolve(error === null ? stdout : undefined),
     );
   });
 }

@@ -67,7 +67,8 @@ import {
   UpdateTicketRequestSchema,
 } from '@acp/core/api';
 // Project Tokens page (redesign R-F).
-import { ProjectTokensDtoSchema } from '@acp/core/api';
+import { ProjectTokensDtoSchema, ResumeQueuedDtoSchema, StartQueuedDtoSchema } from '@acp/core/api';
+import type { ResumeQueuedDto, StartQueuedDto } from '@acp/core/api';
 import {
   GitHubIssueListDtoSchema,
   ImportIssuesRequestSchema,
@@ -568,6 +569,35 @@ async function controlPost<T>(
   }
 }
 
+/**
+ * ADR-0048: with the lead on, Start and the owner actions on a waiting run (plan decisions,
+ * rework, Continue) answer `202` with a queued record when no slot is free: nothing changed yet,
+ * the request waits. This is that answer, as opposed to the action's normal result.
+ */
+export type QueuedAnswer = StartQueuedDto | ResumeQueuedDto;
+
+export function isQueuedAnswer(value: unknown): value is QueuedAnswer {
+  return (
+    typeof value === 'object' && value !== null && (value as { queued?: unknown }).queued === true
+  );
+}
+
+/**
+ * The action's own schema, or the queued record when the server answered `202`. The queued shapes
+ * are strict, so a normal answer never matches them.
+ */
+function orQueued<T>(schema: Schema<T>): Schema<T | QueuedAnswer> {
+  return {
+    safeParse(data) {
+      for (const queued of [StartQueuedDtoSchema, ResumeQueuedDtoSchema] as const) {
+        const hit = queued.safeParse(data);
+        if (hit.success) return { success: true, data: hit.data };
+      }
+      return schema.safeParse(data);
+    },
+  };
+}
+
 /** Validates a request body with its core schema before it leaves the browser. */
 function checked<T>(schema: Schema<T>, input: unknown, path: string): T {
   const parsed = schema.safeParse(input);
@@ -623,7 +653,7 @@ export async function reviewAction(client: ApiClient, runId: string, input: Revi
     client,
     path,
     checked(ReviewActionRequestSchema, input, path),
-    ReviewDtoSchema,
+    orQueued(ReviewDtoSchema),
   );
 }
 
@@ -687,7 +717,7 @@ export async function moveTicket(client: ApiClient, ticketId: string, input: Mov
 export function startTicket(client: ApiClient, ticketId: string, input?: StartTicketRequest) {
   const path = boardPaths.start(ticketId);
   const body = input === undefined ? {} : checked(StartTicketRequestSchema, input, path);
-  return controlPost(client, path, body, TicketDetailDtoSchema);
+  return controlPost(client, path, body, orQueued(TicketDetailDtoSchema));
 }
 
 // --- Project setup: wizard and settings (Phase 4, wp/p4-f-project-setup) ------------------------
@@ -946,7 +976,7 @@ export async function decidePlan(
     client,
     path,
     checked(PlanDecisionRequestSchema, input, path),
-    TicketDetailDtoSchema,
+    orQueued(TicketDetailDtoSchema),
   );
 }
 
@@ -964,7 +994,7 @@ export async function decidePlanOption(
     client,
     path,
     checked(PlanDecisionRequestSchema, input, path),
-    TicketDetailDtoSchema,
+    orQueued(TicketDetailDtoSchema),
   );
 }
 
@@ -975,7 +1005,7 @@ export async function decidePlanOption(
 export function rerunTicket(client: ApiClient, ticketId: string, input?: StartTicketRequest) {
   const path = ticketPaths.start(ticketId);
   const body = input === undefined ? {} : checked(StartTicketRequestSchema, input, path);
-  return controlPost(client, path, body, TicketDetailDtoSchema);
+  return controlPost(client, path, body, orQueued(TicketDetailDtoSchema));
 }
 
 /** Runs the harness checks again in one helper agent's copy of the project. */
@@ -1385,7 +1415,7 @@ export function isGraphUnavailable(error: ApiError | null): boolean {
 
 /** Continue: starts the post-merge stage a restart held (`code-review` or `unit-tests`). */
 export function continueRun(client: ApiClient, runId: string) {
-  return controlPost(client, runWorkflowPaths.continue(runId), {}, RunDetailDtoSchema);
+  return controlPost(client, runWorkflowPaths.continue(runId), {}, orQueued(RunDetailDtoSchema));
 }
 
 /** Keep: the owner accepts the type the lead proposed (ADR-0046 §6.4); no body. */

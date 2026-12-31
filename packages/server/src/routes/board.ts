@@ -227,15 +227,19 @@ export function createBoardRouter(board: BoardService, csrfToken: string): Route
   router.get('/tickets/:id/totals', (req, res) => {
     res.json(out(TicketTotalsDtoSchema, board.ticketTotals(param(req.params['id']))));
   });
-  router.post('/tickets/:id/plans/:planId/decision', csrf, json, (req, res) => {
-    const dto = board.decidePlan(param(req.params['id']), param(req.params['planId']), req.body);
+  router.post('/tickets/:id/plans/:planId/decision', csrf, json, async (req, res) => {
+    const dto = await board.decidePlan(
+      param(req.params['id']),
+      param(req.params['planId']),
+      req.body,
+    );
     // ADR-0048 §2: no slot was free; the decision waits ahead of new starts (202).
     if ('queued' in dto) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
     else res.json(out(TicketDetailDtoSchema, dto));
   });
   // ADR-0037 §4: several planners' plan options on the ticket's current run.
-  router.post('/tickets/:id/plan-options/decision', csrf, json, (req, res) => {
-    const dto = board.decidePlanOption(param(req.params['id']), req.body);
+  router.post('/tickets/:id/plan-options/decision', csrf, json, async (req, res) => {
+    const dto = await board.decidePlanOption(param(req.params['id']), req.body);
     if ('queued' in dto) res.status(202).json(out(ResumeQueuedDtoSchema, dto));
     else res.json(out(TicketDetailDtoSchema, dto));
   });

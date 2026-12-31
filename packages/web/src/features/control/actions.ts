@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { ApiError, isControlPath, type ApiClient } from '../../lib/api';
+import { ApiError, isControlPath, isQueuedAnswer, type ApiClient } from '../../lib/api';
 import { useQueryStore } from '../../lib/query';
+import { announceQueued } from '../../lib/queued-notice';
 
 export interface ActionState {
   pending: boolean;
@@ -34,6 +35,7 @@ export function useControlAction<A extends unknown[], R>(
       try {
         const result = await fn(store.client, ...args);
         setState({ pending: false, error: null });
+        if (isQueuedAnswer(result)) announceQueued(result);
         return result;
       } catch (e) {
         setState({ pending: false, error: toApiError(e) });

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createHostProbe } from '../../src/lead/host-probe.js';
+import {
+  VM_STAT_OPTIONS,
+  VM_STAT_PATH,
+  createHostProbe,
+  runVmStat,
+  type VmStatExec,
+} from '../../src/lead/host-probe.js';
 import { runHoldsSlot } from '../../src/lead/start-queue.js';
 
 /*
@@ -105,5 +111,32 @@ describe('which runs hold a slot', () => {
     expect(
       runHoldsSlot({ status: 'PLAN_REVIEW', agents: [{ kind: 'researcher', status: 'RUNNING' }] }),
     ).toBe(true);
+  });
+});
+
+describe('the one command the probe runs (ADR-0048 §2)', () => {
+  it('runs /usr/bin/vm_stat by its absolute path: no arguments, no shell, an empty environment, a time limit and an output cap', async () => {
+    const calls: { file: string; args: string[]; options: Parameters<VmStatExec>[2] }[] = [];
+    const exec: VmStatExec = (file, args, options, callback) => {
+      calls.push({ file, args, options });
+      callback(null, 'Pages free: 1.\n');
+    };
+    await expect(runVmStat(exec)).resolves.toBe('Pages free: 1.\n');
+    expect(calls).toEqual([
+      {
+        file: '/usr/bin/vm_stat',
+        args: [],
+        options: { timeout: 2000, maxBuffer: 64 * 1024, env: {}, shell: false },
+      },
+    ]);
+    expect(VM_STAT_PATH).toBe('/usr/bin/vm_stat');
+    expect(VM_STAT_OPTIONS.shell).toBe(false);
+  });
+
+  it('answers nothing when the command fails, so the probe falls back to os.freemem()', async () => {
+    const exec: VmStatExec = (_file, _args, _options, callback) => {
+      callback(new Error('spawn /usr/bin/vm_stat ENOENT'), '');
+    };
+    await expect(runVmStat(exec)).resolves.toBeUndefined();
   });
 });
