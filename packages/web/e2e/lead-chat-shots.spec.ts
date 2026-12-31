@@ -378,3 +378,48 @@ test('new starts on hold', async ({ page, request }) => {
   await expect(page.getByTestId('chat-lead-hold')).toBeVisible();
   await shoot(page, 'hold');
 });
+
+test('files for the next message', async ({ page, request }) => {
+  const chat = await prepare(page, request);
+  await openPanel(page);
+  await page.getByTestId('attachment-input').setInputFiles([
+    { name: 'checkout-error.png', mimeType: 'image/png', buffer: Buffer.alloc(48_000, 1) },
+    {
+      name: 'notes.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Notes\nFix the retry.\n'),
+    },
+    { name: 'page.html', mimeType: 'text/html', buffer: Buffer.from('<p>no</p>') },
+  ]);
+  await expect(page.getByTestId('upload')).toHaveCount(3);
+  await input(page).fill('Here is the failing checkout and my notes.');
+  await shoot(page, 'attachments-staged');
+  await input(page).press('Enter');
+  await chat.emit(text('Thanks. I read both and will start with the retry in WEB-27.'));
+  await expect(page.getByTestId('chat-owner-files')).toBeVisible();
+  await shoot(page, 'attachments-sent', bottom(page));
+});
+
+test('the slots explanation, opened', async ({ page, request }) => {
+  await prepare(page, request);
+  await openPanel(page);
+  await page.getByTestId('chat-lead-slots').click();
+  await expect(page.getByTestId('chat-lead-slots-why')).toBeVisible();
+  await shoot(page, 'slots-explained');
+});
+
+test('a Start card while new starts are on hold', async ({ page, request }) => {
+  const chat = await prepare(page, request, { queue: queueDto(3, 4, 4, 'memory') });
+  await openPanel(page);
+  await say(page, chat, 'Start the next ticket');
+  await chat.emit(startCard());
+  await expect(page.getByTestId('chat-start-hold')).toBeVisible();
+  await shoot(page, 'start-card-hold', bottom(page));
+});
+
+test('the chat could not be looked up', async ({ page, request }) => {
+  await prepare(page, request, { lookupFails: true });
+  await openPanel(page);
+  await expect(page.getByTestId('chat-lookup-failed')).toBeVisible();
+  await shoot(page, 'lookup-failed');
+});

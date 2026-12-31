@@ -10,6 +10,10 @@ import {
   type WorkflowProposalDto,
 } from '@acp/core/api';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { ATTACHMENT_COPY } from '../activity/copy';
+import { checkFile } from '../attachments/limits';
+import { refusalText, type Upload } from '../attachments/use-uploads';
+import { readDraft, writeDraft } from './draft-store';
 import {
   ApiError,
   applyLeadChatProposal,
@@ -26,6 +30,7 @@ import {
   sendLeadChatMessage,
   setLeadChatMode,
   startLeadChat,
+  uploadLeadChatAttachment,
 } from '../../lib/api';
 import { LEAD_CHAT_COPY } from '../../lib/copy';
 import { useQueryStore } from '../../lib/query';
@@ -61,8 +66,20 @@ export interface SendFailure {
   unreachable: boolean;
 }
 
+/** A file sent with a message: its id in the chat (for a second try) and its name. */
+export interface SentFile {
+  id: string;
+  name: string;
+}
+
+/** A file picked for the next message: an `Upload` row (checked in the browser, then sent). */
+export interface ChatUpload extends Upload {
+  /** Its id in the chat once uploaded. */
+  chatId: string | null;
+}
+
 export type ChatItem =
-  | { key: string; kind: 'owner'; text: string; failure: SendFailure | null }
+  | { key: string; kind: 'owner'; text: string; files: SentFile[]; failure: SendFailure | null }
   | { key: string; kind: 'lead' | 'activity'; text: string }
   | { key: string; kind: 'board'; action: LeadChatBoardActionDto }
   | { key: string; kind: 'proposal' | 'start' | 'workflow'; id: string }
@@ -81,6 +98,8 @@ interface ChatState {
   /** The newest activity line while the lead works: the "Working: …" label. */
   now: string | null;
   connection: Connection;
+  /** What the screen reader's status line says next (a card appeared or changed; work began). */
+  announcement: string;
 }
 
 type Action =
@@ -103,13 +122,30 @@ const EMPTY: ChatState = {
   workflows: {},
   now: null,
   connection: 'live',
+  announcement: '',
 };
+
+const PROPOSAL_COPY = C.proposal;
+
+/** The status line's sentence for a card: new and waiting, or its new state; empty when unchanged. */
+function announce(what: string, before: string | undefined, after: string, label: string): string {
+  if (before === after) return '';
+  return before === undefined && after === 'pending'
+    ? C.announce.proposed(what)
+    : C.announce.changed(what, label);
+}
 
 function reducer(state: ChatState, action: Action): ChatState {
   switch (action.type) {
     case 'session': {
       const stillWorking = action.session?.status === 'working';
-      return { ...state, session: action.session, now: stillWorking ? state.now : null };
+      const began = stillWorking && state.session?.status !== 'working';
+      return {
+        ...state,
+        session: action.session,
+        now: stillWorking ? state.now : null,
+        announcement: began ? C.announce.working : state.announcement,
+      };
     }
     case 'mode':
       return state.session ? { ...state, session: { ...state.session, mode: action.mode } } : state;
@@ -122,8 +158,15 @@ function reducer(state: ChatState, action: Action): ChatState {
     case 'proposal': {
       const { proposal } = action;
       const known = proposal.id in state.proposals;
+      const what = `${PROPOSAL_COPY.kinds[proposal.kind]} ${proposal.slug}`;
       return {
         ...state,
+        announcement: announce(
+          what,
+          known ? state.proposals[proposal.id]?.state : undefined,
+          proposal.state,
+          PROPOSAL_COPY.states[proposal.state],
+        ),
         proposals: { ...state.proposals, [proposal.id]: proposal },
         // A changed proposal updates its card in place; a new one adds a card.
         items: known
@@ -134,8 +177,15 @@ function reducer(state: ChatState, action: Action): ChatState {
     case 'card': {
       const { card } = action;
       const known = card.id in state.cards;
+      const what = `${C.startCard.kind} ${card.ticketKey}`;
       return {
         ...state,
+        announcement: announce(
+          what,
+          known ? state.cards[card.id]?.state : undefined,
+          card.state,
+          C.startCard.states[card.state],
+        ),
         cards: { ...state.cards, [card.id]: card },
         items: known
           ? state.items
@@ -145,8 +195,15 @@ function reducer(state: ChatState, action: Action): ChatState {
     case 'workflow': {
       const { proposal } = action;
       const known = proposal.id in state.workflows;
+      const what = `${C.workflow.kind} ${proposal.playbookName}`;
       return {
         ...state,
+        announcement: announce(
+          what,
+          known ? state.workflows[proposal.id]?.state : undefined,
+          proposal.state,
+          C.workflow.states[proposal.state],
+        ),
         workflows: { ...state.workflows, [proposal.id]: proposal },
         items: known
           ? state.items
@@ -236,6 +293,15 @@ export function useLeadChat({
   const [busy, setBusy] = useState(false);
   // True from opening the chat until the project's current chat (if any) was looked up.
   const [looking, setLooking] = useState(false);
+  // The first lookup got no answer (the app is down or restarting).
+  const [lookupFailed, setLookupFailed] = useState(false);
+  // The message being written, kept per project (sessionStorage) so closing the panel or moving
+  // between tabs does not lose it, and the files picked for it.
+  const [draft, setDraftState] = useState(() => readDraft(projectId));
+  const [uploads, setUploads] = useState<ChatUpload[]>([]);
+  const uploadsRef = useRef<ChatUpload[]>([]);
+  // One start for files picked together before any chat exists.
+  const starting = useRef<Promise<LeadChatSessionDto> | null>(null);
 
   const sessionRef = useRef<LeadChatSessionDto | null>(null);
   const sourceRef = useRef<EventSourceLike | null>(null);
@@ -258,15 +324,10 @@ export function useLeadChat({
       e.status === 409 &&
       e.code === 'provider_unavailable';
     const unreachable = e instanceof ApiError && e.kind === 'unreachable';
-    return {
-      text: unavailable
-        ? C.unavailable(e.message)
-        : unreachable
-          ? C.offline.unreachable
-          : message(e),
-      hint: unavailable && provider === 'codex' ? C.codexHint : null,
-      unreachable,
-    };
+    let text = message(e);
+    if (unavailable) text = C.unavailable(e.message);
+    else if (unreachable) text = C.offline.unreachable;
+    return { text, hint: unavailable && provider === 'codex' ? C.codexHint : null, unreachable };
   }, []);
 
   /** What a board tool changed shows on the board and the Lead page at once. */
@@ -408,14 +469,21 @@ export function useLeadChat({
     seen.current.clear();
     abandoned.current.clear();
     reopenCount.current = 0;
+    lookedUp.current = false;
+    starting.current = null;
+    uploadsRef.current = [];
+    setUploads([]);
+    setLookupFailed(false);
+    setDraftState(readDraft(projectId));
     dispatch({ type: 'reset' });
   }, [projectId, detach]);
 
-  // Opening the chat finds one that outlived a reload (or another tab started).
-  useEffect(() => {
-    if (!open || sessionRef.current !== null || lookedUp.current) return;
+  // Opening the chat finds one that outlived a reload (or another tab started). A lookup that
+  // fails is said, not hidden: the panel offers to try again.
+  const look = useCallback(() => {
     lookedUp.current = true;
     setLooking(true);
+    setLookupFailed(false);
     let cancelled = false;
     getLeadChatSession(client, projectId).then(
       (s) => {
@@ -426,8 +494,9 @@ export function useLeadChat({
         setPickers({ provider: s.provider, model: s.model ?? '', effort: s.effort, mode: s.mode });
       },
       () => {
-        // No chat to show; the first message starts one and reports any error.
-        if (!cancelled) setLooking(false);
+        if (cancelled) return;
+        setLooking(false);
+        setLookupFailed(true);
       },
     );
     return () => {
@@ -436,7 +505,17 @@ export function useLeadChat({
       lookedUp.current = false;
       setLooking(false);
     };
-  }, [open, client, projectId, setSession]);
+  }, [client, projectId, setSession]);
+
+  useEffect(() => {
+    if (!open || sessionRef.current !== null || lookedUp.current) return;
+    return look();
+  }, [open, look]);
+
+  /** The Try again button: looks once more for the project's chat. */
+  const retryLookup = useCallback(() => {
+    if (sessionRef.current === null) look();
+  }, [look]);
 
   // The stream stays open while a chat exists, shown or not: a Start card or a question that
   // arrives while the panel is closed still reaches the button's badge.
@@ -462,14 +541,29 @@ export function useLeadChat({
     [client, projectId, setSession, attach],
   );
 
-  /** Sends `text` (already on screen as `key`): the first message starts the chat. */
+  /** The chat to talk to: the live one, or a new one with the pickers' choices (one start at a time). */
+  const ensureSession = useCallback(async () => {
+    const current = sessionRef.current;
+    if (live(current)) return current;
+    starting.current ??= start(pickers).finally(() => {
+      starting.current = null;
+    });
+    return starting.current;
+  }, [start, pickers]);
+
+  /** Sends `text` (already on screen as `key`) with `files`: the first message starts the chat. */
   const deliver = useCallback(
-    async (key: string, text: string) => {
+    async (key: string, text: string, files: readonly SentFile[]) => {
       setSending(true);
       dispatch({ type: 'owner', key, failure: null });
       try {
-        if (!live(sessionRef.current)) await start(pickers);
-        const after = await sendLeadChatMessage(client, projectId, text);
+        await ensureSession();
+        const after = await sendLeadChatMessage(
+          client,
+          projectId,
+          text,
+          files.map((f) => f.id),
+        );
         // With the stream attached its status is newer than this answer; without it, use this.
         if (sourceRef.current === null) setSession(after);
         return true;
@@ -480,18 +574,42 @@ export function useLeadChat({
         setSending(false);
       }
     },
-    [start, pickers, client, projectId, setSession, failure],
+    [ensureSession, pickers.provider, client, projectId, setSession, failure],
   );
 
+  const changeUploads = useCallback((fn: (list: ChatUpload[]) => ChatUpload[]) => {
+    uploadsRef.current = fn(uploadsRef.current);
+    setUploads(uploadsRef.current);
+  }, []);
+
+  /** Writes the box's text; the draft is kept for this project. */
+  const setDraft = useCallback(
+    (text: string) => {
+      setDraftState(text);
+      writeDraft(projectId, text);
+    },
+    [projectId],
+  );
+
+  /**
+   * Sends `text` and, with `withFiles`, the files picked for it (those uploaded; the box clears
+   * them like it clears the text). The message is on screen at once; a refusal marks it.
+   */
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, withFiles = false) => {
       const t = text.trim();
       if (t === '' || sending) return false;
+      const files: SentFile[] = withFiles
+        ? uploadsRef.current.flatMap((u) =>
+            u.status === 'done' && u.chatId !== null ? [{ id: u.chatId, name: u.name }] : [],
+          )
+        : [];
+      if (withFiles) changeUploads(() => []);
       const key = nextKey('owner');
-      dispatch({ type: 'append', item: { key, kind: 'owner', text: t, failure: null } });
-      return deliver(key, t);
+      dispatch({ type: 'append', item: { key, kind: 'owner', text: t, files, failure: null } });
+      return deliver(key, t, files);
     },
-    [sending, deliver],
+    [sending, deliver, changeUploads],
   );
 
   /** Sends a message that did not go once more, in its place in the thread. */
@@ -500,9 +618,60 @@ export function useLeadChat({
       if (sending) return false;
       const item = state.items.find((i) => i.key === key);
       if (item?.kind !== 'owner') return false;
-      return deliver(key, item.text);
+      return deliver(key, item.text, item.files);
     },
     [sending, state.items, deliver],
+  );
+
+  /**
+   * Picks files for the next message (the board's checks, then an upload to the chat each; a chat
+   * is started first when there is none, so the files have somewhere to go).
+   */
+  const addFiles = useCallback(
+    (files: readonly File[]) => {
+      for (const file of files) {
+        const key = nextKey('upload');
+        const live = uploadsRef.current.filter((u) => u.status !== 'failed');
+        const check = checkFile(file, { onTicket: 0, onComment: live.length });
+        const row = { key, name: file.name, sizeBytes: file.size, attachment: null, chatId: null };
+        if (!check.ok) {
+          changeUploads((l) => [
+            ...l,
+            { ...row, status: 'failed', error: refusalText(file.name, check.why) },
+          ]);
+          continue;
+        }
+        changeUploads((l) => [...l, { ...row, status: 'uploading', error: null }]);
+        void (async () => {
+          try {
+            await ensureSession();
+            const stored = await uploadLeadChatAttachment(client, projectId, {
+              data: file,
+              name: file.name,
+              mimeType: check.mimeType,
+            });
+            changeUploads((l) =>
+              l.map((u) => (u.key === key ? { ...u, status: 'done', chatId: stored.id } : u)),
+            );
+          } catch (e) {
+            const why =
+              e instanceof ApiError && e.kind === 'http' && e.message !== ''
+                ? `${ATTACHMENT_COPY.uploadFailed} ${e.message}`
+                : ATTACHMENT_COPY.uploadFailed;
+            changeUploads((l) =>
+              l.map((u) => (u.key === key ? { ...u, status: 'failed', error: why } : u)),
+            );
+          }
+        })();
+      }
+    },
+    [changeUploads, ensureSession, client, projectId],
+  );
+
+  /** Takes a file off the next message (the chat's copy goes with the chat). */
+  const removeUpload = useCallback(
+    (key: string) => changeUploads((l) => l.filter((u) => u.key !== key)),
+    [changeUploads],
   );
 
   /** Leaves the current chat: its late events are ignored, the panel starts empty. */
@@ -513,8 +682,10 @@ export function useLeadChat({
     setSession(null);
     dispatch({ type: 'reset' });
     seen.current.clear();
+    // The files belong to the chat that is left.
+    changeUploads(() => []);
     if (live(s)) await endLeadChat(client, projectId);
-  }, [client, projectId, setSession, detach]);
+  }, [client, projectId, setSession, detach, changeUploads]);
 
   const run = useCallback(
     async (work: () => Promise<unknown>, provider: ManagedProviderId) => {
@@ -622,8 +793,16 @@ export function useLeadChat({
     workflows: state.workflows,
     now: state.now,
     connection: state.connection,
+    announcement: state.announcement,
     looking,
+    lookupFailed,
+    retryLookup,
     decisions,
+    draft,
+    setDraft,
+    uploads,
+    addFiles,
+    removeUpload,
     pickers,
     setPickers,
     sending,

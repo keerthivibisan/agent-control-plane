@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import express, { type Express } from 'express';
 import { createRedesignRepositories } from '@acp/db';
 import request from 'supertest';
@@ -81,6 +82,7 @@ export async function setupLeadChat(
     skills,
     agents,
     denyRead: () => Promise.resolve([`${s.homeDir}/.ssh`, s.dataDir]),
+    attachmentsDir: join(s.dataDir, 'lead-chat'),
     ingestManaged: (events) => {
       s.pipeline.ingestEvents(events);
     },
@@ -99,6 +101,16 @@ export async function setupLeadChat(
   });
   const post = async (path: string, body: object = {}) =>
     typed(await request(app).post(`${base}${path}`).set(CSRF_HEADER, s.token).send(body));
+  /** Uploads one file to the chat, as the browser does (raw body, its type and name in headers). */
+  const upload = async (name: string, type: string, bytes: Uint8Array | string) => {
+    const r = await request(app)
+      .post(`${base}/session/attachments`)
+      .set(CSRF_HEADER, s.token)
+      .set('Content-Type', type)
+      .set('X-Attachment-Name', encodeURIComponent(name))
+      .send(Buffer.from(bytes));
+    return typed(r);
+  };
   const get = async (path: string) => typed(await request(app).get(`${base}${path}`));
 
   /** Every stream event from now on, as the SSE route sends them. */
@@ -131,6 +143,7 @@ export async function setupLeadChat(
     logs: lines,
     base,
     post,
+    upload,
     get,
     record,
     flush,

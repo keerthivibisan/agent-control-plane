@@ -135,7 +135,7 @@ export interface AttachmentUpload {
 }
 
 /** The decoded `X-Attachment-Name`, or a 400. */
-function attachmentName(header: string | undefined): string {
+export function attachmentName(header: string | undefined): string {
   let decoded: string | undefined;
   try {
     decoded = header === undefined ? undefined : decodeURIComponent(header);

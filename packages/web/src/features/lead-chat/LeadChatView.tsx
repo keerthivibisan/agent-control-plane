@@ -87,6 +87,27 @@ function ConnectionBanner() {
   );
 }
 
+/** The first look for a chat got no answer: said at once, with a way to ask again. */
+function LookupBanner({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 border-b border-warning/40 bg-warning-soft px-4 py-2 text-caption"
+      data-testid="chat-lookup-failed"
+    >
+      <OfflineIcon size={16} className="mt-0.5 shrink-0 text-warning" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <p className="text-ink">
+          <span className="font-semibold">{C.offline.lookupTitle}.</span> {C.offline.lookupText}
+        </p>
+        <Button size="sm" className="self-start" onClick={onRetry}>
+          {C.offline.tryAgain}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The project lead's conversation (ADR-0047 §1): the header with the lead's state, slots and queue
  * always in view, the thread, and the message box. The floating panel and the Lead page's Chat tab
@@ -120,7 +141,9 @@ export function LeadChatView({
   };
 
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key === 'Escape' && onClose !== undefined) {
+    // A confirmation inside the chat handles its own Esc first (and stops it); the typed draft is
+    // kept per project, so closing here loses nothing.
+    if (e.key === 'Escape' && onClose !== undefined && !e.defaultPrevented) {
       e.stopPropagation();
       onClose();
     }
@@ -137,7 +160,7 @@ export function LeadChatView({
       className={
         inPanel
           ? 'fixed inset-x-0 bottom-0 z-40 flex h-[88dvh] flex-col overflow-hidden rounded-t-overlay border border-line bg-panel text-ink shadow-pop sm:inset-x-auto sm:right-6 sm:bottom-22 sm:h-[min(760px,calc(100dvh-var(--spacing-topbar)-7rem))] sm:w-[480px] sm:rounded-overlay'
-          : 'mx-auto flex h-[calc(100dvh-var(--spacing-topbar)-15rem)] min-h-[28rem] w-full max-w-3xl flex-col overflow-hidden rounded-card border border-line bg-panel text-ink shadow-card'
+          : 'mx-auto flex h-[calc(100dvh-var(--spacing-topbar)-13rem)] min-h-[20rem] w-full max-w-3xl flex-col overflow-hidden rounded-card border border-line bg-panel text-ink shadow-card sm:h-[calc(100dvh-var(--spacing-topbar)-15rem)] sm:min-h-[28rem]'
       }
     >
       <header className="flex flex-col gap-2.5 border-b border-line bg-subtle px-4 py-3">
@@ -150,7 +173,9 @@ export function LeadChatView({
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-body leading-tight font-semibold">{C.title}</h2>
-            <p className="truncate text-micro text-dim">{projectName}</p>
+            {projectName === '' ? null : (
+              <p className="truncate text-micro text-dim">{projectName}</p>
+            )}
           </div>
           {mode === 'auto' ? (
             <Pill tone="warning" testId="chat-mode-badge" title={C.modeTips.auto}>
@@ -182,6 +207,11 @@ export function LeadChatView({
       </header>
 
       {chat.connection === 'reconnecting' ? <ConnectionBanner /> : null}
+      {chat.lookupFailed && session === null ? <LookupBanner onRetry={chat.retryLookup} /> : null}
+      {/* One short sentence when a card needs the owner, in place of reading the whole card. */}
+      <p role="status" className="sr-only" data-testid="chat-announce">
+        {chat.announcement}
+      </p>
 
       <Thread
         chat={chat}
@@ -217,9 +247,15 @@ export function LeadChatView({
         ) : (
           <Composer
             composerRef={composer}
+            value={chat.draft}
+            onChange={chat.setDraft}
             onSend={chat.send}
+            uploads={chat.uploads}
+            onFiles={chat.addFiles}
+            onRemoveFile={chat.removeUpload}
             sending={chat.sending}
             showChips={!chat.looking && chat.items.length > 0}
+            autoFocus={inPanel}
           />
         )}
       </footer>

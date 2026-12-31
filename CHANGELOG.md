@@ -21,8 +21,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shows a badge for a decision that waits; a dropped stream reconnects with a banner, and a failed
   message can be sent again. The workflow card needs the 0.7.0 workflow proposals (P4) and the
   slots and queue strip needs the start queue (P5) on the server; until then the card never appears
-  and the strip hides the part it cannot read. Chat attachments are not part of this change (the
-  chat message contract is text only).
+  and the strip hides the part it cannot read. The message box takes files as the board does (the
+  paperclip, a paste or a drop; the same types, size and content checks): a file goes to the chat
+  with `POST …/lead/chat/session/attachments`, then its id goes with the message (`attachmentIds`),
+  and the lead reads a read-only copy in the chat's own folder in the data folder, which ends with
+  the chat. A chat that runs in the project's VM does not take files yet (it says so). The review
+  of this change also fixed: the thread's pin to the end (no smooth scroll under the pin, and it
+  follows a card that grows), a typed draft kept per project in the tab's storage, focus on the
+  Chat tab and after closing or deciding a card, the second confirmation taking focus and Esc, a
+  quieter live region (cards announced in one short line), the badge's contrast in the dark theme,
+  the reason for slots and for a hold shown as text (also on a held Start card), a chat lookup that
+  fails saying so with Try again, and italic and link rendering in the lead's replies (identifiers
+  with underscores stay as written; a link shows where it points).
 - **GitHub Issues as a ticket source (0.7.0 P9, ADR-0048 §5, proposed).** The Board has an "Import
   from GitHub" button: it lists the project origin's open issues (optionally one label), imports
   the ones you pick as Backlog tickets and links an existing ticket to an issue. Importing an issue

@@ -83,7 +83,8 @@ export function Shell({
     <ShellTooltipProvider>
       <LeadChatProvider
         projectId={inRoute}
-        projectName={projects.data?.find((p) => p.id === inRoute)?.name ?? inRoute ?? ''}
+        // The id is not a name: until the list has the project, the chat names it by nothing.
+        projectName={projects.data?.find((p) => p.id === inRoute)?.name ?? ''}
         eventSource={chatEventSource}
       >
         <div className="flex min-h-full flex-col">

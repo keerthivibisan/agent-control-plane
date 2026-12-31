@@ -6,6 +6,7 @@ import { AgentEffortSchema } from '../workspace/workflow-graph.js';
 import { PlaybookIdSchema, PlaybookNameSchema } from '../workspace/playbook.js';
 import { InternalIdSchema } from '../workspace/project-lead.js';
 import { TicketKeySchema } from '../workspace/workspace.js';
+import { AttachmentMimeTypeSchema, AttachmentNameSchema } from '../workspace/ticket-activity.js';
 import { WORKFLOW_PROPOSAL_SUMMARY_MAX_CHARS } from '../orchestration/lead-chat-tools.js';
 
 /**
@@ -82,9 +83,30 @@ export const LeadChatSessionDtoSchema = z.object({
 });
 export type LeadChatSessionDto = z.infer<typeof LeadChatSessionDtoSchema>;
 
+/** Most files one chat message may carry (the same as one comment's). */
+export const MAX_LEAD_CHAT_MESSAGE_ATTACHMENTS = 10;
+/** Most files one chat may hold in all, so a long chat cannot fill the data folder. */
+export const MAX_LEAD_CHAT_ATTACHMENTS = 30;
+
+/**
+ * A file the owner attached to the chat (ADR-0047 §1, "attachments as on the board"): uploaded
+ * before the message with `POST …/session/attachments` (same types, size and content checks as a
+ * ticket's attachments), then named by id in the message. It lives with the chat: ending the chat
+ * deletes it.
+ */
+export const LeadChatAttachmentDtoSchema = z.object({
+  id: InternalIdSchema,
+  name: AttachmentNameSchema,
+  mimeType: AttachmentMimeTypeSchema,
+  sizeBytes: count,
+});
+export type LeadChatAttachmentDto = z.infer<typeof LeadChatAttachmentDtoSchema>;
+
 /** POST `…/session/messages`. */
 export const LeadChatMessageRequestSchema = z.object({
   text: z.string().trim().min(1).max(MAX_LEAD_CHAT_MESSAGE),
+  /** Files uploaded to this chat, to give the lead with the message. */
+  attachmentIds: z.array(InternalIdSchema).max(MAX_LEAD_CHAT_MESSAGE_ATTACHMENTS).optional(),
 });
 export type LeadChatMessageRequest = z.infer<typeof LeadChatMessageRequestSchema>;
 

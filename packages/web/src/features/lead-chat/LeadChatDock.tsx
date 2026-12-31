@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { AssistantIcon, CloseIcon } from '../../components/icons';
 import { LEAD_CHAT_COPY } from '../../lib/copy';
 import { useLeadChatContext } from './LeadChatContext';
@@ -20,14 +20,20 @@ export function LeadChatDock() {
   const ctx = useLeadChatContext();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const setPanelOpen = ctx?.setPanelOpen;
+  const open = ctx?.panelOpen ?? false;
+  const wasOpen = useRef(false);
 
-  const close = useCallback(() => {
-    setPanelOpen?.(false);
-    buttonRef.current?.focus();
-  }, [setPanelOpen]);
+  const close = useCallback(() => setPanelOpen?.(false), [setPanelOpen]);
+
+  // Focus goes back to the button once the panel is gone: on a phone the button is hidden while the
+  // sheet is open, so focusing it in the same tick as the close would do nothing.
+  useEffect(() => {
+    if (wasOpen.current && !open) buttonRef.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
 
   if (ctx === null || ctx.pageShowing) return null;
-  const { chat, panelOpen: open, projectId, projectName } = ctx;
+  const { chat, projectId, projectName } = ctx;
   const waiting = chat.decisions;
 
   return (
@@ -58,7 +64,7 @@ export function LeadChatDock() {
         {!open && waiting > 0 ? (
           <span
             data-testid="chat-badge"
-            className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-canvas bg-danger px-1 text-micro font-semibold text-on-emphasis tabular-nums"
+            className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-canvas bg-danger-emphasis px-1 text-micro font-semibold text-on-emphasis tabular-nums"
           >
             <span aria-hidden="true">{waiting}</span>
             <span className="sr-only">{C.waiting(waiting)}</span>

@@ -24,6 +24,7 @@ import {
   Moon,
   Network,
   NotebookPen,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -126,6 +127,7 @@ export const MergeIcon = icon(GitMerge, 'MergeIcon');
 export const SendIcon = icon(SendHorizontal, 'SendIcon');
 export const PlayIcon = icon(Play, 'PlayIcon');
 export const PencilIcon = icon(Pencil, 'PencilIcon');
+export const PaperclipIcon = icon(Paperclip, 'PaperclipIcon');
 export const BotIcon = icon(Bot, 'BotIcon');
 export const CommentIcon = icon(MessageSquare, 'CommentIcon');
 export const QuestionIcon = icon(CircleHelp, 'QuestionIcon');

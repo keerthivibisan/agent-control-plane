@@ -143,6 +143,7 @@ import {
 // The project lead's chat (ADR-0047; the project assistant of ADR-0035 under the lead).
 import {
   ApplyWorkflowProposalRequestSchema,
+  LeadChatAttachmentDtoSchema,
   LeadChatMessageRequestSchema,
   LeadChatModeRequestSchema,
   LeadChatProposalDtoSchema,
@@ -1783,6 +1784,8 @@ export const leadChatPaths = {
     `${API_BASE}/projects/${enc(projectId)}/lead/chat/cards/${enc(cardId)}/approve`,
   discardCard: (projectId: string, cardId: string) =>
     `${API_BASE}/projects/${enc(projectId)}/lead/chat/cards/${enc(cardId)}/discard`,
+  attachments: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/session/attachments`,
   stream: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/chat/stream`,
 } as const;
 
@@ -1810,14 +1813,51 @@ export async function startLeadChat(
   );
 }
 
-export async function sendLeadChatMessage(client: ApiClient, projectId: string, text: string) {
+export async function sendLeadChatMessage(
+  client: ApiClient,
+  projectId: string,
+  text: string,
+  attachmentIds: readonly string[] = [],
+) {
   const path = leadChatPaths.messages(projectId);
   return controlPost(
     client,
     path,
-    checked(LeadChatMessageRequestSchema, { text }, path),
+    checked(
+      LeadChatMessageRequestSchema,
+      attachmentIds.length === 0 ? { text } : { text, attachmentIds },
+      path,
+    ),
     LeadChatSessionDtoSchema,
   );
+}
+
+/**
+ * Uploads one file to the chat, to go with the next message (ADR-0047 §1). The caller checks the
+ * size, type and name first (`features/attachments/limits.ts`); the server checks them again.
+ */
+export async function uploadLeadChatAttachment(
+  client: ApiClient,
+  projectId: string,
+  file: { data: Blob; name: string; mimeType: string },
+) {
+  const send = async (fresh: boolean) =>
+    client.postRaw(
+      leadChatPaths.attachments(projectId),
+      file.data,
+      file.mimeType,
+      LeadChatAttachmentDtoSchema,
+      {
+        [CSRF_HEADER]: await csrfToken(client, fresh),
+        [ATTACHMENT_NAME_HEADER]: encodeURIComponent(file.name),
+      },
+    );
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
 }
 
 export async function setLeadChatMode(client: ApiClient, projectId: string, mode: LeadChatMode) {
@@ -1874,6 +1914,12 @@ export function discardLeadChatCard(client: ApiClient, projectId: string, cardId
 /**
  * Approve on a workflow proposal (ADR-0047 §6). `confirmWeakening` is the card's second
  * confirmation, sent only after the owner gave it; the server refuses a weakening without it.
+ *
+ * P4 seam: on `feature/lead/v0.7.0` the route `proposals/:id/apply` still has no JSON parser, passes
+ * no body to the service and checks its answer with `LeadChatProposalDtoSchema`. P4 must parse this
+ * body, pass `confirmWeakening` on, and answer a workflow id with a `WorkflowProposalDto`, or a
+ * weakening Approve is always refused. A 409 "already decided" (another tab) leaves the card
+ * pending here with the server's words; nothing re-reads it.
  */
 export function applyWorkflowProposal(
   client: ApiClient,

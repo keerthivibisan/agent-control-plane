@@ -5439,16 +5439,16 @@ import type {
   WorkflowProposalState,
 } from '@acp/core/api';
 
-/** The floating project assistant: its button, panel, chat and proposal cards. */
+/** The project lead's chat: its button, panel, thread, cards and message box. */
 export const LEAD_CHAT_COPY = {
   open: 'Chat with the project lead',
   close: 'Close the chat',
   title: 'Project lead',
-  dialog: (project: string) => `Project lead chat for ${project}`,
+  dialog: (project: string) =>
+    project === '' ? 'Project lead chat' : `Project lead chat for ${project}`,
   /** The floating button's badge: what waits for the owner's decision in the chat. */
   waiting: (n: number) => (n === 1 ? '1 decision waits for you' : `${n} decisions wait for you`),
   settings: 'Chat settings',
-  settingsHint: 'Provider, model, effort and mode. Changing the first three starts a new chat.',
   provider: 'Provider',
   model: 'Model',
   modelDefault: 'Provider default',
@@ -5526,6 +5526,12 @@ export const LEAD_CHAT_COPY = {
     },
   ],
   chipsLabel: 'Quick actions',
+  /** Said once by the status line when something needs the owner (a card appears or changes). */
+  announce: {
+    proposed: (what: string) => `${what}: waiting for you.`,
+    changed: (what: string, state: string) => `${what}: ${state}.`,
+    working: 'The lead is working.',
+  },
   you: 'You',
   lead: 'Project lead',
   working: 'Working…',
@@ -5548,7 +5554,16 @@ export const LEAD_CHAT_COPY = {
   startNew: 'Start a new chat',
   retry: 'Send again',
   errorTitle: 'The message was not sent',
+  attach: {
+    label: 'Attach files',
+    list: 'Files for your next message',
+    sent: 'Files sent with this message',
+  },
   offline: {
+    lookupTitle: 'The chat could not be reached',
+    lookupText:
+      'The app did not answer, so a chat that may be going on could not be found. Your next message starts or continues it once the app answers.',
+    tryAgain: 'Try again',
     title: 'The chat lost its connection',
     text: 'Reconnecting. Your conversation is kept and updates will catch up. If this stays, check that the app is still running.',
     unreachable: 'The app cannot be reached. Start it again, then send your message.',
@@ -5580,6 +5595,8 @@ export const LEAD_CHAT_COPY = {
     queueLabel: (n: number) =>
       n === 1 ? '1 ticket waits in the queue' : `${n} tickets wait in the queue`,
     hold: 'New starts on hold',
+    holdNote: (why: string) => `New starts are on hold. ${why}`,
+    slotsDetail: 'What the slots mean',
     holdWhy: {
       memory: 'The machine is short of memory.',
       disk: 'The machine is short of disk space.',

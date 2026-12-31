@@ -6,12 +6,19 @@ import { fieldClass } from '../../components/Input';
 import { LEAD_CHAT_COPY, PROVIDER_COPY } from '../../lib/copy';
 import { formatCount } from '../../lib/format';
 import { MODEL_SUGGESTIONS } from '../../lib/providers';
+import { Confirm } from './Confirm';
 import { defaultModel, live, type ChatPickers, type LeadChat } from './use-lead-chat';
 
 const C = LEAD_CHAT_COPY;
 const MODES: readonly LeadChatMode[] = ['approve', 'auto'];
 
 const pickerClass = `${fieldClass} h-8 min-h-8 w-full px-2 py-0 text-caption`;
+
+/** The meter's colour: calm, then warning from 70 %, then danger from 90 %. */
+function meterTone(pct: number): string {
+  if (pct >= 90) return 'bg-danger';
+  return pct >= 70 ? 'bg-warning' : 'bg-accent';
+}
 
 /** Budget tokens used of the session's soft cap, as a thin bar with the numbers beside it. */
 function BudgetMeter({ used, limit }: { used: number; limit: number }) {
@@ -28,10 +35,7 @@ function BudgetMeter({ used, limit }: { used: number; limit: number }) {
         aria-valuetext={text}
         className="h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-hover"
       >
-        <div
-          className={`h-full rounded-full ${pct >= 90 ? 'bg-danger' : pct >= 70 ? 'bg-warning' : 'bg-accent'}`}
-          style={{ width: `${pct}%` }}
-        />
+        <div className={`h-full rounded-full ${meterTone(pct)}`} style={{ width: `${pct}%` }} />
       </div>
       <span className="truncate text-micro text-dim tabular-nums">{text}</span>
     </div>
@@ -179,11 +183,11 @@ export function ChatSettings({ chat }: { chat: LeadChat }) {
         </div>
       </div>
       {pendingChange !== null ? (
-        <div
-          role="alertdialog"
-          aria-label={C.restart.question}
+        <Confirm
+          label={C.restart.question}
+          testId="chat-restart"
           className="flex flex-col gap-2 rounded-control border border-warning/50 bg-warning-soft p-2"
-          data-testid="chat-restart"
+          onCancel={cancelChange}
         >
           <p className="text-caption">
             <span className="font-semibold">{C.restart.question}</span> {C.restart.text}
@@ -204,7 +208,7 @@ export function ChatSettings({ chat }: { chat: LeadChat }) {
               {C.restart.cancel}
             </Button>
           </div>
-        </div>
+        </Confirm>
       ) : null}
     </div>
   );

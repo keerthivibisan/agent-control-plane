@@ -2,12 +2,15 @@ import type { LeadChatStartCardDto, LeadChatStartCardState } from '@acp/core/api
 import { Button } from '../../components/Button';
 import { PlayIcon } from '../../components/icons';
 import type { PillTone } from '../../components/Pill';
+import { projectLeadPaths, projectLeadSchemas } from '../../lib/api';
 import { LEAD_CHAT_COPY } from '../../lib/copy';
+import { useApiQuery } from '../../lib/query';
 import { href } from '../../lib/router';
 import { CardFrame, useDecision } from './CardFrame';
 import type { TicketRef } from './ticket-links';
 
 const S = LEAD_CHAT_COPY.startCard;
+const STRIP = LEAD_CHAT_COPY.strip;
 
 const TONE: Record<LeadChatStartCardState, PillTone> = {
   pending: 'accent',
@@ -34,6 +37,11 @@ export function StartCard({
   onDecide: (decision: 'approve' | 'discard') => Promise<void>;
 }) {
   const { pending, error, run } = useDecision();
+  // The queue read the status strip also makes: while starts are on hold, a card that waits for
+  // Start says why in words, at the place of the decision.
+  const queue = useApiQuery(projectLeadPaths.queue(projectId), projectLeadSchemas.queue);
+  const hold = queue.data?.capacity.hold ?? null;
+  const holdWhy = hold === null ? null : (STRIP.holdWhy[hold] ?? null);
   return (
     <CardFrame
       testId="chat-start-card"
@@ -93,6 +101,11 @@ export function StartCard({
           {card.capacity ?? <span className="text-dim">{S.capacityUnknown}</span>}
         </dd>
       </dl>
+      {card.state === 'pending' && holdWhy !== null ? (
+        <p className="text-caption text-warning" data-testid="chat-start-hold">
+          {STRIP.holdNote(holdWhy)}
+        </p>
+      ) : null}
       {card.state === 'queued' ? (
         <p className="text-caption" data-testid="chat-start-queued">
           {S.queuedText}{' '}

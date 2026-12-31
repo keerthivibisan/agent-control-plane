@@ -125,4 +125,22 @@ describe('the Lead page’s Chat tab', () => {
     fireEvent.click(screen.getByTestId('lead-tab-overview'));
     await waitFor(() => expect(window.location.hash).toBe(`#/p/${P}/lead`));
   });
+
+  it('does not take focus from the tab list, and keeps the draft when the tab is left', async () => {
+    window.sessionStorage.clear();
+    renderApp(`#/p/${P}/lead`);
+    const chatTab = await screen.findByTestId('lead-tab-chat');
+    chatTab.focus();
+    fireEvent.click(chatTab);
+    const box = await screen.findByRole('textbox', { name: C.input });
+    // The box did not grab the keyboard (a phone would also open its on-screen keyboard).
+    expect(document.activeElement).not.toBe(box);
+    fireEvent.change(box, { target: { value: 'not sent yet' } });
+    fireEvent.click(screen.getByTestId('lead-tab-overview'));
+    await screen.findByTestId('lead-opt-in');
+    fireEvent.click(screen.getByTestId('lead-tab-chat'));
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: C.input })).value).toBe(
+      'not sent yet',
+    );
+  });
 });

@@ -4,13 +4,14 @@ import type {
   WorkflowProposalDto,
   WorkflowProposalState,
 } from '@acp/core/api';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Button } from '../../components/Button';
 import { ShieldAlertIcon, WorkflowIcon } from '../../components/icons';
 import type { PillTone } from '../../components/Pill';
 import { LEAD_CHAT_COPY } from '../../lib/copy';
 import { href } from '../../lib/router';
 import { CardFrame, useDecision } from './CardFrame';
+import { Confirm } from './Confirm';
 
 const W = LEAD_CHAT_COPY.workflow;
 
@@ -215,10 +216,16 @@ export function WorkflowDiffCard({
 }) {
   const { pending, error, run } = useDecision();
   const [confirming, setConfirming] = useState(false);
+  const approveRef = useRef<HTMLButtonElement>(null);
   const { diff } = proposal;
   const weakens = diff.weakensFloor.length > 0;
   const isNew = proposal.playbookId === null;
   const open = proposal.state === 'pending';
+  // Back from the confirmation: the buttons return, and focus with them (on Approve).
+  const goBack = () => {
+    setConfirming(false);
+    requestAnimationFrame(() => approveRef.current?.focus());
+  };
 
   return (
     <CardFrame
@@ -242,6 +249,7 @@ export function WorkflowDiffCard({
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap gap-2">
               <Button
+                ref={approveRef}
                 variant="primary"
                 size="sm"
                 disabled={pending !== null}
@@ -328,11 +336,11 @@ export function WorkflowDiffCard({
       </details>
 
       {confirming && open ? (
-        <div
-          role="alertdialog"
-          aria-label={W.confirmTitle}
+        <Confirm
+          label={W.confirmTitle}
+          testId="chat-workflow-confirm"
           className="flex flex-col gap-2 rounded-control border border-danger/50 bg-danger-soft px-3 py-2.5"
-          data-testid="chat-workflow-confirm"
+          onCancel={goBack}
         >
           <p className="text-caption">
             <span className="font-semibold">{W.confirmTitle}</span> {W.confirmText}
@@ -346,11 +354,11 @@ export function WorkflowDiffCard({
             >
               {pending === 'confirm' ? '…' : W.confirm}
             </Button>
-            <Button size="sm" disabled={pending !== null} onClick={() => setConfirming(false)}>
+            <Button size="sm" disabled={pending !== null} onClick={goBack}>
               {W.back}
             </Button>
           </div>
-        </div>
+        </Confirm>
       ) : null}
       {error !== null ? (
         <p className="text-caption text-danger" role="alert">

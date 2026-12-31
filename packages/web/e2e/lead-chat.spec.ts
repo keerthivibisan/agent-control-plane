@@ -254,3 +254,131 @@ test('the Lead page’s Chat tab is the same conversation, and the panel steps a
   await page.getByTestId('lead-tab-overview').click();
   await expect(page.getByTestId('chat-button')).toBeVisible();
 });
+
+test('a close at phone width gives focus back to the button once it is on screen', async ({
+  page,
+  request,
+}) => {
+  await setup(page, request);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/#/p/${CHAT_PROJECT}/board`);
+  await page.getByTestId('chat-button').click();
+  await expect(panel(page)).toBeVisible();
+  // The round button is hidden behind the sheet; the sheet's own close is the way out.
+  await expect(page.getByTestId('chat-button')).toBeHidden();
+  await panel(page).getByRole('button', { name: 'Close the chat' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(page.getByTestId('chat-button')).toBeFocused();
+});
+
+test('the thread stays pinned to the end while things arrive, and the pill only shows after scrolling up', async ({
+  page,
+  request,
+}) => {
+  const chat = await setup(page, request);
+  await open(page);
+  await openPanel(page);
+  await input(page).fill('Give me a rundown');
+  await input(page).press('Enter');
+  const log = page.getByTestId('chat-log');
+  const atEnd = () =>
+    log.evaluate((el) => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 4);
+  // Tall things in quick succession: a card, then an activity line, then text.
+  for (let n = 1; n <= 6; n++) {
+    await chat.emit(text(`Day ${n}. ${'A long sentence about the day. '.repeat(6)}`));
+    await chat.emit(workflowProposal({ id: `wf-${n}` }));
+    await chat.emit(activity(`Looked at day ${n}`));
+  }
+  await expect.poll(atEnd).toBe(true);
+  await expect(page.getByTestId('chat-jump')).toHaveCount(0);
+  // Scrolled up: a new line brings the pill, not a jump.
+  await log.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  // The scroll event reaches the thread on the next frame.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
+  await chat.emit(text('One more thing.'));
+  await expect(page.getByTestId('chat-jump')).toBeVisible();
+  expect(await atEnd()).toBe(false);
+  await page.getByTestId('chat-jump').click();
+  await expect.poll(atEnd).toBe(true);
+  await expect(page.getByTestId('chat-jump')).toHaveCount(0);
+});
+
+test('after Start the card keeps the keyboard, and the second confirmation takes focus', async ({
+  page,
+  request,
+}) => {
+  const chat = await setup(page, request);
+  await open(page);
+  await openPanel(page);
+  await input(page).fill('Start the next ticket');
+  await input(page).press('Enter');
+  await chat.emit(startCard());
+  const start = page.getByRole('button', { name: 'Start WEB-27', exact: true });
+  await start.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chat-start-state')).toHaveText('Queued for the lead');
+  await expect(page.getByTestId('chat-start-card')).toBeFocused();
+
+  await chat.emit(workflowProposal({}, true));
+  await page.getByRole('button', { name: 'Approve the change to Default' }).click();
+  await expect(page.getByTestId('chat-workflow-confirm')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chat-workflow-confirm')).toHaveCount(0);
+  // Esc stopped at the confirmation: the panel is still open, and Approve has focus again.
+  await expect(panel(page)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve the change to Default' })).toBeFocused();
+});
+
+test('attach a file: it goes to the chat, then goes with the message', async ({
+  page,
+  request,
+}) => {
+  const chat = await setup(page, request);
+  await open(page);
+  await openPanel(page);
+  await page.getByTestId('attachment-input').setInputFiles({
+    name: 'notes.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Notes\nFix the retry.\n'),
+  });
+  await expect(page.getByTestId('upload')).toHaveAttribute('data-status', 'done');
+  expect(chat.posts.map((p) => p.path)).toEqual(['session', 'attachment']);
+  await input(page).fill('Please read these');
+  await input(page).press('Enter');
+  await expect(page.getByTestId('chat-owner-files')).toContainText('notes.md');
+  await expect
+    .poll(() => chat.posts.map((p) => p.path))
+    .toEqual(['session', 'attachment', 'messages']);
+  expect(chat.posts.at(-1)?.body).toEqual({ text: 'Please read these', attachmentIds: ['file-1'] });
+  await expect(page.getByTestId('upload')).toHaveCount(0);
+});
+
+test('a chat that cannot be looked up says so, and Try again finds it', async ({
+  page,
+  request,
+}) => {
+  const chat = await setup(page, request, { lookupFails: true });
+  await open(page);
+  await page.getByTestId('chat-button').click();
+  const banner = page.getByTestId('chat-lookup-failed');
+  await expect(banner).toBeVisible();
+  chat.heal();
+  await banner.getByRole('button', { name: 'Try again' }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByTestId('chat-empty')).toBeVisible();
+});
+
+test('the draft survives closing the panel with Esc', async ({ page, request }) => {
+  await setup(page, request);
+  await open(page);
+  await openPanel(page);
+  await input(page).fill('half written');
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await page.getByTestId('chat-button').click();
+  await expect(input(page)).toHaveValue('half written');
+});

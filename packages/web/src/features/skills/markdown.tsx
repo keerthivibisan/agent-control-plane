@@ -90,8 +90,10 @@ export function parseMarkdown(source: string): MdBlock[] {
   return blocks;
 }
 
+// Underscore emphasis needs a non-word character (or an edge) on both sides, so identifiers and
+// paths with underscores (`my_var`, `other_var`) are never italicised.
 const INLINE =
-  /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)]*\))/;
+  /(`[^`]+`)|(\*\*[^*]+\*\*|(?<!\w)__[^_]+__(?!\w))|(\*[^*\s][^*]*\*|(?<!\w)_[^_\s][^_]*_(?!\w))|(\[[^\]]+\]\([^)]*\))/;
 
 /** Inline spans, as React nodes. */
 export function renderInline(text: string): ReactNode[] {
@@ -120,10 +122,15 @@ export function renderInline(text: string): ReactNode[] {
     } else if (m[3]) {
       out.push(<em key={key++}>{renderInline(token.slice(1, -1))}</em>);
     } else {
-      const label = token.slice(1, token.indexOf(']'));
+      // A link cannot be followed here, so it does not look like one: the label, then where it
+      // pointed, as plain text.
+      const close = token.indexOf(']');
+      const label = token.slice(1, close);
+      const url = token.slice(close + 2, -1).trim();
       out.push(
-        <span key={key++} className="text-accent underline">
+        <span key={key++}>
           {label}
+          {url === '' ? null : <span className="text-dim"> ({url})</span>}
         </span>,
       );
     }

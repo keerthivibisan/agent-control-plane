@@ -275,6 +275,8 @@ export interface ChatServerOptions {
   queue?: unknown;
   /** The chat lookup never answers until released (the loading state). */
   hangLookup?: boolean;
+  /** The chat lookup fails (500) until `heal()` (the app is down or restarting). */
+  lookupFails?: boolean;
 }
 
 export interface ChatServer {
@@ -287,6 +289,8 @@ export interface ChatServer {
   up: () => Promise<void>;
   /** Releases a hung lookup. */
   release: () => void;
+  /** The lookup answers again. */
+  heal: () => void;
   /** The next message POST fails with this refusal. */
   failNextMessage: (status: number, code: string, message: string) => void;
 }
@@ -337,6 +341,7 @@ export async function serveChat(page: Page, options: ChatServerOptions = {}): Pr
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => (release = resolve));
   let failure: { status: number; code: string; message: string } | null = null;
+  let lookupFails = options.lookupFails === true;
   // Workflow and Start decisions answer with the state the card moves to.
   const base = `**/api/projects/${CHAT_PROJECT}`;
 
@@ -346,6 +351,9 @@ export async function serveChat(page: Page, options: ChatServerOptions = {}): Pr
   await page.route(`${base}/lead/chat/session`, async (route) => {
     if (route.request().method() === 'GET') {
       if (options.hangLookup === true) await gate;
+      if (lookupFails) {
+        return json(route, 500, { error: { code: 'internal', message: 'down', requestId: 'e2e' } });
+      }
       return current === null ? json(route, 404, notFound) : json(route, 200, current);
     }
     posts.push({ path: 'session', body: route.request().postDataJSON() });
@@ -363,6 +371,19 @@ export async function serveChat(page: Page, options: ChatServerOptions = {}): Pr
     }
     current = session({ status: 'working' });
     return json(route, 200, current);
+  });
+  let uploaded = 0;
+  await page.route(`${base}/lead/chat/session/attachments`, (route) => {
+    const headers = route.request().headers();
+    const name = decodeURIComponent(headers['x-attachment-name'] ?? '');
+    posts.push({ path: 'attachment', body: { name, type: headers['content-type'] ?? '' } });
+    uploaded += 1;
+    return json(route, 201, {
+      id: `file-${uploaded}`,
+      name,
+      mimeType: headers['content-type'] ?? 'text/plain',
+      sizeBytes: route.request().postDataBuffer()?.byteLength ?? 1,
+    });
   });
   await page.route(`${base}/lead/chat/session/mode`, (route) => {
     const body = route.request().postDataJSON() as { mode: string };
@@ -435,6 +456,9 @@ export async function serveChat(page: Page, options: ChatServerOptions = {}): Pr
     drop: () => page.evaluate(() => window.__chat.drop()),
     up: () => page.evaluate(() => window.__chat.up()),
     release: () => release(),
+    heal: () => {
+      lookupFails = false;
+    },
     failNextMessage: (status, code, message) => {
       failure = { status, code, message };
     },

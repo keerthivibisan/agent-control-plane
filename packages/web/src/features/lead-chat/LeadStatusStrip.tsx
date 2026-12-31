@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Pill, type PillTone } from '../../components/Pill';
 import {
   isLeadUnavailable,
@@ -62,9 +62,14 @@ export function LeadStatusStrip({ projectId }: { projectId: string }) {
   // The panel is not the Lead page: it keeps its own reads fresh while it shows.
   useEffect(() => {
     const matches = isProjectLeadPath(projectId);
-    const timer = setInterval(() => store.invalidate(matches), STRIP_POLL_MS);
+    // Nothing is read for a tab nobody looks at.
+    const timer = setInterval(() => {
+      if (!document.hidden) store.invalidate(matches);
+    }, STRIP_POLL_MS);
     return () => clearInterval(timer);
   }, [store, projectId]);
+  const [explaining, setExplaining] = useState(false);
+  const noteId = useId();
 
   if (lead.data === undefined && isLeadUnavailable(lead.error)) return null;
   const word = lead.data === undefined ? null : leadWord(lead.data);
@@ -72,56 +77,79 @@ export function LeadStatusStrip({ projectId }: { projectId: string }) {
   const queued = queueRead.data?.queued.length ?? 0;
   if (word === null && cap === undefined) return null;
 
+  const hold = cap?.hold ?? null;
+  const holdWhy = hold === null ? null : (S.holdWhy[hold] ?? null);
+
   return (
-    <div
-      className="flex flex-wrap items-center gap-x-2 gap-y-1.5"
-      role="group"
-      aria-label={S.label}
-      data-testid="chat-lead-strip"
-    >
-      {word !== null ? (
-        <Pill
-          tone={word.tone}
-          testId="chat-lead-state"
-          {...(word.tip === null ? {} : { title: word.tip })}
-        >
-          {word.label}
-        </Pill>
+    <div className="flex flex-col gap-1.5">
+      <div
+        className="flex flex-wrap items-center gap-x-2 gap-y-1.5"
+        role="group"
+        aria-label={S.label}
+        data-testid="chat-lead-strip"
+      >
+        {word !== null ? (
+          <Pill
+            tone={word.tone}
+            testId="chat-lead-state"
+            {...(word.tip === null ? {} : { title: word.tip })}
+          >
+            {word.label}
+          </Pill>
+        ) : null}
+        {cap !== undefined ? (
+          <>
+            <button
+              type="button"
+              className="inline-flex h-5 items-center gap-1.5 rounded-full border border-line px-2 text-caption text-dim tabular-nums hover:border-line-strong hover:text-ink"
+              data-testid="chat-lead-slots"
+              aria-label={S.slotsLabel(cap.usedOnMachine, cap.slots)}
+              aria-expanded={explaining}
+              aria-controls={noteId}
+              onClick={() => setExplaining((o) => !o)}
+            >
+              <SlotDots used={cap.usedOnMachine} total={cap.slots} />
+              {S.slots(cap.usedOnMachine, cap.slots)}
+            </button>
+            {queued > 0 ? (
+              <span
+                className="inline-flex h-5 items-center rounded-full border border-line px-2 text-caption text-dim tabular-nums"
+                data-testid="chat-lead-queue"
+                aria-label={S.queueLabel(queued)}
+              >
+                {S.queue(queued)}
+              </span>
+            ) : null}
+            {hold !== null ? (
+              <span
+                className="inline-flex h-5 items-center rounded-full border border-warning/50 bg-warning-soft px-2 text-caption font-medium text-warning"
+                data-testid="chat-lead-hold"
+              >
+                {S.hold}
+              </span>
+            ) : null}
+          </>
+        ) : null}
+        <a className="ml-auto text-caption" href={href.projectPage(projectId, 'lead')}>
+          {S.openLead}
+        </a>
+      </div>
+      {/* The why is text on the page, not a tooltip: touch, keyboard and screen readers get it. */}
+      {holdWhy !== null ? (
+        <p className="text-caption text-warning" data-testid="chat-lead-hold-why">
+          {S.holdNote(holdWhy)}
+        </p>
       ) : null}
       {cap !== undefined ? (
-        <>
-          <span
-            className="inline-flex h-5 items-center gap-1.5 rounded-full border border-line px-2 text-caption text-dim tabular-nums"
-            data-testid="chat-lead-slots"
-            aria-label={S.slotsLabel(cap.usedOnMachine, cap.slots)}
-            title={cap.summary}
-          >
-            <SlotDots used={cap.usedOnMachine} total={cap.slots} />
-            {S.slots(cap.usedOnMachine, cap.slots)}
-          </span>
-          {queued > 0 ? (
-            <span
-              className="inline-flex h-5 items-center rounded-full border border-line px-2 text-caption text-dim tabular-nums"
-              data-testid="chat-lead-queue"
-              aria-label={S.queueLabel(queued)}
-            >
-              {S.queue(queued)}
-            </span>
-          ) : null}
-          {cap.hold !== null ? (
-            <span
-              className="inline-flex h-5 items-center rounded-full border border-warning/50 bg-warning-soft px-2 text-caption font-medium text-warning"
-              data-testid="chat-lead-hold"
-              title={S.holdWhy[cap.hold]}
-            >
-              {S.hold}
-            </span>
-          ) : null}
-        </>
+        <p
+          id={noteId}
+          hidden={!explaining}
+          className="rounded-control border border-line bg-panel px-2.5 py-1.5 text-caption text-dim"
+          data-testid="chat-lead-slots-why"
+        >
+          {cap.summary}
+        </p>
       ) : null}
-      <a className="ml-auto text-caption" href={href.projectPage(projectId, 'lead')}>
-        {S.openLead}
-      </a>
     </div>
   );
 }

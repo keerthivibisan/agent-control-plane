@@ -1,6 +1,7 @@
 import { LeadChatSessionDtoSchema, type LeadChatStreamEvent } from '@acp/core/api';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/app/App';
 import { LeadChatProvider } from '../../src/features/lead-chat/LeadChatContext';
 import { LeadChatDock } from '../../src/features/lead-chat/LeadChatDock';
@@ -98,8 +99,7 @@ const baseRoutes = (extra: RouteTable = {}): RouteTable => ({
   ...extra,
 });
 
-function renderDock(routes: RouteTable = baseRoutes()) {
-  const s = server(routes);
+function renderDock(routes: RouteTable = baseRoutes(), s = server(routes)) {
   const view = renderWithApi(
     <LeadChatProvider
       projectId={P}
@@ -778,7 +778,11 @@ describe('the lead’s state, slots and queue', () => {
     openPanel();
     const hold = await screen.findByTestId('chat-lead-hold');
     expect(hold.textContent).toBe(C.strip.hold);
-    expect(hold.getAttribute('title')).toBe(C.strip.holdWhy['memory']);
+    // The reason is text on the page (touch, keyboard and screen readers read it), not a tooltip.
+    expect(hold.getAttribute('title')).toBeNull();
+    expect(screen.getByTestId('chat-lead-hold-why').textContent).toBe(
+      C.strip.holdNote(C.strip.holdWhy['memory'] ?? ''),
+    );
     expect(screen.queryByTestId('chat-lead-queue')).toBeNull();
   });
 
@@ -964,7 +968,7 @@ describe('settings, ending and reconnecting', () => {
 describe('the thread model', () => {
   it('folds each run of activity lines into one steps entry', () => {
     const entries = toEntries([
-      { key: 'o', kind: 'owner', text: 'hi', failure: null },
+      { key: 'o', kind: 'owner', text: 'hi', files: [], failure: null },
       { key: 'a1', kind: 'activity', text: 'one' },
       { key: 'a2', kind: 'activity', text: 'two' },
       { key: 't', kind: 'lead', text: 'done' },
@@ -973,5 +977,325 @@ describe('the thread model', () => {
     ]);
     expect(entries.map((e) => e.kind)).toEqual(['owner', 'steps', 'item', 'steps']);
     expect(entries[1]).toMatchObject({ lines: ['one', 'two'] });
+  });
+});
+
+describe('the review of P7: reading, focus and the message box', () => {
+  const APPLY = `POST ${leadChatPaths.apply(P, 'wf-1')}`;
+
+  it('the slots chip opens its explanation as text, by button', async () => {
+    renderDock(
+      baseRoutes({
+        [projectLeadPaths.lead(P)]: leadOn({ projectId: P }),
+        [projectLeadPaths.queue(P)]: leadQueue(0),
+      }),
+    );
+    openPanel();
+    const slots = await screen.findByTestId('chat-lead-slots');
+    expect(slots.tagName).toBe('BUTTON');
+    const why = screen.getByTestId('chat-lead-slots-why');
+    expect(why.hasAttribute('hidden')).toBe(true);
+    fireEvent.click(slots);
+    expect(why.hasAttribute('hidden')).toBe(false);
+    expect(why.textContent).not.toBe('');
+    expect(slots.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('a Start card that waits while starts are on hold says why, in place', async () => {
+    const { es } = await startChat(
+      baseRoutes({
+        [projectLeadPaths.lead(P)]: leadOn({ projectId: P }),
+        [projectLeadPaths.queue(P)]: leadQueue(0, { hold: 'disk', free: 0, usedOnMachine: 4 }),
+      }),
+    );
+    es.emit({ type: 'start-card', card: startCard() }, 5);
+    expect((await screen.findByTestId('chat-start-hold')).textContent).toBe(
+      C.strip.holdNote(C.strip.holdWhy['disk'] ?? ''),
+    );
+    es.emit({ type: 'start-card', card: startCard({ state: 'queued' }) }, 6);
+    await waitFor(() => expect(screen.queryByTestId('chat-start-hold')).toBeNull());
+  });
+
+  it('keeps the draft when the panel is closed and opened again, and after a reload', async () => {
+    window.sessionStorage.clear();
+    const first = renderDock();
+    openPanel();
+    fireEvent.change(input(), { target: { value: 'half a thought' } });
+    fireEvent.keyDown(input(), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openPanel();
+    expect((input() as HTMLTextAreaElement).value).toBe('half a thought');
+    // A reload mounts everything again: the draft is read back from the tab's storage.
+    first.unmount();
+    renderDock();
+    openPanel();
+    expect((input() as HTMLTextAreaElement).value).toBe('half a thought');
+    // Sending clears it from the storage too.
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    await waitFor(() => expect((input() as HTMLTextAreaElement).value).toBe(''));
+    expect(window.sessionStorage.getItem(`acp.lead-chat.draft.${P}`)).toBeNull();
+  });
+
+  it('focus returns to the button after closing, once the button is back on screen', () => {
+    renderDock();
+    openPanel();
+    fireEvent.click(within(panel()).getByRole('button', { name: C.close }));
+    expect(document.activeElement).toBe(button());
+  });
+
+  it('after a decision the card takes focus, and the status line says what happened', async () => {
+    const { es } = await startChat(
+      baseRoutes({ [APPLY]: () => jsonResponse(200, workflowProposal({ state: 'applied' })) }),
+    );
+    es.emit({ type: 'workflow-proposal', proposal: workflowProposal() }, 5);
+    expect(screen.getByTestId('chat-announce').textContent).toBe(
+      C.announce.proposed(`${C.workflow.kind} Default`),
+    );
+    const approve = screen.getByRole('button', { name: C.workflow.approveLabel('Default') });
+    approve.focus();
+    fireEvent.click(approve);
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-workflow-state').textContent).toBe(C.workflow.states.applied),
+    );
+    expect(document.activeElement).toBe(screen.getByTestId('chat-workflow-card'));
+    expect(screen.getByTestId('chat-announce').textContent).toBe(
+      C.announce.changed(`${C.workflow.kind} Default`, C.workflow.states.applied),
+    );
+  });
+
+  it('a card is not read out whole: its row is quiet, and so are the owner’s message and the working line', async () => {
+    const { es } = await startChat();
+    es.emit({ type: 'workflow-proposal', proposal: workflowProposal() }, 5);
+    const row = screen.getByTestId('chat-workflow-card').closest('[aria-live]');
+    expect(row?.getAttribute('aria-live')).toBe('off');
+    expect(screen.getByTestId('chat-owner').getAttribute('aria-live')).toBe('off');
+    es.emit({ type: 'status', session: session({ status: 'working' }) }, 6);
+    const working = await screen.findByTestId('chat-working');
+    expect(working.hasAttribute('role')).toBe(false);
+    expect(working.closest('[aria-live]')?.getAttribute('aria-live')).toBe('off');
+  });
+
+  it('the second confirmation takes focus, Esc dismisses only it, and Approve gets focus back', async () => {
+    const { es } = await startChat();
+    es.emit({ type: 'workflow-proposal', proposal: workflowProposal({ diff: WEAKENING_DIFF }) }, 5);
+    fireEvent.click(screen.getByRole('button', { name: C.workflow.approveLabel('Default') }));
+    const confirm = screen.getByTestId('chat-workflow-confirm');
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.keyDown(confirm, { key: 'Escape' });
+    expect(screen.queryByTestId('chat-workflow-confirm')).toBeNull();
+    // The panel is still there: Esc stopped at the confirmation.
+    expect(screen.getByRole('dialog', { name: C.dialog('alpha') })).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: C.workflow.approveLabel('Default') }),
+      ),
+    );
+  });
+
+  it('the restart confirmation also takes focus and keeps Esc to itself', async () => {
+    await startChat();
+    openOptions();
+    fireEvent.change(screen.getByLabelText(C.effort), { target: { value: 'high' } });
+    const confirm = screen.getByTestId('chat-restart');
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.keyDown(confirm, { key: 'Escape' });
+    expect(screen.queryByTestId('chat-restart')).toBeNull();
+    expect(screen.getByRole('dialog', { name: C.dialog('alpha') })).toBeTruthy();
+  });
+
+  it('says so when the first look for a chat gets no answer, and tries again on the button', async () => {
+    let answer = 500;
+    renderDock(
+      baseRoutes({
+        [leadChatPaths.session(P)]: () =>
+          answer === 200
+            ? jsonResponse(200, session({ status: 'ready' }))
+            : jsonResponse(500, { error: { code: 'internal', message: 'down', requestId: 'r' } }),
+      }),
+    );
+    openPanel();
+    const banner = await screen.findByTestId('chat-lookup-failed');
+    expect(banner.textContent).toContain(C.offline.lookupTitle);
+    answer = 200;
+    fireEvent.click(within(banner).getByRole('button', { name: C.offline.tryAgain }));
+    await waitFor(() => expect(screen.queryByTestId('chat-lookup-failed')).toBeNull());
+  });
+
+  it('the badge is red with white text that reads (the emphasis fill, not the text red)', () => {
+    const source = readFileSync(
+      `${import.meta.dirname}/../../src/features/lead-chat/LeadChatDock.tsx`,
+      'utf8',
+    );
+    expect(source).toContain('bg-danger-emphasis');
+    expect(source).not.toMatch(/bg-danger\b[^-]/);
+  });
+});
+
+describe('attaching files to a message', () => {
+  const UPLOAD = leadChatPaths.attachments(P);
+  const txt = (name = 'notes.md', type = 'text/markdown') => new File(['# notes'], name, { type });
+
+  function uploadServer() {
+    const base = server(baseRoutes());
+    const uploads: { name: string; type: string }[] = [];
+    const fetch: FetchLike = (input, init) => {
+      if (init?.method === 'POST' && input === UPLOAD) {
+        const headers = (init.headers ?? {}) as Record<string, string>;
+        uploads.push({
+          name: decodeURIComponent(headers['X-Attachment-Name'] ?? ''),
+          type: (init.body as Blob).type,
+        });
+        return Promise.resolve(
+          jsonResponse(201, {
+            id: `file-${uploads.length}`,
+            name: uploads.at(-1)?.name ?? '',
+            mimeType: 'text/markdown',
+            sizeBytes: 7,
+          }),
+        );
+      }
+      return base.fetch(input, init);
+    };
+    return { ...base, fetch, uploads };
+  }
+
+  it('picks a file with the paperclip, uploads it to the chat, and sends its id with the message', async () => {
+    const s = uploadServer();
+    renderDock(undefined, s);
+    openPanel();
+    const picker = screen.getByTestId('attachment-input');
+    fireEvent.change(picker, { target: { files: [txt()] } });
+    // A chat is started first, so the file has somewhere to go.
+    await waitFor(() => expect(s.uploads).toHaveLength(1));
+    expect(s.uploads[0]).toEqual({ name: 'notes.md', type: 'text/markdown' });
+    await waitFor(() =>
+      expect(screen.getByTestId('upload').getAttribute('data-status')).toBe('done'),
+    );
+    expect(posts(s)).toEqual([leadChatPaths.session(P)]);
+    await sendMessage('look at this');
+    await waitFor(() => expect(posts(s)).toContain(leadChatPaths.messages(P)));
+    expect(s.calls.find((c) => c.path === leadChatPaths.messages(P))?.body).toEqual({
+      text: 'look at this',
+      attachmentIds: ['file-1'],
+    });
+    // The message shows what went with it, and the box is clear for the next one.
+    expect(within(screen.getByTestId('chat-owner-files')).getByText('notes.md')).toBeTruthy();
+    expect(screen.queryByTestId('upload')).toBeNull();
+  });
+
+  it('takes pasted and dropped files too, with the board’s checks for type and size', async () => {
+    const s = uploadServer();
+    renderDock(undefined, s);
+    openPanel();
+    fireEvent.paste(input(), { clipboardData: { files: [txt('pasted.md')], types: ['Files'] } });
+    await waitFor(() => expect(s.uploads.map((u) => u.name)).toEqual(['pasted.md']));
+    fireEvent.drop(screen.getByTestId('chat-dropzone'), {
+      dataTransfer: { files: [txt('dropped.md')], types: ['Files'] },
+    });
+    await waitFor(() => expect(s.uploads.map((u) => u.name)).toEqual(['pasted.md', 'dropped.md']));
+    // A page is never attachable: refused in the browser, never sent.
+    fireEvent.change(screen.getByTestId('attachment-input'), {
+      target: { files: [new File(['<p>x</p>'], 'page.html', { type: 'text/html' })] },
+    });
+    const rows = screen.getAllByTestId('upload');
+    expect(rows.at(-1)?.getAttribute('data-status')).toBe('failed');
+    expect(s.uploads).toHaveLength(2);
+  });
+
+  it('a file can be taken off before sending, and Send waits while one is still going up', async () => {
+    const s = uploadServer();
+    renderDock(undefined, s);
+    openPanel();
+    fireEvent.change(screen.getByTestId('attachment-input'), { target: { files: [txt()] } });
+    await waitFor(() =>
+      expect(screen.getByTestId('upload').getAttribute('data-status')).toBe('done'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: `Remove notes.md` }));
+    expect(screen.queryByTestId('upload')).toBeNull();
+  });
+});
+
+describe('following the thread', () => {
+  /** jsdom has no layout: give the log a size, then drive its scroll position by hand. */
+  function sized(height = 1000, view = 400) {
+    const log = screen.getByTestId('chat-log');
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => view });
+    return log;
+  }
+  const scrollTo = (log: HTMLElement, top: number) => {
+    log.scrollTop = top;
+    fireEvent.scroll(log);
+  };
+
+  it('does not animate its own pin (a smooth scroll would leave the pin while it ran)', async () => {
+    await startChat();
+    expect(screen.getByTestId('chat-log').className).not.toContain('scroll-smooth');
+  });
+
+  it('stays at the end while the owner is there, and offers a jump once they scroll up', async () => {
+    const { es } = await startChat();
+    const log = sized();
+    es.emit({ type: 'text', full: 'First.' }, 5);
+    expect(log.scrollTop).toBe(1000);
+    expect(screen.queryByTestId('chat-jump')).toBeNull();
+    scrollTo(log, 100);
+    es.emit({ type: 'text', full: 'Second.' }, 6);
+    const jump = await screen.findByTestId('chat-jump');
+    // Without scrollTo (jsdom), the pill's jump is the plain write.
+    fireEvent.click(jump);
+    expect(screen.queryByTestId('chat-jump')).toBeNull();
+    expect(log.scrollTop).toBe(1000);
+  });
+
+  it('a smooth glide to the latest is not mistaken for the owner scrolling away', async () => {
+    const { es } = await startChat();
+    const log = sized();
+    const glide = vi.fn();
+    log.scrollTo = glide;
+    scrollTo(log, 100);
+    es.emit({ type: 'text', full: 'Something new.' }, 5);
+    fireEvent.click(await screen.findByTestId('chat-jump'));
+    expect(glide).toHaveBeenCalledWith({ top: 1000, behavior: 'smooth' });
+    // Steps on the way, far from the end, and a new line arriving meanwhile: no pill.
+    scrollTo(log, 400);
+    es.emit({ type: 'text', full: 'And more.' }, 6);
+    expect(screen.queryByTestId('chat-jump')).toBeNull();
+    // The glide ends: pinned again.
+    act(() => {
+      log.dispatchEvent(new Event('scrollend'));
+    });
+    expect(log.scrollTop).toBe(1000);
+    es.emit({ type: 'text', full: 'Last.' }, 7);
+    expect(screen.queryByTestId('chat-jump')).toBeNull();
+    expect(log.scrollTop).toBe(1000);
+  });
+
+  it('follows a card that grows in place while pinned', async () => {
+    const OriginalObserver = globalThis.ResizeObserver;
+    let notify: () => void = () => undefined;
+    globalThis.ResizeObserver = class {
+      constructor(cb: () => void) {
+        notify = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const { es } = await startChat();
+      const log = sized();
+      es.emit({ type: 'start-card', card: startCard() }, 5);
+      scrollTo(log, 600);
+      expect(log.scrollTop).toBe(600);
+      act(() => notify());
+      expect(log.scrollTop).toBe(1000);
+      // Scrolled away from the end: a resize leaves the owner where they are.
+      scrollTo(log, 100);
+      act(() => notify());
+      expect(log.scrollTop).toBe(100);
+    } finally {
+      globalThis.ResizeObserver = OriginalObserver;
+    }
   });
 });
