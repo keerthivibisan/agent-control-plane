@@ -82,6 +82,12 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], baseURL: `http://127.0.0.1:${PORT}` },
     },
     {
+      // 0.7.0 P7 (ADR-0047): the project lead's chat, routes and stream from fixtures.
+      name: 'lead-chat',
+      testMatch: 'lead-chat.spec.ts',
+      use: { ...devices['Desktop Chrome'], baseURL: `http://127.0.0.1:${PORT}` },
+    },
+    {
       // Redesign R-A: the project-first shell (and its screenshots) on the demo server.
       name: 'shell',
       testMatch: 'shell.spec.ts',

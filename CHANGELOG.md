@@ -9,6 +9,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The project lead's chat in the UI (0.7.0 P7, ADR-0047, proposed).** The floating chat on project
+  pages and a new Chat tab on the Lead page are one conversation with the project lead (the
+  assistant's panel became the lead's chat). It shows the lead's state, its slots and its queue; the
+  lead's board actions as one line each with a link to the ticket; a Start card per ticket
+  (playbook, capacity, "Nothing starts until you press Start"); a question for you as a callout that
+  links to the Lead page; the skill and agent file cards as before; and a workflow change as a card
+  with a list of what changes, the flow in words before and after, and Approve or Discard. A change
+  that weakens the safety floor is marked and asks for a second confirmation. Auto never applies to
+  workflow changes, and the card says so. The chat keeps its stream while it exists, so the button
+  shows a badge for a decision that waits; a dropped stream reconnects with a banner, and a failed
+  message can be sent again. The workflow card needs the 0.7.0 workflow proposals (P4) and the
+  slots and queue strip needs the start queue (P5) on the server; until then the card never appears
+  and the strip hides the part it cannot read. The message box takes files as the board does (the
+  paperclip, a paste or a drop; the same types, size and content checks): a file goes to the chat
+  with `POST …/lead/chat/session/attachments`, then its id goes with the message (`attachmentIds`),
+  and the lead reads a read-only copy in the chat's own folder in the data folder, which ends with
+  the chat. A chat that runs in the project's VM does not take files yet (it says so). The review
+  of this change also fixed: the thread's pin to the end (no smooth scroll under the pin, and it
+  follows a card that grows), a typed draft kept per project in the tab's storage, focus on the
+  Chat tab and after closing or deciding a card, the second confirmation taking focus and Esc, a
+  quieter live region (cards announced in one short line), the badge's contrast in the dark theme,
+  the reason for slots and for a hold shown as text (also on a held Start card), a chat lookup that
+  fails saying so with Try again, and italic and link rendering in the lead's replies (identifiers
+  with underscores stay as written; a link shows where it points).
 - **GitHub Issues as a ticket source (0.7.0 P9, ADR-0048 §5, proposed).** The Board has an "Import
   from GitHub" button: it lists the project origin's open issues (optionally one label), imports
   the ones you pick as Backlog tickets and links an existing ticket to an issue. Importing an issue

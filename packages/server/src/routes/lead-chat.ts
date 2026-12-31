@@ -1,11 +1,13 @@
 import express, { Router } from 'express';
 import {
+  LeadChatAttachmentDtoSchema,
   LeadChatProposalDtoSchema,
   LeadChatSessionDtoSchema,
   LeadChatStartCardDtoSchema,
   type LeadChatStreamEvent,
 } from '@acp/core/api';
 import type { LeadChatService } from '../lead-chat/index.js';
+import { MAX_ATTACHMENT_BYTES } from '@acp/core';
 import { requireCsrf } from '../control/csrf.js';
 import { out, param } from './respond.js';
 import { HEARTBEAT_MS } from './stream.js';
@@ -48,6 +50,17 @@ export function createLeadChatRouter(deps: LeadChatRouterDeps): Router {
   });
   router.post(paths('/session/messages'), csrf, json, async (req, res) => {
     res.json(out(LeadChatSessionDtoSchema, await deps.assistant.send(pid(req), req.body)));
+  });
+  // ADR-0047 §1: a file for the next message, checked like a ticket's attachment (ADR-0026 §4).
+  const raw = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES, inflate: false });
+  router.post(paths('/session/attachments'), csrf, raw, async (req, res) => {
+    const body: unknown = req.body;
+    const dto = await deps.assistant.attach(pid(req), {
+      contentType: req.get('content-type'),
+      name: req.get('x-attachment-name'),
+      bytes: Buffer.isBuffer(body) ? body : Buffer.alloc(0),
+    });
+    res.status(201).json(out(LeadChatAttachmentDtoSchema, dto));
   });
   router.post(paths('/session/mode'), csrf, json, (req, res) => {
     res.json(out(LeadChatSessionDtoSchema, deps.assistant.setMode(pid(req), req.body)));

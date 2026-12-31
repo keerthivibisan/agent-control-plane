@@ -47,6 +47,7 @@ import {
   ProjectAgentSetupDtoSchema,
   ProjectPolicyDtoSchema,
   ProjectRemovalPreviewDtoSchema,
+  LeadQueueDtoSchema,
   ProjectLeadDtoSchema,
   ProjectVmDtoSchema,
   PostProjectLeadAnswerRequestSchema,
@@ -139,15 +140,19 @@ import {
   CodeMapSearchDtoSchema,
   CodeMapSummaryDtoSchema,
 } from '@acp/core/api';
-// The project assistant (ADR-0035, AS-2).
+// The project lead's chat (ADR-0047; the project assistant of ADR-0035 under the lead).
 import {
-  AssistantMessageRequestSchema,
-  AssistantModeRequestSchema,
-  AssistantProposalDtoSchema,
-  AssistantSessionDtoSchema,
-  AssistantStartRequestSchema,
-  type AssistantMode,
-  type AssistantStartRequest,
+  ApplyWorkflowProposalRequestSchema,
+  LeadChatAttachmentDtoSchema,
+  LeadChatMessageRequestSchema,
+  LeadChatModeRequestSchema,
+  LeadChatProposalDtoSchema,
+  LeadChatSessionDtoSchema,
+  LeadChatStartCardDtoSchema,
+  LeadChatStartRequestSchema,
+  WorkflowProposalDtoSchema,
+  type LeadChatMode,
+  type LeadChatStartRequest,
 } from '@acp/core/api';
 
 /**
@@ -1753,91 +1758,190 @@ export function refreshCodeMap(client: ApiClient, projectId: string) {
   return controlPost(client, codeMapPaths.refresh(projectId), {}, codeMapSchemas.summary);
 }
 
-// --- The project assistant (ADR-0035, AS-2) -----------------------------------------------------
+// --- The project lead's chat (ADR-0047; the assistant of ADR-0035, AS-2, under the lead) -------
 //
-// Served by AS-1 under /api/projects/:id/assistant: POST session (CSRF) → 201 AssistantSessionDto,
-// 409 `provider_unavailable` with the reason in its message; GET session → the DTO or 404;
+// Served under /api/projects/:id/lead/chat: POST session (CSRF) → 201 LeadChatSessionDto, 409
+// `provider_unavailable` with the reason in its message; GET session → the DTO or 404;
 // POST session/messages, session/mode (CSRF) → the DTO; POST session/end (CSRF) → 204;
-// POST proposals/:id/apply and /discard (CSRF) → AssistantProposalDto, 409 once decided.
-// GET stream: server-sent events, unnamed `data:` frames (AssistantStreamEvent) with an `id:`.
+// POST proposals/:id/apply and /discard (CSRF) → the skill or agent proposal, 409 once decided;
+// POST cards/:id/approve and /discard (CSRF) → the Start card.
+// GET stream: server-sent events, unnamed `data:` frames (LeadChatStreamEvent) with an `id:`.
+// A workflow proposal (P4) is decided on the same proposals/:id/apply and /discard paths, with
+// `{ confirmWeakening }` in the apply body; those two calls are the only seam that waits for P4.
 // Nothing about the chat is cached: the panel keeps it in its own state for the page's life.
 
-export const assistantPaths = {
-  session: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session`,
+export const leadChatPaths = {
+  session: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/chat/session`,
   messages: (projectId: string) =>
-    `${API_BASE}/projects/${enc(projectId)}/assistant/session/messages`,
-  mode: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/mode`,
-  end: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/session/end`,
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/session/messages`,
+  mode: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/chat/session/mode`,
+  end: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/chat/session/end`,
   apply: (projectId: string, proposalId: string) =>
-    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/apply`,
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/proposals/${enc(proposalId)}/apply`,
   discard: (projectId: string, proposalId: string) =>
-    `${API_BASE}/projects/${enc(projectId)}/assistant/proposals/${enc(proposalId)}/discard`,
-  stream: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/assistant/stream`,
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/proposals/${enc(proposalId)}/discard`,
+  approveCard: (projectId: string, cardId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/cards/${enc(cardId)}/approve`,
+  discardCard: (projectId: string, cardId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/cards/${enc(cardId)}/discard`,
+  attachments: (projectId: string) =>
+    `${API_BASE}/projects/${enc(projectId)}/lead/chat/session/attachments`,
+  stream: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/chat/stream`,
 } as const;
 
 /** The project's current chat, or null when it has none (404). */
-export async function getAssistantSession(client: ApiClient, projectId: string) {
+export async function getLeadChatSession(client: ApiClient, projectId: string) {
   try {
-    return await client.get(assistantPaths.session(projectId), AssistantSessionDtoSchema);
+    return await client.get(leadChatPaths.session(projectId), LeadChatSessionDtoSchema);
   } catch (e) {
     if (e instanceof ApiError && e.kind === 'http' && e.status === 404) return null;
     throw e;
   }
 }
 
-export async function startAssistant(
+export async function startLeadChat(
   client: ApiClient,
   projectId: string,
-  input: AssistantStartRequest,
+  input: LeadChatStartRequest,
 ) {
-  const path = assistantPaths.session(projectId);
+  const path = leadChatPaths.session(projectId);
   return controlPost(
     client,
     path,
-    checked(AssistantStartRequestSchema, input, path),
-    AssistantSessionDtoSchema,
+    checked(LeadChatStartRequestSchema, input, path),
+    LeadChatSessionDtoSchema,
   );
 }
 
-export async function sendAssistantMessage(client: ApiClient, projectId: string, text: string) {
-  const path = assistantPaths.messages(projectId);
+export async function sendLeadChatMessage(
+  client: ApiClient,
+  projectId: string,
+  text: string,
+  attachmentIds: readonly string[] = [],
+) {
+  const path = leadChatPaths.messages(projectId);
   return controlPost(
     client,
     path,
-    checked(AssistantMessageRequestSchema, { text }, path),
-    AssistantSessionDtoSchema,
+    checked(
+      LeadChatMessageRequestSchema,
+      attachmentIds.length === 0 ? { text } : { text, attachmentIds },
+      path,
+    ),
+    LeadChatSessionDtoSchema,
   );
 }
 
-export async function setAssistantMode(client: ApiClient, projectId: string, mode: AssistantMode) {
-  const path = assistantPaths.mode(projectId);
+/**
+ * Uploads one file to the chat, to go with the next message (ADR-0047 §1). The caller checks the
+ * size, type and name first (`features/attachments/limits.ts`); the server checks them again.
+ */
+export async function uploadLeadChatAttachment(
+  client: ApiClient,
+  projectId: string,
+  file: { data: Blob; name: string; mimeType: string },
+) {
+  const send = async (fresh: boolean) =>
+    client.postRaw(
+      leadChatPaths.attachments(projectId),
+      file.data,
+      file.mimeType,
+      LeadChatAttachmentDtoSchema,
+      {
+        [CSRF_HEADER]: await csrfToken(client, fresh),
+        [ATTACHMENT_NAME_HEADER]: encodeURIComponent(file.name),
+      },
+    );
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'http' && e.status === 403) return send(true);
+    throw e;
+  }
+}
+
+export async function setLeadChatMode(client: ApiClient, projectId: string, mode: LeadChatMode) {
+  const path = leadChatPaths.mode(projectId);
   return controlPost(
     client,
     path,
-    checked(AssistantModeRequestSchema, { mode }, path),
-    AssistantSessionDtoSchema,
+    checked(LeadChatModeRequestSchema, { mode }, path),
+    LeadChatSessionDtoSchema,
   );
 }
 
-export function endAssistant(client: ApiClient, projectId: string) {
-  return controlPost(client, assistantPaths.end(projectId), {}, NoContentSchema);
+export function endLeadChat(client: ApiClient, projectId: string) {
+  return controlPost(client, leadChatPaths.end(projectId), {}, NoContentSchema);
 }
 
-export function applyAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+export function applyLeadChatProposal(client: ApiClient, projectId: string, proposalId: string) {
   return controlPost(
     client,
-    assistantPaths.apply(projectId, proposalId),
+    leadChatPaths.apply(projectId, proposalId),
     {},
-    AssistantProposalDtoSchema,
+    LeadChatProposalDtoSchema,
   );
 }
 
-export function discardAssistantProposal(client: ApiClient, projectId: string, proposalId: string) {
+export function discardLeadChatProposal(client: ApiClient, projectId: string, proposalId: string) {
   return controlPost(
     client,
-    assistantPaths.discard(projectId, proposalId),
+    leadChatPaths.discard(projectId, proposalId),
     {},
-    AssistantProposalDtoSchema,
+    LeadChatProposalDtoSchema,
+  );
+}
+
+/** Approve on a Start card: the start request (lead on) or a plain Start (lead off). */
+export function approveLeadChatCard(client: ApiClient, projectId: string, cardId: string) {
+  return controlPost(
+    client,
+    leadChatPaths.approveCard(projectId, cardId),
+    {},
+    LeadChatStartCardDtoSchema,
+  );
+}
+
+export function discardLeadChatCard(client: ApiClient, projectId: string, cardId: string) {
+  return controlPost(
+    client,
+    leadChatPaths.discardCard(projectId, cardId),
+    {},
+    LeadChatStartCardDtoSchema,
+  );
+}
+
+/**
+ * Approve on a workflow proposal (ADR-0047 §6). `confirmWeakening` is the card's second
+ * confirmation, sent only after the owner gave it; the server refuses a weakening without it.
+ *
+ * P4 seam: on `feature/lead/v0.7.0` the route `proposals/:id/apply` still has no JSON parser, passes
+ * no body to the service and checks its answer with `LeadChatProposalDtoSchema`. P4 must parse this
+ * body, pass `confirmWeakening` on, and answer a workflow id with a `WorkflowProposalDto`, or a
+ * weakening Approve is always refused. A 409 "already decided" (another tab) leaves the card
+ * pending here with the server's words; nothing re-reads it.
+ */
+export function applyWorkflowProposal(
+  client: ApiClient,
+  projectId: string,
+  proposalId: string,
+  confirmWeakening: boolean,
+) {
+  const path = leadChatPaths.apply(projectId, proposalId);
+  return controlPost(
+    client,
+    path,
+    checked(ApplyWorkflowProposalRequestSchema, confirmWeakening ? { confirmWeakening } : {}, path),
+    WorkflowProposalDtoSchema,
+  );
+}
+
+export function discardWorkflowProposal(client: ApiClient, projectId: string, proposalId: string) {
+  return controlPost(
+    client,
+    leadChatPaths.discard(projectId, proposalId),
+    {},
+    WorkflowProposalDtoSchema,
   );
 }
 
@@ -1989,9 +2093,14 @@ export const projectLeadPaths = {
     `${API_BASE}/projects/${enc(projectId)}/lead/questions/${enc(questionId)}/answer`,
   continue: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/continue`,
   template: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/template`,
+  /** ADR-0048 §3 (0.7.0 P5): the waiting start requests and the capacity. */
+  queue: (projectId: string) => `${API_BASE}/projects/${enc(projectId)}/lead/queue`,
 } as const;
 
-export const projectLeadSchemas = { lead: ProjectLeadDtoSchema } as const;
+export const projectLeadSchemas = {
+  lead: ProjectLeadDtoSchema,
+  queue: LeadQueueDtoSchema,
+} as const;
 
 /** The cached lead read of one project. */
 export function isProjectLeadPath(projectId: string): (key: string) => boolean {

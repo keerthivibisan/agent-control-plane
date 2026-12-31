@@ -84,7 +84,13 @@ function ProjectScreen({ route }: { route: Extract<Route, { name: 'project' }> }
     case 'workflow':
       return <WorkflowPage key={projectId} projectId={projectId} />;
     case 'lead':
-      return <LeadPage key={projectId} projectId={projectId} />;
+      return (
+        <LeadPage
+          key={projectId}
+          projectId={projectId}
+          tab={route.params.get('tab') === 'chat' ? 'chat' : 'overview'}
+        />
+      );
     case 'code-map':
       return <CodeMapPage key={projectId} projectId={projectId} />;
   }
@@ -122,7 +128,7 @@ function Root({ eventSource }: { eventSource: EventSourceFactory | null }) {
   const route = useRoute();
   const stream = useEventStream(useQueryStore(), eventSource);
   return (
-    <Shell route={route} stream={stream} assistantEventSource={eventSource}>
+    <Shell route={route} stream={stream} chatEventSource={eventSource}>
       <Screen route={route} />
     </Shell>
   );

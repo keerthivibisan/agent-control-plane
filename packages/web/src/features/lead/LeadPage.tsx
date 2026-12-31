@@ -5,6 +5,7 @@ import { Card } from '../../components/Card';
 import { LeadIcon } from '../../components/icons';
 import { hintClass } from '../../components/Input';
 import { PageHeader } from '../../components/PageHeader';
+import { Tab, TabList, TabPanel, Tabs } from '../../components/Tabs';
 import { Pill, type PillTone } from '../../components/Pill';
 import { QueryView } from '../../components/QueryView';
 import {
@@ -17,10 +18,11 @@ import {
   setProjectLeadEnabled,
   applyLeadTemplate,
 } from '../../lib/api';
-import { LEAD_AUTONOMY_COPY, LEAD_COPY } from '../../lib/copy';
-import { href } from '../../lib/router';
+import { LEAD_AUTONOMY_COPY, LEAD_CHAT_COPY, LEAD_COPY } from '../../lib/copy';
+import { href, navigate } from '../../lib/router';
 import { useApiQuery, useQueryStore } from '../../lib/query';
 import { ConfirmAction } from '../control/bits';
+import { LeadChatTab } from '../lead-chat/LeadChatTab';
 import { LeadError } from './LeadError';
 import { LeadNotes } from './LeadNotes';
 import { LeadQuestions } from './LeadQuestions';
@@ -28,6 +30,7 @@ import { LeadTurns } from './LeadTurns';
 import { useLeadActions } from './lead-actions';
 
 const C = LEAD_COPY;
+const CHAT = LEAD_CHAT_COPY;
 
 /** How often the lead is read again while its page is open and the lead is on. */
 export const LEAD_POLL_MS = 5_000;
@@ -257,12 +260,17 @@ function LeadBody({ lead, actions }: { lead: Lead; actions: Actions }) {
  * questions the lead asks with an answer box, what it remembers, and its turns with their usage.
  * While the lead is on the page reads it again every `pollMs`: the lead works without the owner.
  */
+export type LeadTabId = 'overview' | 'chat';
+
 export function LeadPage({
   projectId,
   pollMs = LEAD_POLL_MS,
+  tab = 'overview',
 }: {
   projectId: string;
   pollMs?: number;
+  /** `…/lead?tab=chat` opens the chat (ADR-0047 §1); anything else is the overview. */
+  tab?: LeadTabId;
 }) {
   const store = useQueryStore();
   const path = projectLeadPaths.lead(projectId);
@@ -287,13 +295,35 @@ export function LeadPage({
         description={C.description}
         tip={C.tip}
       />
-      {query.data === undefined && isLeadUnavailable(query.error) ? (
-        <p className={hintClass} data-testid="lead-unavailable">
-          {C.unavailable}
-        </p>
-      ) : (
-        <QueryView query={query}>{(lead) => <LeadBody lead={lead} actions={actions} />}</QueryView>
-      )}
+      <Tabs
+        value={tab}
+        onValueChange={(id) =>
+          navigate(href.projectPage(projectId, 'lead', id === 'chat' ? { tab: 'chat' } : {}))
+        }
+      >
+        <TabList label={CHAT.tabs.label} className="mb-5">
+          <Tab value="overview" testId="lead-tab-overview">
+            {CHAT.tabs.overview}
+          </Tab>
+          <Tab value="chat" testId="lead-tab-chat">
+            {CHAT.tabs.chat}
+          </Tab>
+        </TabList>
+        <TabPanel value="overview">
+          {query.data === undefined && isLeadUnavailable(query.error) ? (
+            <p className={hintClass} data-testid="lead-unavailable">
+              {C.unavailable}
+            </p>
+          ) : (
+            <QueryView query={query}>
+              {(lead) => <LeadBody lead={lead} actions={actions} />}
+            </QueryView>
+          )}
+        </TabPanel>
+        <TabPanel value="chat">
+          <LeadChatTab />
+        </TabPanel>
+      </Tabs>
     </>
   );
 }

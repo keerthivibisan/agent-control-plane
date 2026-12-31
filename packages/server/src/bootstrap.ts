@@ -783,6 +783,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   // memory only; its notes go through the lead's repositories.
   const assistant = createLeadChatService({
     sessions,
+    attachmentsDir: join(config.dataDir, 'lead-chat'),
     lead: projectLeadRepos,
     // ADR-0047 §4, §5: the chat's board tools. An Approve is a plain Start while the standing lead
     // does not serve the project, and a start request while it does. `serves` is the board's own

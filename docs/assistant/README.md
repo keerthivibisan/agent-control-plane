@@ -4,6 +4,10 @@ Coordinator-owned. Status: [STATUS.md](STATUS.md). Decision:
 [ADR-0035](../decisions/0035-project-assistant.md) (accepted). Branch:
 `feature/assistant/project-assistant` from `feature/codemap/code-map`.
 
+> 0.7.0 (ADR-0047, proposed): the assistant became the project lead's chat. The server part is
+> `/lead/chat/*` and the web part is `packages/web/src/features/lead-chat/` (the floating panel and
+> the Lead page's Chat tab). This page records the AS series as it was built.
+
 ## Goal
 
 A floating chat on every project page that answers "what is the state of my tickets?" and
