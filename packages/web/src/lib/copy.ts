@@ -5429,73 +5429,272 @@ export const CODE_MAP_COPY = {
 
 // --- The project assistant (ADR-0035, AS-2) -----------------------------------------------------
 
-import type { AssistantMode, AssistantProposalKind, AssistantProposalState } from '@acp/core/api';
+import type {
+  LeadChatBoardActionKind,
+  LeadChatMode,
+  LeadChatProposalKind,
+  LeadChatProposalState,
+  LeadChatStartCardState,
+  WorkflowFloorWeakeningKind,
+  WorkflowProposalState,
+} from '@acp/core/api';
 
-/** The floating project assistant: its button, panel, chat and proposal cards. */
-export const ASSISTANT_COPY = {
-  open: 'Open the project assistant',
-  close: 'Close the project assistant',
-  title: 'Project assistant',
-  dialog: (project: string) => `Project assistant for ${project}`,
+/** The project lead's chat: its button, panel, thread, cards and message box. */
+export const LEAD_CHAT_COPY = {
+  open: 'Chat with the project lead',
+  close: 'Close the chat',
+  title: 'Project lead',
+  dialog: (project: string) =>
+    project === '' ? 'Project lead chat' : `Project lead chat for ${project}`,
+  /** The floating button's badge: what waits for the owner's decision in the chat. */
+  waiting: (n: number) => (n === 1 ? '1 decision waits for you' : `${n} decisions wait for you`),
+  settings: 'Chat settings',
   provider: 'Provider',
   model: 'Model',
   modelDefault: 'Provider default',
   effort: 'Effort',
   efforts: { low: 'Low', medium: 'Medium', high: 'High' } satisfies Record<AgentEffort, string>,
   modeLabel: 'Mode',
-  modes: { approve: 'Approve', auto: 'Auto' } satisfies Record<AssistantMode, string>,
+  modes: { approve: 'Approve', auto: 'Auto' } satisfies Record<LeadChatMode, string>,
   modeTips: {
     approve: 'Shows each skill or agent file for you to apply or discard.',
-    auto: 'Writes skills and agent files without asking.',
-  } satisfies Record<AssistantMode, string>,
+    auto: 'Writes skills and agent files without asking. Workflow changes and starting tickets always wait for you.',
+  } satisfies Record<LeadChatMode, string>,
+  /** On a pending workflow card in Auto mode: Auto does not apply to workflows (ADR-0047 §6). */
+  autoNotForWorkflows: 'Auto mode does not apply to workflow changes. This one waits for you.',
   budget: (used: string, limit: string) => `${used} of ${limit} tokens`,
   budgetLabel: 'Budget used',
   newChat: 'New chat',
-  end: 'End',
+  end: 'End chat',
   restart: {
     question: 'Start a new chat?',
     text: 'Changing the provider, model or effort ends this chat.',
     confirm: 'Start a new chat',
     cancel: 'Cancel',
   },
-  empty:
-    'Ask about your tickets and this project, or describe what you need and the assistant drafts skills and agent files for you.',
-  /** Example prompts: a click puts the prompt in the input to edit, never sends it. */
-  suggestions: [
+  tabs: { label: 'Lead sections', overview: 'Overview', chat: 'Chat' },
+  empty: {
+    title: 'Talk to the project lead',
+    text: 'Tell it your goals, ask what is running, or have it add and queue tickets. It proposes, and you decide: nothing starts and no workflow changes until you approve it.',
+    suggestionsLabel: 'Things to try',
+    suggestionsHint:
+      'Pick one to begin. The first two send at once; the others wait for you to finish the sentence.',
+  },
+  /**
+   * Quick actions (ADR-0047, UI bar). `send` ones are harmless to run (a question; a Start card
+   * that still waits for Approve); `fill` ones need the owner's words first.
+   */
+  chips: [
     {
-      label: 'Ticket status',
-      prompt: 'What’s the status of my tickets? Start with anything waiting for me.',
+      id: 'running',
+      label: 'What’s running?',
+      action: 'send',
+      prompt: 'What is running right now, and is anything waiting for me?',
+      blurb: 'Tickets, runs and anything that needs you.',
     },
     {
-      label: 'Configure agents and skills',
+      id: 'next',
+      label: 'Start the next ticket',
+      action: 'send',
       prompt:
-        'Look at this project and suggest skills and agents for it. Ask me what you need to know before you draft any file.',
+        'Pick the next ticket from Ready and show me a Start card for it. If nothing is ready, say so.',
+      blurb: 'The lead picks one and shows a Start card.',
     },
     {
-      label: 'Generate from my project’s needs',
-      prompt:
-        'Here are my project’s needs. Please generate skills and agents for them.\n\nWhat the project is:\n\nHow we work (languages, tests, reviews):\n\nWhat I want the agents to do:\n',
+      id: 'add',
+      label: 'Add a ticket',
+      action: 'fill',
+      prompt: 'Add a ticket: ',
+      blurb: 'Describe it in a sentence.',
     },
   ],
-  suggestionsLabel: 'Example prompts',
-  suggestionsHint: 'Pick one to start from. You can edit it before you send.',
+  moreIdeas: [
+    {
+      id: 'workflow',
+      label: 'Change a workflow',
+      action: 'fill',
+      prompt: 'Propose a change to the workflow: ',
+      blurb: 'You see a before and after, then approve it.',
+    },
+    {
+      id: 'skills',
+      label: 'Draft skills and agents',
+      action: 'fill',
+      prompt:
+        'Look at this project and suggest skills and agents for it. Ask me what you need to know before you draft any file.',
+      blurb: 'Files for this project’s .claude folder.',
+    },
+  ],
+  chipsLabel: 'Quick actions',
+  /** Said once by the status line when something needs the owner (a card appears or changes). */
+  announce: {
+    proposed: (what: string) => `${what}: waiting for you.`,
+    changed: (what: string, state: string) => `${what}: ${state}.`,
+    working: 'The lead is working.',
+  },
   you: 'You',
-  assistant: 'Assistant',
+  lead: 'Project lead',
   working: 'Working…',
-  input: 'Message the assistant',
-  placeholder: 'Ask a question… (Enter sends, Shift+Enter adds a line)',
+  workingOn: (what: string) => `Working: ${what}`,
+  starting: 'Starting the lead’s chat…',
+  loading: 'Opening the chat…',
+  input: 'Message the project lead',
+  placeholder: 'Message the lead…',
+  composerHint: 'Enter sends · Shift+Enter adds a line',
   send: 'Send',
-  messages: 'Chat',
+  messages: 'Conversation',
+  newMessages: 'Jump to the latest',
+  steps: (n: number) => (n === 1 ? '1 step' : `${n} steps`),
+  stepsLabel: 'What the lead looked at',
   unavailable: (reason: string) => `The provider is not available: ${reason}`,
   codexHint: 'Run codex login in a terminal, then try again.',
-  failed: (reason: string) => `The assistant stopped: ${reason}`,
+  failed: (reason: string) => `The lead’s chat stopped: ${reason}`,
   badEvent: 'An update from the server could not be read.',
   ended: 'This chat has ended.',
   startNew: 'Start a new chat',
+  retry: 'Send again',
+  errorTitle: 'The message was not sent',
+  attach: {
+    label: 'Attach files',
+    list: 'Files for your next message',
+    sent: 'Files sent with this message',
+  },
+  offline: {
+    lookupTitle: 'The chat could not be reached',
+    lookupText:
+      'The app did not answer, so a chat that may be going on could not be found. Your next message starts or continues it once the app answers.',
+    tryAgain: 'Try again',
+    title: 'The chat lost its connection',
+    text: 'Reconnecting. Your conversation is kept and updates will catch up. If this stays, check that the app is still running.',
+    unreachable: 'The app cannot be reached. Start it again, then send your message.',
+  },
+  board: {
+    kinds: {
+      created: 'Created',
+      updated: 'Updated',
+      moved: 'Moved',
+      commented: 'Commented',
+      asked: 'Question for you',
+      'notes-changed': 'Notes changed',
+    } satisfies Record<LeadChatBoardActionKind, string>,
+    open: (key: string) => `Open ${key}`,
+    answer: 'Answer on the Lead page',
+    notes: 'See the notes',
+  },
+  strip: {
+    label: 'The lead’s state',
+    off: 'Lead off',
+    offTip: 'The standing lead is off. The chat still works; starting a ticket is a plain Start.',
+    idle: 'Lead idle',
+    working: 'Lead working',
+    waiting: 'Lead waiting for you',
+    stopped: 'Lead stopped',
+    slots: (used: number, total: number) => `${used} of ${total} slots`,
+    slotsLabel: (used: number, total: number) => `${used} of ${total} ticket slots in use`,
+    queue: (n: number) => (n === 1 ? '1 queued' : `${n} queued`),
+    queueLabel: (n: number) =>
+      n === 1 ? '1 ticket waits in the queue' : `${n} tickets wait in the queue`,
+    hold: 'New starts on hold',
+    holdNote: (why: string) => `New starts are on hold. ${why}`,
+    slotsDetail: 'What the slots mean',
+    holdWhy: {
+      memory: 'The machine is short of memory.',
+      disk: 'The machine is short of disk space.',
+      load: 'The machine is under heavy load.',
+    } as Record<string, string>,
+    openLead: 'Lead page',
+  },
+  startCard: {
+    kind: 'Start a ticket',
+    states: {
+      pending: 'Waiting for you',
+      queued: 'Queued for the lead',
+      started: 'Started',
+      discarded: 'Discarded',
+      failed: 'Not started',
+    } satisfies Record<LeadChatStartCardState, string>,
+    playbook: 'Playbook',
+    defaultPlaybook: 'The project’s default',
+    capacity: 'Capacity',
+    capacityUnknown: 'Capacity is checked when you start it.',
+    approve: 'Start ticket',
+    approveLabel: (key: string) => `Start ${key}`,
+    discard: 'Not now',
+    discardLabel: (key: string) => `Do not start ${key}`,
+    queuedText:
+      'The lead has it in its queue and starts it when a slot is free. Cancel it from the Lead page.',
+    startedText: 'The run began.',
+    seeQueue: 'See the queue',
+    seeRun: 'Open the run',
+    ownerOnly: 'Nothing starts until you press Start.',
+  },
+  workflow: {
+    kind: 'Workflow change',
+    newPlaybook: 'New playbook',
+    states: {
+      pending: 'Waiting for you',
+      applied: 'Saved',
+      discarded: 'Discarded',
+      stale: 'Out of date',
+      failed: 'Not saved',
+    } satisfies Record<WorkflowProposalState, string>,
+    weakens: 'Weakens the safety floor',
+    weakensIntro:
+      'This change removes a guard you set. It needs a second confirmation before it is saved:',
+    weakenKinds: {
+      'required-block-removed': 'Removes a required block',
+      'checks-removed': 'Removes a Checks block',
+      'author-removed': 'Removes the Author block',
+      'gate-removed': 'Removes a gate',
+      'made-optional': 'Makes a block optional',
+      'approval-loosened': 'Loosens an approval mode',
+    } satisfies Record<WorkflowFloorWeakeningKind, string>,
+    changes: 'What changes',
+    nothingChanged: 'Nothing about the graph changes; only the playbook’s own fields do.',
+    sections: {
+      playbook: 'Playbook',
+      added: 'Blocks added',
+      removed: 'Blocks removed',
+      changed: 'Blocks changed',
+      arrowsAdded: 'Arrows added',
+      arrowsRemoved: 'Arrows removed',
+      limits: 'Limits',
+    },
+    fields: {
+      name: 'Name',
+      description: 'Description',
+      ticketTypes: 'Runs for',
+      runsFor: 'Runs for',
+      role: 'Role',
+      provider: 'Provider',
+      model: 'Model',
+      effort: 'Effort',
+      required: 'Required',
+      label: 'Label',
+    } as Record<string, string>,
+    empty: 'nothing',
+    flow: 'Flow in words',
+    flowBefore: 'Before',
+    flowAfter: 'After',
+    flowNone: 'New playbook: there is no earlier flow.',
+    approve: 'Approve and save',
+    approveLabel: (name: string) => `Approve the change to ${name}`,
+    discard: 'Discard',
+    discardLabel: (name: string) => `Discard the change to ${name}`,
+    confirmTitle: 'Save a change that weakens the safety floor?',
+    confirmText:
+      'Runs that start after this follow the weaker workflow. Runs already going keep the one they began with.',
+    confirm: 'Save it anyway',
+    back: 'Go back',
+    staleText:
+      'The playbook changed after the lead proposed this, so nothing was saved. Ask the lead to propose the change again.',
+    appliedText: 'Saved to the playbook. New runs use it; runs already going keep their snapshot.',
+    openWorkflow: 'Open the Workflow page',
+  },
   proposal: {
-    kinds: { skill: 'Skill', agent: 'Agent' } satisfies Record<AssistantProposalKind, string>,
+    kinds: { skill: 'Skill', agent: 'Agent' } satisfies Record<LeadChatProposalKind, string>,
     replaces: 'Replaces existing file',
-    preview: 'Preview',
+    preview: 'Preview the file',
     apply: 'Apply',
     discard: 'Discard',
     applyLabel: (path: string) => `Apply ${path}`,
@@ -5506,7 +5705,7 @@ export const ASSISTANT_COPY = {
       discarded: 'Discarded',
       written: 'Written (Auto)',
       failed: 'Failed',
-    } satisfies Record<AssistantProposalState, string>,
+    } satisfies Record<LeadChatProposalState, string>,
   },
 } as const;
 
@@ -5515,7 +5714,7 @@ export const ASSISTANT_COPY = {
 export const LEAD_COPY = {
   title: 'Project lead',
   description:
-    'One lead that works this project’s tickets, one at a time, and remembers what it learned.',
+    'One lead that works this project’s tickets, several at once within the machine’s slots, and remembers what it learned.',
   tip: 'With the lead on, new ticket runs follow one long-lived lead instead of a lead of their own. It works inside the project’s VM, keeps a few short notes between tickets that you can read, edit and delete, and asks you when it needs a decision. Runs that already started keep the lead they began with.',
   unavailable:
     'This server has no project lead. It is part of the app from version 0.6.0, and it is not in demo mode.',
@@ -5532,7 +5731,7 @@ export const LEAD_COPY = {
     switching: 'Saving…',
     /** Plain words for what changes, and what does not. */
     whatChanges:
-      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works one ticket at a time: starting another is refused until the first run is over.',
+      'New tickets you start follow the lead. Tickets already running keep their own lead. The lead works several tickets at once, within the machine’s slots. A ticket that cannot start yet waits in the queue.',
     notWorking:
       'The lead is on but not working right now. Tickets you start get a lead of their own until this is fixed.',
     needsVm: 'The project lead works inside the project’s VM. Create the VM first, in',

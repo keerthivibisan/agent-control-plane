@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { DemoBanner } from '../components/DemoBanner';
 import { ErrorNotice } from '../components/ErrorNotice';
-import { AssistantDock } from '../features/assistant/AssistantDock';
 import { NewTicketDialog } from '../features/board/NewTicketDialog';
+import { LeadChatProvider } from '../features/lead-chat/LeadChatContext';
+import { LeadChatDock } from '../features/lead-chat/LeadChatDock';
 import { CommandPalette } from '../features/palette/CommandPalette';
 import { paths, schemas } from '../lib/api';
 import { useApiQuery } from '../lib/query';
@@ -44,13 +45,13 @@ function usePaletteShortcut(toggle: () => void) {
 export function Shell({
   route,
   stream,
-  assistantEventSource = null,
+  chatEventSource = null,
   children,
 }: {
   route: Route;
   stream: StreamState;
-  /** Opens the project assistant's stream (ADR-0035); null: no live chat updates (tests). */
-  assistantEventSource?: EventSourceFactory | null;
+  /** Opens the project lead chat's stream (ADR-0047); null: no live chat updates (tests). */
+  chatEventSource?: EventSourceFactory | null;
   children: ReactNode;
 }) {
   const health = useApiQuery(paths.health(), schemas.health);
@@ -80,65 +81,65 @@ export function Shell({
 
   return (
     <ShellTooltipProvider>
-      <div className="flex min-h-full flex-col">
-        <TopBar
-          route={route}
-          projects={projects.data}
-          currentId={contextId}
-          onOpenPalette={() => setPaletteOpen(true)}
-        />
-        <div className="flex min-h-0 flex-1">
-          <Sidebar
+      <LeadChatProvider
+        projectId={inRoute}
+        // The id is not a name: until the list has the project, the chat names it by nothing.
+        projectName={projects.data?.find((p) => p.id === inRoute)?.name ?? ''}
+        eventSource={chatEventSource}
+      >
+        <div className="flex min-h-full flex-col">
+          <TopBar
             route={route}
-            projectId={contextId}
-            stream={stream}
-            collapsed={sidebar.collapsed}
-            onToggle={sidebar.toggle}
+            projects={projects.data}
+            currentId={contextId}
+            onOpenPalette={() => setPaletteOpen(true)}
           />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <DemoBanner mode={mode} />
-            <main
-              className={`mx-auto w-full min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 ${
-                // Project pages keep their last lines clear of the assistant's floating button.
-                inRoute !== null ? 'pb-24 sm:pb-24' : ''
-              } ${
-                // C-D: Files changed uses the whole width, like GitHub's.
-                fullWidth(route, window.location.hash) ? 'wide:px-8' : 'max-w-content wide:px-10'
-              }`}
-            >
-              <PageTransition pageKey={pageKey(route)}>
-                {unreachable && health.error ? <ErrorNotice error={health.error} /> : children}
-              </PageTransition>
-            </main>
+          <div className="flex min-h-0 flex-1">
+            <Sidebar
+              route={route}
+              projectId={contextId}
+              stream={stream}
+              collapsed={sidebar.collapsed}
+              onToggle={sidebar.toggle}
+            />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <DemoBanner mode={mode} />
+              <main
+                className={`mx-auto w-full min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 ${
+                  // Project pages keep their last lines clear of the chat's floating button.
+                  inRoute !== null ? 'pb-24 sm:pb-24' : ''
+                } ${
+                  // C-D: Files changed uses the whole width, like GitHub's.
+                  fullWidth(route, window.location.hash) ? 'wide:px-8' : 'max-w-content wide:px-10'
+                }`}
+              >
+                <PageTransition pageKey={pageKey(route)}>
+                  {unreachable && health.error ? <ErrorNotice error={health.error} /> : children}
+                </PageTransition>
+              </main>
+            </div>
           </div>
+          <LeadChatDock />
+          {paletteOpen ? (
+            <CommandPalette
+              projects={projects.data ?? []}
+              current={contextProject ? { id: contextProject.id, name: contextProject.name } : null}
+              onClose={() => setPaletteOpen(false)}
+              onNewTicket={openNewTicket}
+            />
+          ) : null}
+          {newTicketFor !== null ? (
+            <NewTicketDialog
+              projectId={newTicketFor}
+              onClose={() => setNewTicketFor(null)}
+              onCreated={(t) => {
+                setNewTicketFor(null);
+                navigate(href.ticket(t));
+              }}
+            />
+          ) : null}
         </div>
-        {inRoute !== null ? (
-          <AssistantDock
-            key={inRoute}
-            projectId={inRoute}
-            projectName={projects.data?.find((p) => p.id === inRoute)?.name ?? inRoute}
-            eventSource={assistantEventSource}
-          />
-        ) : null}
-        {paletteOpen ? (
-          <CommandPalette
-            projects={projects.data ?? []}
-            current={contextProject ? { id: contextProject.id, name: contextProject.name } : null}
-            onClose={() => setPaletteOpen(false)}
-            onNewTicket={openNewTicket}
-          />
-        ) : null}
-        {newTicketFor !== null ? (
-          <NewTicketDialog
-            projectId={newTicketFor}
-            onClose={() => setNewTicketFor(null)}
-            onCreated={(t) => {
-              setNewTicketFor(null);
-              navigate(href.ticket(t));
-            }}
-          />
-        ) : null}
-      </div>
+      </LeadChatProvider>
     </ShellTooltipProvider>
   );
 }

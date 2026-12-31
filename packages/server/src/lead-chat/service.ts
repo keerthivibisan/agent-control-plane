@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   PROJECT_LEAD_MAX_NOTES,
   PROJECT_LEAD_MAX_NOTES_BYTES,
@@ -22,6 +23,7 @@ import {
   LeadChatMessageRequestSchema,
   LeadChatModeRequestSchema,
   LeadChatStartRequestSchema,
+  type LeadChatAttachmentDto,
   type LeadChatEndReason,
   type LeadChatMode,
   type LeadChatProposalDto,
@@ -65,6 +67,13 @@ import {
   type BoardToolContext,
   type BoardToolDeps,
 } from './board-tools.js';
+import {
+  chatFilesBrief,
+  removeChatFiles,
+  storeChatFile,
+  type ChatFile,
+  type ChatFileUpload,
+} from './attachments.js';
 import { leadChatFirstPrompt, noteLine, type LeadChatBriefInput } from './brief.js';
 import {
   capAnswer,
@@ -146,6 +155,12 @@ export interface LeadChatServiceDeps
   /** ADR-0043: chats of a project with a VM run inside it. */
   vm?: LeadChatVm;
   /**
+   * An absolute folder for the files owners attach to a chat (`<dataDir>/lead-chat`): one folder
+   * per chat, removed when it ends and emptied at start (a chat does not outlive the server).
+   * Omitted: attaching is refused.
+   */
+  attachmentsDir?: string;
+  /**
    * ADR-0044 §8 step 3: the machine's one session scheduler, shared with the control service. A
    * chat holds a slot from its first message until it ends. Omitted: the service makes its own.
    */
@@ -170,6 +185,11 @@ export interface LeadChatService {
   /** The project's current session; 404 when there is none. */
   current(projectId: string): LeadChatSessionDto;
   send(projectId: string, body: unknown): Promise<LeadChatSessionDto>;
+  /**
+   * Stores one file for the chat's next message (the checks of a ticket's attachments). Refused
+   * for a chat that runs in the project's VM, which cannot see the app's data folder.
+   */
+  attach(projectId: string, upload: ChatFileUpload): Promise<LeadChatAttachmentDto>;
   setMode(projectId: string, body: unknown): LeadChatSessionDto;
   end(projectId: string): void;
   apply(projectId: string, proposalId: string): Promise<LeadChatProposalDto>;
@@ -303,6 +323,8 @@ interface Session {
   checkedOut?: boolean | undefined;
   /** ADR-0044 §8 step 3: the chat's session slot, from the first message until it has ended. */
   slot?: SessionSlot | undefined;
+  /** The files attached to this chat, by id (ADR-0047 §1); their folder goes with the chat. */
+  files: Map<string, ChatFile>;
   /** The one launch of this chat while it is starting; later first messages join it. */
   launching?: Promise<void> | undefined;
   /** The chat's event pump: settles when its stream has really ended (`endSlot` waits for it). */
@@ -350,6 +372,8 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
   const channels = new Map<string, Channel>();
   let seq = 0;
   let closed = false;
+  // Chats do not outlive the server: files left by a crash are not any chat's.
+  if (deps.attachmentsDir !== undefined) void removeChatFiles(deps.attachmentsDir);
 
   const sweepMs = deps.sweepIntervalMs === undefined ? DEFAULT_SWEEP_MS : deps.sweepIntervalMs;
   const timer = sweepMs === null ? undefined : setInterval(() => sweep(), sweepMs);
@@ -447,6 +471,10 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
     }
     s.proposals.clear();
     s.board.cards.clear();
+    if (deps.attachmentsDir !== undefined && s.files.size > 0) {
+      void removeChatFiles(join(deps.attachmentsDir, s.id));
+    }
+    s.files.clear();
     logger.log('info', 'lead chat session ended', {
       projectId: s.project.id,
       sessionId: s.id,
@@ -967,6 +995,11 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
       title: LEAD_CHAT_SESSION_TITLE,
       leadChatTools: (name, input) => tool(s, name, input),
     };
+    // The chat's own folder of attached files, readable without asking (the host only: a VM
+    // chat takes no files, see `attach`).
+    if (deps.attachmentsDir !== undefined && s.vm === undefined) {
+      spec.readOnlyDirs = [join(deps.attachmentsDir, s.id)];
+    }
     if (s.vm !== undefined) spec.vm = s.vm;
     const source = deps.codeMap;
     if (source !== undefined) {
@@ -1091,6 +1124,7 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
         board: newBoardChatState(),
         mapCommit: null,
         providerSessionId: null,
+        files: new Map(),
       };
       sessions.set(projectId, s);
       const c = channel(projectId);
@@ -1110,9 +1144,43 @@ export function createLeadChatService(deps: LeadChatServiceDeps): LeadChatServic
       return dto(sessionOrThrow(projectId));
     },
 
+    async attach(projectId, upload) {
+      const s = sessionOrThrow(projectId);
+      const root = deps.attachmentsDir;
+      const inVm = deps.vm?.runtime.usesVm(projectId) === true;
+      if (root === undefined || inVm) {
+        throw new HttpError(
+          409,
+          'attachments_unavailable',
+          inVm
+            ? "Files cannot be attached to a chat that runs in the project's VM yet."
+            : 'This server does not take files in the chat.',
+        );
+      }
+      touch(s);
+      const file = await storeChatFile(join(root, s.id), s.files, upload);
+      // Sizes only: never the name or the content.
+      logger.log('info', 'lead chat file attached', { projectId, sizeBytes: file.sizeBytes });
+      return { id: file.id, name: file.name, mimeType: file.mimeType, sizeBytes: file.sizeBytes };
+    },
+
     async send(projectId, body) {
       const s = sessionOrThrow(projectId);
-      const { text } = parse(LeadChatMessageRequestSchema, body);
+      const request = parse(LeadChatMessageRequestSchema, body);
+      // The files go to the lead as read-only paths after the owner's words.
+      const carried = request.attachmentIds?.map((id) => {
+        const file = s.files.get(id);
+        if (file === undefined) {
+          throw new HttpError(
+            400,
+            'unknown_attachment',
+            'A file in this message is not in this chat',
+          );
+        }
+        return file;
+      });
+      const text =
+        `${request.text}${carried === undefined ? '' : `\n\n${chatFilesBrief(carried)}`}`.trimEnd();
       touch(s);
       if (s.handle === null && s.launching === undefined) {
         // The agent starts with the owner's first message, so an opened panel costs nothing. One

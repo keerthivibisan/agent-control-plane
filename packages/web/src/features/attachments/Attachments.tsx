@@ -251,10 +251,15 @@ export function AttachButton({
   onFiles,
   disabled = false,
   label = C.attach,
+  ariaLabel,
+  className = '',
 }: {
   onFiles: (files: File[]) => void;
   disabled?: boolean;
+  /** The words beside the paperclip; empty for the icon alone (give it an `ariaLabel`). */
   label?: string;
+  ariaLabel?: string;
+  className?: string;
 }) {
   const input = useRef<HTMLInputElement | null>(null);
   const id = useId();
@@ -282,6 +287,8 @@ export function AttachButton({
         variant="quiet"
         disabled={disabled}
         title={C.attachTip}
+        className={className}
+        {...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel })}
         onClick={() => input.current?.click()}
       >
         <Icon of={Paperclip} size={14} />
